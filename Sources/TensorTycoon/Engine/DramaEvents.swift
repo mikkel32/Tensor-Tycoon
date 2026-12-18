@@ -16,6 +16,7 @@ extension Drama {
         evBurnout, evNuclear, evViralPaper, evHungerStrike, evDeepfake,
         evOutage, evMedical, evSentience, evRoadmap,
         evRemoteAccessAudit, evAcquiHire, evStateAGSuit, evSupplierCeoShock, evZeroDayDiscovery, evSovereignRLSprint,
+        evSpotSqueeze, evSpeculativeLeak, evMerchantRevolt, evSynthCollapse, evGymLeaked, evPhotonicsPilot,
     ]
 
     // MARK: Datacenters and power
@@ -1491,6 +1492,219 @@ extension Drama {
                 s.brand = min(100, s.brand + 1)
                 Stakeholders.move(&s, ["researchers": 2, "eu": 2], "Donated a containerised SWE eval harness to a European supercomputer sprint")
                 return Outcome(title: "Eval harness shared with the Nordic consortium", body: "Every European coding model now reports scores on your harness. Brand +1.", tone: .good, category: .research)
+            }
+        })
+
+    // MARK: 3.6: Serving stack, spot compute, RL gyms & photonics
+
+    static let evSpotSqueeze = Def(
+        id: "spot_squeeze", name: "Spot GPU market flash squeeze", blurb: "Three rival labs launch mega-runs simultaneously and interruptible cloud rates double overnight.", image: "dc_rows",
+        safe: 1, cooldownDays: 1_100, days: 10,
+        weight: { s in s.year >= 2024 && !s.rentals.isEmpty ? (s.rentals.contains { $0.term == .spot } ? 0.9 : 0.45) : 0 },
+        fire: { s, def in
+            let lock = scaled(s, floor: 500_000, share: 0.003, cap: 60e6)
+            post(&s, def, title: "Cloud spot market snaps tight overnight",
+                 body: "Two hyperscalers and a sovereign cluster simultaneously pulled spare GPUs off the interruptible market for emergency post-training runs. Cloud rental prices jumped and spot queues are backing up.",
+                 options: [
+                    DecisionOption(label: "Pay a priority-reservation deposit (\(Fmt.money(lock)))",
+                                   detail: "Lock in cloud allocation and calm rental pricing (−5% rent multiplier, investors reassured)."),
+                    DecisionOption(label: "Ride out the squeeze and throttle batch experiments",
+                                   detail: "Free. Keep production serving untouched while cloud tightness settles over a few weeks."),
+                    DecisionOption(label: "Push burst decode onto quantised / disaggregated pools",
+                                   detail: "Free. Engineers squeeze extra tokens/sec out of existing racks; brand +1 among developers."),
+                 ], costs: [0: lock], category: .hardware)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                pay(&s, cost(d, 0) ?? 0)
+                s.market.rentPrice = max(0.5, s.market.rentPrice - 0.05)
+                Stakeholders.move(&s, ["investors": 2], "Locked cloud priority capacity during a spot-market squeeze")
+                return Outcome(title: "Priority cloud allocation locked", body: "Your cloud partners ring-fenced your cluster while rivals bid up spot rates.", tone: .good, category: .hardware)
+            case 1:
+                s.market.rentPrice += 0.03
+                return Outcome(title: "Rode out the cloud squeeze", body: "Batch jobs slowed for a fortnight before spot capacity loosened again.", tone: .mixed, category: .hardware)
+            default:
+                s.brand = min(100, s.brand + 1)
+                Stakeholders.move(&s, ["developers": 2], "Kept latency flat through a GPU squeeze with serving optimisations")
+                return Outcome(title: "Serving stack absorbs the squeeze", body: "KV compression and disaggregated batching kept API latency rock-steady. Brand +1.", tone: .good, category: .hardware)
+            }
+        })
+
+    static let evSpeculativeLeak = Def(
+        id: "spec_leak", name: "Speculative-decoding side-channel", blurb: "Security researchers show token-timing patterns leak prompt fragments through speculative draft acceptances.", image: "network",
+        safe: 0, cooldownDays: 1_200, days: 10,
+        weight: { s in s.researched.contains("speculative") && !s.releasedModels.isEmpty ? 0.65 : 0 },
+        fire: { s, def in
+            let patch = scaled(s, floor: 400_000, share: 0.002, cap: 40e6)
+            post(&s, def, title: "Researchers publish a speculative-decoding timing side-channel",
+                 body: "An academic security group demonstrated that measuring millisecond gaps between accepted speculative draft tokens can partially reconstruct confidential enterprise prompts over shared API endpoints.",
+                 options: [
+                    DecisionOption(label: "Ship constant-time token pacing immediately",
+                                   detail: "Free. Closes the leak overnight and earns praise from enterprise CISOs (safety +2, developer trust up)."),
+                    DecisionOption(label: "Fund an open cryptographic-batching rewrite (\(Fmt.money(patch)))",
+                                   detail: "Eliminate the side-channel at zero latency loss and publish the paper. Safety +3, brand +2, +1,500 banked RP."),
+                    DecisionOption(label: "Dismiss the attack as impractical outside lab conditions",
+                                   detail: "Free. Avoid engineering work now; security researchers pile on (safety −3, brand −2)."),
+                 ], costs: [1: patch], category: .policy)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                s.safetyScore = min(100, s.safetyScore + 2)
+                Stakeholders.move(&s, ["developers": 2, "researchers": 2], "Patched a speculative-decoding timing side-channel immediately")
+                return Outcome(title: "Constant-time pacing deployed", body: "Enterprise buyers praised the same-day mitigation. Safety +2.", tone: .good, category: .policy)
+            case 1:
+                pay(&s, cost(d, 1) ?? 0)
+                s.safetyScore = min(100, s.safetyScore + 3)
+                s.brand = min(100, s.brand + 2)
+                s.researchBanked += 1_500
+                Stakeholders.move(&s, ["researchers": 4, "developers": 3], "Published a zero-overhead fix for speculative-decoding side channels")
+                return Outcome(title: "Zero-overhead fix published", body: "Your serving team's padded-batch kernel became the industry reference. Safety +3, brand +2, +1,500 banked RP.", tone: .good, category: .research)
+            default:
+                s.safetyScore = max(0, s.safetyScore - 3)
+                s.brand = max(0, s.brand - 2)
+                Stakeholders.move(&s, ["developers": -3, "researchers": -3], "Downplayed a published speculative-decoding timing side-channel")
+                return Outcome(title: "Security community roasts the dismissal", body: "Two days later a live proof-of-concept extracted system prompts over your public API. Safety −3, brand −2.", tone: .bad, category: .policy)
+            }
+        })
+
+    static let evMerchantRevolt = Def(
+        id: "merchant_revolt", name: "Agentic commerce merchant revolt", blurb: "Retailers and payment networks rebel against autonomous shopping agents bypassing their storefronts.", image: "sf_skyline",
+        safe: 0, cooldownDays: 1_200, days: 14,
+        weight: { s in s.year >= 2026.5 && (s.productLines.contains { $0.id == "commerce" } || s.agentSeats >= 50_000) ? 0.6 : 0 },
+        fire: { s, def in
+            post(&s, def, title: "Retail coalition blocks autonomous shopping agents",
+                 body: "A trade group representing forty major retailers and travel platforms began rate-limiting AI shopping agents, accusing frontier labs of capturing checkout margins while stripping away brand loyalty.",
+                 options: [
+                    DecisionOption(label: "Launch an open, zero-fee merchant checkout protocol",
+                                   detail: "Free. Merchants drop the blockade and developers flock to your standard (brand +3, strong public & developer goodwill)."),
+                    DecisionOption(label: "Offer revenue-sharing affiliate splits to big merchants",
+                                   detail: "Free. Big retailers sign back on quickly; investors like the stable commerce margins."),
+                    DecisionOption(label: "Route agents through headless browser automation anyway",
+                                   detail: "Free. Keeps agent checkout working short-term, but triggers lawsuits and public backlash (brand −3, copyright/legal heat up)."),
+                 ], costs: [:], category: .market)
+        },
+        resolve: { s, _, o in
+            switch o {
+            case 0:
+                s.brand = min(100, s.brand + 3)
+                Stakeholders.move(&s, ["developers": 4, "public": 2], "Opened a zero-fee agentic checkout protocol")
+                return Outcome(title: "Open agent checkout wins the ecosystem", body: "Payment rails and merchants adopted your open spec within weeks. Brand +3.", tone: .good, category: .market)
+            case 1:
+                s.brand = min(100, s.brand + 1)
+                Stakeholders.move(&s, ["investors": 3, "public": 1], "Signed revenue-sharing checkout agreements with major retailers")
+                return Outcome(title: "Merchant revenue-share ends the standoff", body: "Flagship retailers whitelisted your agents and transaction volume hit a record.", tone: .good, category: .market)
+            default:
+                s.brand = max(0, s.brand - 3)
+                s.market.copyrightHeat += 0.10
+                Stakeholders.move(&s, ["public": -3, "us": -2], "Bypassed retailer blocks with headless browser agents")
+                return Outcome(title: "Merchants sue over unauthorised agent scraping", body: "A wave of CFAA injunctions turned checkout agents into a Washington talking point. Brand −3.", tone: .bad, category: .policy)
+            }
+        })
+
+    static let evSynthCollapse = Def(
+        id: "synth_collapse", name: "Synthetic feedback-loop scare", blurb: "An internal audit warns AI-generated web text is subtly narrowing diversity in your next training corpus.", image: "server_room",
+        safe: 0, cooldownDays: 1_200, days: 12,
+        weight: { s in s.researched.contains("synthetic_data") && !s.models.isEmpty ? 0.6 : 0 },
+        fire: { s, def in
+            let audit = scaled(s, floor: 800_000, share: 0.003, cap: 60e6)
+            post(&s, def, title: "Model-collapse warning in the new crawl",
+                 body: "Your data team traced a subtle drop in tail-entropy scores to billions of LLM-written pages silently flooding recent web crawls. Training blind on the raw dump risks dull, repetitive models.",
+                 options: [
+                    DecisionOption(label: "Tighten watermark & provenance filters immediately",
+                                   detail: "Free. Drops noisy synthetic web pages cleanly; researchers applaud the rigour."),
+                    DecisionOption(label: "Replace web sludge with verifiable RL-gym & human data (\(Fmt.money(audit)))",
+                                   detail: "Fund curated fresh human annotations and formal verifiers. +2,000 banked RP, brand +2, researcher standing up."),
+                    DecisionOption(label: "Keep the full corpus — volume solves everything",
+                                   detail: "Free. Saves effort now, but leaks embarrass your data team (brand −2)."),
+                 ], costs: [1: audit], category: .research)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                Stakeholders.move(&s, ["researchers": 2], "Filtered AI-generated web sludge before pre-training")
+                return Outcome(title: "Provenance filters keep the corpus clean", body: "Tail perplexity stabilised and your next checkpoints stayed crisp.", tone: .good, category: .research)
+            case 1:
+                pay(&s, cost(d, 1) ?? 0)
+                s.researchBanked += 2_000
+                s.brand = min(100, s.brand + 2)
+                Stakeholders.move(&s, ["researchers": 4, "developers": 2], "Invested in verified RL-gym trajectories to defeat model collapse")
+                return Outcome(title: "Verified data pipeline beats model collapse", body: "Your data-curation paper went viral across ML Twitter. +2,000 banked RP, brand +2.", tone: .good, category: .research)
+            default:
+                s.brand = max(0, s.brand - 2)
+                Stakeholders.move(&s, ["researchers": -2], "Ignored model-collapse warnings in web-crawl data")
+                return Outcome(title: "Evaluators notice repetitive phrasing", body: "Independent benchmarks flagged uncanny boilerplate in your newest outputs. Brand −2.", tone: .bad, category: .research)
+            }
+        })
+
+    static let evGymLeaked = Def(
+        id: "gym_leaked", name: "RL verifier gym leaked to a rival", blurb: "A departing contractor mirrored thousands of your custom RL grading sandboxes.", image: "supercomputer",
+        safe: 0, cooldownDays: 1_300, days: 12,
+        weight: { s in s.rlGyms.builtCount >= 1 || s.rlLabLevel >= 2 ? 0.6 : 0 },
+        fire: { s, def in
+            let legal = scaled(s, floor: 600_000, share: 0.002, cap: 35e6)
+            post(&s, def, title: "Your internal RL verifier sandboxes turn up at a rival",
+                 body: "Telemetry signatures indicate a former environment contractor brought copies of your verifiable coding and math RL grading containers to a competing lab.",
+                 options: [
+                    DecisionOption(label: "Open-source the leaked v1 gyms and ship hardened v2 internally",
+                                   detail: "Free. Neutralises the rival's exclusivity overnight and wins huge researcher & developer goodwill (brand +3)."),
+                    DecisionOption(label: "File an emergency trade-secret injunction (\(Fmt.money(legal)))",
+                                   detail: "Freeze the rival's RL pipeline and tighten contractor security (safety +2, investors pleased)."),
+                    DecisionOption(label: "Rotate internal verifier seeds quietly without going public",
+                                   detail: "Free. Avoids headlines while keeping your v2 verifiers clean."),
+                 ], costs: [1: legal], category: .competitor)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                s.brand = min(100, s.brand + 3)
+                Stakeholders.move(&s, ["researchers": 5, "developers": 4], "Open-sourced v1 RL verifier sandboxes after a leak")
+                return Outcome(title: "Open v1 gyms turn a leak into a triumph", body: "Universities and startups adopted your benchmark containers overnight while your lab moved on to v2. Brand +3.", tone: .good, category: .research)
+            case 1:
+                pay(&s, cost(d, 1) ?? 0)
+                s.safetyScore = min(100, s.safetyScore + 2)
+                Stakeholders.move(&s, ["investors": 3], "Enforced trade-secret protection over proprietary RL gyms")
+                return Outcome(title: "Injunction blocks rival's copied sandboxes", body: "A court ordered the rival to purge its stolen grading containers. Safety +2.", tone: .good, category: .policy)
+            default:
+                return Outcome(title: "Verifier suites rotated quietly", body: "Your RL team rebuilt the private holdout suites in a fortnight with zero drama.", tone: .mixed, category: .company)
+            }
+        })
+
+    static let evPhotonicsPilot = Def(
+        id: "photonics_pilot", name: "Co-packaged photonics pilot", blurb: "An optical-interconnect startup offers exclusive first access to laser-linked KV switch fabrics.", image: "fiber",
+        safe: 2, cooldownDays: 1_300, days: 14,
+        weight: { s in s.year >= 2027.0 && s.cash > 20e6 ? 0.6 : 0 },
+        fire: { s, def in
+            let pilot = scaled(s, floor: 5_000_000, share: 0.008, cap: 200e6)
+            let stake = scaled(s, floor: 2_000_000, share: 0.003, cap: 80e6)
+            post(&s, def, title: "Optical-interconnect startup offers an exclusive KV-fabric pilot",
+                 body: "A silicon-photonics spinout just taped out a 100 Tbps optical switch capable of streaming KV caches across racks at a fifth of copper's power draw. They want an anchor AI lab to co-design the production pod.",
+                 options: [
+                    DecisionOption(label: "Fund the exclusive pilot pod (\(Fmt.money(pilot)))",
+                                   detail: "Co-design the fabric: +4,000 banked RP, faster hardware lead times (−10 days) and big investor excitement."),
+                    DecisionOption(label: "Take a non-exclusive minority test licence (\(Fmt.money(stake)))",
+                                   detail: "+1,500 banked RP and early familiarity with photonic fabrics."),
+                    DecisionOption(label: "Wait for merchant switches to mature",
+                                   detail: "Free. Keep cash intact and avoid bleeding-edge bring-up risk."),
+                 ], costs: [0: pilot, 1: stake], category: .hardware, good: true)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                pay(&s, cost(d, 0) ?? 0, capex: true)
+                s.researchBanked += 4_000
+                s.market.leadTimeDays = max(7, s.market.leadTimeDays - 10)
+                s.brand = min(100, s.brand + 2)
+                Stakeholders.move(&s, ["investors": 4, "researchers": 3], "Co-designed a 100 Tbps optical KV-fabric pilot pod")
+                return Outcome(title: "Optical KV fabric hits line rate", body: "Your disaggregated serving pods broke industry latency records. +4,000 banked RP, brand +2.", tone: .good, category: .hardware)
+            case 1:
+                pay(&s, cost(d, 1) ?? 0)
+                s.researchBanked += 1_500
+                Stakeholders.move(&s, ["researchers": 2], "Joined an early silicon-photonics interconnect pilot")
+                return Outcome(title: "Optical testbed racked", body: "Your infra team gathered valuable optical telemetry ahead of the industry (+1,500 banked RP).", tone: .good, category: .hardware)
+            default:
+                return Outcome(title: "Passed on the early photonics pilot", body: "You stuck with proven copper and InfiniBand while the startup worked through laser yield issues.", tone: .mixed, category: .hardware)
             }
         })
 

@@ -521,9 +521,7 @@ private struct ProjectRow: View {
                 }
                 .disabled(lab == nil || wait != nil)
                 .font(.caption)
-                Text(wait.map { "\(why) \($0.gameShort) · " } ?? "")
-                    .font(.caption2).foregroundStyle(.secondary)
-                + Text("Restarts at \(Science.stageName(p.currentStage, d.field).lowercased()) for \(Fmt.money(cost))\(lab.map { $0.id != p.lab ? " in the \($0.name)" : "" } ?? " · needs a free lab that can run it")")
+                Text((wait.map { "\(why) \($0.gameShort) · " } ?? "") + "Restarts at \(Science.stageName(p.currentStage, d.field).lowercased()) for \(Fmt.money(cost))\(lab.map { $0.id != p.lab ? " in the \($0.name)" : "" } ?? " · needs a free lab that can run it")")
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }

@@ -602,6 +602,11 @@ extension GameState {
             ids.insert(id)
             res[id] = scale
         }
+        // 3.6: verifiable RL gyms built inside the RL lab.
+        for (id, scale) in RLGyms.bonusSources(self) {
+            ids.insert(id)
+            res[id] = scale
+        }
         for (id, scale) in AdvancedProjects.bonusSources(self) {   // 3.5: delivered government programmes
             ids.insert(id)
             res[id] = scale

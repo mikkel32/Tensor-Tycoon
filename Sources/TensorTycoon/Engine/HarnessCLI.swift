@@ -54,6 +54,7 @@ enum HarnessCLI {
         if let era = arg(after: "--simulate", "2022") { BalanceHarness.run(era: era); return 0 }
         if let y = arg(after: "--data-value", "2025") { PTPlay.dataValue(year: Int(y) ?? 2025); return 0 }   // what datasets are worth to a coding model
         if args.contains("--data-check") { return PTPlay.dataCheck() == 0 ? 0 : 1 }   // data economy and science rules, scripted
+        if args.contains("--v36-check") { return V36Harness.main() }   // 3.6: serving stack, RL gyms, live interventions, spot compute
         StableID.alwaysDraw = false
         return nil
     }

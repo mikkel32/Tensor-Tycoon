@@ -168,7 +168,7 @@ enum LabDoctrine: String, Codable, CaseIterable, Identifiable, Sendable {
 // MARK: - Founder background
 
 enum FounderBackground: String, Codable, CaseIterable, Identifiable, Sendable {
-    case none, researcher, hardwareExec, serialFounder, bigTech, policy, hacker
+    case none, researcher, hardwareExec, serialFounder, bigTech, policy, hacker, optimizerTheorist, inferenceArchitect
     var id: String { rawValue }
 
     static var choosable: [FounderBackground] { allCases.filter { $0 != .none } }
@@ -182,6 +182,8 @@ enum FounderBackground: String, Codable, CaseIterable, Identifiable, Sendable {
         case .bigTech: "Big-Tech Veteran"
         case .policy: "Policy Insider"
         case .hacker: "Dropout Hacker"
+        case .optimizerTheorist: "Optimizer Theorist"
+        case .inferenceArchitect: "Inference Architect"
         }
     }
 
@@ -194,6 +196,8 @@ enum FounderBackground: String, Codable, CaseIterable, Identifiable, Sendable {
         case .bigTech: "building.2.fill"
         case .policy: "building.columns.fill"
         case .hacker: "terminal.fill"
+        case .optimizerTheorist: "function"
+        case .inferenceArchitect: "bolt.horizontal.circle.fill"
         }
     }
 
@@ -206,6 +210,8 @@ enum FounderBackground: String, Codable, CaseIterable, Identifiable, Sendable {
         case .bigTech: "Ten years shipping at a giant. You know how to hire and how enterprises buy."
         case .policy: "Ex-government advisor on AI. Regulators trust you."
         case .hacker: "Left school to build. Cheap, scrappy, brilliant with GPUs."
+        case .optimizerTheorist: "You live in matrix manifolds and spectral norms. Your runs converge faster and almost never spike."
+        case .inferenceArchitect: "You wrote the serving engine half the industry forked. Every token leaves your fleet faster and cheaper."
         }
     }
 
@@ -218,6 +224,8 @@ enum FounderBackground: String, Codable, CaseIterable, Identifiable, Sendable {
         case .bigTech: ["+15% enterprise deals", "+4 hiring skill", "−5% payroll"]
         case .policy: ["−60% fines and settlements", "+5 safety", "+5 starting brand"]
         case .hacker: ["−20% payroll", "+2 pts MFU", "×1.05 effective compute", "−20% starting cash", "−5% valuation in rounds"]
+        case .optimizerTheorist: ["×1.08 effective compute", "−25% loss spikes", "+50% founder research output"]
+        case .inferenceArchitect: ["+25% tokens/sec on every model", "−10% power costs", "+15% API demand"]
         }
     }
 
@@ -230,6 +238,8 @@ enum FounderBackground: String, Codable, CaseIterable, Identifiable, Sendable {
         case .bigTech: t.enterprise += 0.15; t.hiring += 4; t.payroll -= 0.05
         case .policy: t.fines += 0.6; t.safety += 5
         case .hacker: t.payroll -= 0.20; t.mfu += 0.02; t.algo += 0.02; t.valuation -= 0.05
+        case .optimizerTheorist: t.algo += 0.033; t.spikes += 0.25; t.founderRP += 0.5
+        case .inferenceArchitect: t.power += 0.10; t.api += 0.15
         }
     }
 
@@ -281,26 +291,32 @@ enum CultureCatalog {
         CulturePerk(id: "r2", name: "Ablation Discipline", branch: .research, tier: 2, effect: "−20% loss spikes, ×1.05 effective compute"),
         CulturePerk(id: "r3", name: "Idea Flywheel", branch: .research, tier: 3, effect: "+15% research speed"),
         CulturePerk(id: "r4", name: "Research Monastery", branch: .research, tier: 4, effect: "×1.12 effective compute, +20% frontier research"),
+        CulturePerk(id: "r5", name: "Grand Unified Theory", branch: .research, tier: 5, effect: "×1.18 effective compute, +25% frontier research"),
         CulturePerk(id: "c1", name: "Bulk Buyer", branch: .compute, tier: 1, effect: "−4% on hardware & rentals"),
         CulturePerk(id: "c2", name: "Cluster Whisperers", branch: .compute, tier: 2, effect: "+3 pts MFU"),
         CulturePerk(id: "c3", name: "Power Brokers", branch: .compute, tier: 3, effect: "−15% power, −20% lead times"),
         CulturePerk(id: "c4", name: "Gigawatt Mindset", branch: .compute, tier: 4, effect: "−6% hardware, ×1.5 vendor allocation"),
+        CulturePerk(id: "c5", name: "Exascale Fabric", branch: .compute, tier: 5, effect: "+4 pts MFU, −10% power, −8% hardware"),
         CulturePerk(id: "p1", name: "Growth Team", branch: .product, tier: 1, effect: "+10% consumer demand"),
         CulturePerk(id: "p2", name: "Developer Love", branch: .product, tier: 2, effect: "+15% API demand"),
         CulturePerk(id: "p3", name: "Enterprise Machine", branch: .product, tier: 3, effect: "+25% enterprise deals, +10% agent seats"),
         CulturePerk(id: "p4", name: "Category King", branch: .product, tier: 4, effect: "+0.6 brand a month, +10% consumer demand"),
+        CulturePerk(id: "p5", name: "Ubiquitous Platform", branch: .product, tier: 5, effect: "+20% API demand, +15% consumer demand, +0.8 brand/mo"),
         CulturePerk(id: "f1", name: "Frugal Culture", branch: .finance, tier: 1, effect: "−5% payroll"),
         CulturePerk(id: "f2", name: "Banker Friends", branch: .finance, tier: 2, effect: "−1 pt loan rates"),
         CulturePerk(id: "f3", name: "Great Storyteller", branch: .finance, tier: 3, effect: "+10% valuation in rounds"),
         CulturePerk(id: "f4", name: "Treasury Desk", branch: .finance, tier: 4, effect: "+1 pt yield on cash, steadier board"),
+        CulturePerk(id: "f5", name: "Sovereign Balance Sheet", branch: .finance, tier: 5, effect: "+15% valuation, +1.5 pts cash yield, −1 pt loan rates"),
         CulturePerk(id: "s1", name: "Red Team", branch: .safety, tier: 1, effect: "+5 safety"),
         CulturePerk(id: "s2", name: "Interpretability Culture", branch: .safety, tier: 2, effect: "−15% alignment drift"),
         CulturePerk(id: "s3", name: "Trusted Partner", branch: .safety, tier: 3, effect: "+8 safety, −30% fines"),
         CulturePerk(id: "s4", name: "Guardians", branch: .safety, tier: 4, effect: "−25% alignment drift, +20% enterprise deals"),
+        CulturePerk(id: "s5", name: "Formal Guarantees", branch: .safety, tier: 5, effect: "+12 safety, −30% alignment drift, −40% fines"),
         CulturePerk(id: "a1", name: "Agent Ops", branch: .agents, tier: 1, effect: "+10% agent quality"),
         CulturePerk(id: "a2", name: "Swarm Choreography", branch: .agents, tier: 2, effect: "+0.02 swarm coordination"),
         CulturePerk(id: "a3", name: "Xeno Intuition", branch: .agents, tier: 3, effect: "+25% alien insight"),
         CulturePerk(id: "a4", name: "Digital Nation", branch: .agents, tier: 4, effect: "+50% digital-workforce market, +15% agent seats"),
+        CulturePerk(id: "a5", name: "Autonomous Civilisation", branch: .agents, tier: 5, effect: "+25% agent quality, +0.02 coordination, +40% digital workforce"),
     ]
 
     static let byID: [String: CulturePerk] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
@@ -311,26 +327,32 @@ enum CultureCatalog {
         case "r2": t.spikes += 0.2; t.algo += 0.02
         case "r3": t.rp += 0.15
         case "r4": t.algo += 0.05; t.frontierRP += 0.2
+        case "r5": t.algo += 0.072; t.frontierRP += 0.25
         case "c1": t.hardware += 0.04
         case "c2": t.mfu += 0.03
         case "c3": t.power += 0.15; t.leadTime += 0.2
         case "c4": t.hardware += 0.06; t.allocation += 0.5
+        case "c5": t.mfu += 0.04; t.power += 0.10; t.hardware += 0.08
         case "p1": t.consumer += 0.10
         case "p2": t.api += 0.15
         case "p3": t.enterprise += 0.25; t.agentSeats += 0.10
         case "p4": t.brand += 0.6; t.consumer += 0.10
+        case "p5": t.api += 0.20; t.consumer += 0.15; t.brand += 0.8
         case "f1": t.payroll -= 0.05
         case "f2": t.loanRate += 1.0
         case "f3": t.valuation += 0.10
         case "f4": t.yield += 1.0; t.confidence += 0.4
+        case "f5": t.valuation += 0.15; t.yield += 1.5; t.loanRate += 1.0
         case "s1": t.safety += 5
         case "s2": t.drift += 0.15
         case "s3": t.safety += 8; t.fines += 0.3
         case "s4": t.drift += 0.25; t.enterprise += 0.20
+        case "s5": t.safety += 12; t.drift += 0.30; t.fines += 0.40
         case "a1": t.swarm += 0.10
         case "a2": t.coordination += 0.02
         case "a3": t.insight += 0.25
         case "a4": t.labor += 0.5; t.agentSeats += 0.15
+        case "a5": t.swarm += 0.25; t.coordination += 0.02; t.labor += 0.40
         default: break
         }
     }

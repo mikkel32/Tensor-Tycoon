@@ -243,6 +243,21 @@ enum Economy {
         rent(a, s).map { $0 * (1 + 2 * rentedShare(a, s, excluding: renewing)) }
     }
 
+    /// 3.6: dynamic spot-market multiplier (0.78–1.35) driven by hype, cloud pricing, and a weekly demand wave.
+    /// Softens deeply during compute gluts and market corrections; tightens when everyone runs mega-clusters.
+    static func spotFactor(_ s: GameState) -> Double {
+        let day = Double(Int(s.date.timeIntervalSince1970 / 86_400))
+        let wave = 0.08 * sin(day / 14.0)
+        let corr = s.correctionUntil.map { s.date < $0 ? 0.82 : 1.0 } ?? 1.0
+        return clamp((0.62 + 0.28 * s.market.hype + 0.14 * s.market.rentPrice + wave) * corr, 0.72, 1.35)
+    }
+
+    /// 3.6: effective hourly quote for a given rental term (spot floats daily with `spotFactor`; others use `term.discount`).
+    static func effectiveRentQuote(_ a: Accelerator, _ s: GameState, term: RentalTerm, renewing: Int = 0) -> Double? {
+        guard let base = rentQuote(a, s, renewing: renewing) else { return nil }
+        return term == .spot ? base * term.discount * spotFactor(s) : base * term.discount
+    }
+
     /// Server overhead included (CPU, NICs, fans).
     /// Alien chips (3.5) need far less around them: the swarm folded the host and network logic into the package.
     static func chipKW(_ a: Accelerator) -> Double { a.tdpW * (AlienFab.isAlienChip(a.id) ? 1.1 : 1.25) / 1000 }
@@ -359,12 +374,12 @@ enum Economy {
 
     static func servingCostPerM(_ m: AIModel, _ s: GameState, bonuses: ResearchBonuses? = nil) -> Double {
         let b = bonuses ?? s.bonuses
-        var cost = 0.0, cap = 0.0
+        var cost = 0.0
         for d in m.deployments {
             guard let a = HardwareCatalog.get(d.accelID) else { continue }
             cost += chipDailyCost(a, count: d.chips, state: s)
-            cap += Physics.capacity(m, deployment: d, bonuses: b)
         }
+        var cap = Physics.modelCapacity(m, state: s, bonuses: b)
         if cap <= 0 {
             let a = pools(s).first?.accel ?? HardwareCatalog.h100
             let replica = Deployment(accelID: a.id, chips: Physics.chipsPerReplica(m, accel: a, precision: m.servingPrecision, bonuses: b))

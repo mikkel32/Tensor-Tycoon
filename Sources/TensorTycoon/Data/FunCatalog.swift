@@ -196,6 +196,18 @@ enum FunCatalog {
                     lose: "You switch to a Secretive publication policy, or 1 January 2029 arrives first.",
                     era: "2026", doctrine: .open, background: .hacker, location: "dk_jutland", hqCountry: "dk", hqCity: "copenhagen", cash: 1.5,
                     deadline: GameCalendar.date(2029, 1, 1), symbol: "terminal.fill", image: "hq_dk_wind", stars: 2),
+        ScenarioDef(id: "inference_king", title: "Inference Margin King", tagline: "Win the token-economics war with KV compression, speculative drafts and disaggregated racks.",
+                    story: "December 2026. Training models gets the press releases, but serving billions of tokens at software margins builds empires. Engineer the leanest inference stack on earth.",
+                    goal: "Serve at least 500M tokens/sec across live models with ≥ 65% serving gross margin and $5B annualised revenue before 2029.",
+                    lose: "Bankruptcy, or 1 January 2029 arrives first.",
+                    era: "2026", doctrine: .efficiency, background: .inferenceArchitect, deadline: GameCalendar.date(2029, 1, 1),
+                    symbol: "bolt.horizontal.circle.fill", image: "dc_corridor", stars: 3),
+        ScenarioDef(id: "rl_over_scale", title: "RL Over Scale", tagline: "Reach #1 with a compact model powered by verifiable RL gyms and post-AdamW math.",
+                    story: "December 2026. Your rivals are burning fortunes on trillion-parameter dense monsters. Prove that sharp active parameters, verifiable RL gyms and Muon² can seize #1 worldwide.",
+                    goal: "Reach #1 on the Intelligence Index with a released model using at most 120B active parameters before June 2029.",
+                    lose: "You release any model exceeding 120B active parameters, or 1 June 2029 arrives first.",
+                    era: "2026", doctrine: .agents, background: .optimizerTheorist, deadline: GameCalendar.date(2029, 6, 1),
+                    symbol: "square.grid.3x2.fill", image: "hpc_summit", stars: 3),
     ]
 
     static let scenarioByID: [String: ScenarioDef] = Dictionary(uniqueKeysWithValues: scenarios.map { ($0.id, $0) })

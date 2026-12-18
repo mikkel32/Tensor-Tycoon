@@ -65,6 +65,22 @@ extension ResearchCatalog {
         late("discovered_learning", "Machine-Discovered Learning Algorithms", .optimization, 2034.0, 150_000, ["self_designed_arch", "always_on_pretraining"],
              [.algo(0.15), .rlEfficiency(0.2), .rp(0.15)],
              "Projected for 2034: the optimizer, the loss and the curriculum are all found by search over programs. Training gets cheaper faster than chips do."),
+        // 3.6: post-AdamW, optical disaggregation, formal kernels, cyber immunity & agent clearinghouses
+        late("continuous_tta", "Test-Time Weight Adaptation", .reasoning, 2027.8, 22_000, ["continual_learning", "rl_scaling"],
+             [.skill(.reasoning, 0.05), .skill(.code, 0.05), .thinkingEfficiency(0.08)],
+             "Projected for late 2027: models perform rapid, isolated LoRA-style gradient updates on a customer's codebase or problem set at inference time, closing the gap between in-context learning and fine-tuning."),
+        late("optical_wafer_disagg", "Optical Wafer-Scale Disaggregation", .inference, 2028.9, 34_000, ["disagg_wafer", "optical_compute"],
+             [.throughput(0.22), .tps(0.28), .kvMemory(0.08)],
+             "Projected for late 2028: co-packaged silicon photonics stream compressed KV blocks directly from GPU prefill clusters into SRAM wafer decode engines with microsecond tail latency."),
+        late("self_verifying_kernels", "Self-Verifying Kernel Compilers", .systems, 2029.4, 38_000, ["verified_reasoning", "auto_research"],
+             [.mfu(0.05), .bugGuard(0.25), .failureCost(0.15)],
+             "Projected for 2029: formal-verification agents synthesise provably correct Triton, PTX and custom-ASIC kernels on day one — eliminating silent numerical bugs and unlocking every last percent of MFU."),
+        late("cyber_immunity", "Autonomous Zero-Day Immunity", .safety, 2030.2, 46_000, ["automated_alignment", "verified_reasoning"],
+             [.safety(8), .securityCost(0.25), .enterpriseDemand(0.08), .distillGuard(0.15)],
+             "Projected for 2030: defensive cyber-range agents continuously fuzz, patch and formally verify your clusters, API gateways and enterprise customers' infrastructure around the clock."),
+        late("multi_agent_clearing", "Multi-Agent Economic Clearinghouses", .agents, 2031.1, 58_000, ["agent_orgs", "provable_agents"],
+             [.agentQuality(0.14), .apiDemand(0.10), .enterpriseDemand(0.10)],
+             "Projected for 2031: cryptographically audited agent-to-agent settlement protocols let autonomous software fleets contract compute, data and fulfilment directly across global markets."),
     ]
 
     static let lateGameIDs: Set<String> = Set(lateGame.map(\.id))
@@ -118,6 +134,14 @@ struct FrontierProgram: Identifiable, Sendable {
                         opens: 2028.0, prereq: "co_mathematician", baseCost: 8_000,
                         effects: [.rp(0.025), .chipDesign(0.01), .enterpriseDemand(0.01)],
                         blurb: "Point your models at mathematics, biology and materials. The tools they build make your own researchers faster."),
+        FrontierProgram(id: "post_adamw_theory", name: "Post-AdamW Optimisation", category: .optimization, symbol: "function",
+                        opens: 2027.2, prereq: "muon2", baseCost: 7_500,
+                        effects: [.algo(0.035), .muonAlgo(0.03), .mfu(0.01), .stability(0.03)],
+                        blurb: "Push orthogonalised manifold updates, adaptive second-moment preconditioning and Newton–Schulz schedules past every classical scaling bound."),
+        FrontierProgram(id: "cyber_defence", name: "Autonomous Cyber Defence", category: .safety, symbol: "lock.shield.fill",
+                        opens: 2027.6, prereq: "ai_control", baseCost: 6_500,
+                        effects: [.safety(2.0), .securityCost(0.06), .bugGuard(0.04), .enterpriseDemand(0.015)],
+                        blurb: "Continuous automated zero-day discovery, formal patch verification and weight-exfiltration hardening across your fleet."),
     ]
 
     static let byID: [String: FrontierProgram] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })

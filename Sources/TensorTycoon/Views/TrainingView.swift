@@ -844,16 +844,60 @@ private struct InterventionsPanel: View {
         let ext = TrainingInterventions.extendBlocker(s, run, by: extendBy)
         let extPreview = ext == nil ? TrainingInterventions.extendPreview(s, run, by: extendBy) : nil
         let planned = Training.projectedIndex(s, run).0
+        let muonSwap = TrainingInterventions.muon2SwapBlocker(s, run)
+        let annealBoost = TrainingInterventions.annealBoostBlocker(s, run)
+        let teacherBlock = TrainingInterventions.teacherTraceBlocker(s, run)
+        let teacher = TrainingInterventions.bestTeacher(for: run, in: s)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label("Run decisions", systemImage: "slider.horizontal.3").font(.headline)
                 Spacer()
                 Text("Every call costs cluster time or money; what it does is shown first.").font(.caption).foregroundStyle(.secondary)
             }
+            if run.status == .running && run.kind == .full {
+                HStack(spacing: 10) {
+                    Label("Live learning rate", systemImage: "dial.medium.fill").font(.caption.weight(.semibold))
+                    Picker("Learning rate", selection: Binding(get: { run.schedule }, set: { newLR in
+                        store.mutate { $0.setRunSettings(run.id, lr: newLR, checkpointEvery: run.interval, autoRollback: run.autoRollback) }
+                        store.show("Learning rate set to \(newLR.label.lowercased())")
+                    })) {
+                        ForEach(LRSchedule.allCases) { lr in Text(lr.label).tag(lr) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 280)
+                    Text("×\(Fmt.trim(run.schedule.spikeMult, 2)) spike risk · ×\(Fmt.trim(run.schedule.speed, 2)) speed · \(run.schedule.detail)")
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                    Spacer()
+                }
+                .padding(8)
+                .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.control))
+            }
             LazyVGrid(columns: Theme.columns(min: 260), alignment: .leading, spacing: 10) {
                 tile("Diagnostic sweep", symbol: "stethoscope", body: diagnoseBody(cost.money, rep),
                      result: latest("Diagnostic sweep"), blocker: diag, action: "Run the sweep") {
                     store.act("Diagnostic sweep done") { $0.diagnoseRun(run.id) }
+                }
+                if s.bonuses.has(.muon2) && (run.design.optimizer != .muon2 || run.muon2Swapped) {
+                    tile("Hot-swap to Muon²", symbol: "function",
+                         body: "Rebuild optimizer moments onto Muon² mid-run (costs 1 day of compute): boosts remaining MFU (+3.5 pts), cuts future loss spikes, and raises final capability.",
+                         result: run.muon2Swapped ? "Swapped to Muon²." : nil, blocker: muonSwap, action: "Swap to Muon²") {
+                        store.act("Optimizer swapped to Muon²") { $0.swapRunToMuon2(run.id) }
+                    }
+                }
+                if s.bonuses.has(.curriculum) {
+                    tile("High-density annealing", symbol: "sparkles.rectangle.stack",
+                         body: "Inject ultra-clean curated data into the final 28% cooldown (\(Fmt.money(TrainingInterventions.annealBoostCost(s, run)))): +0.038 c, +reasoning & +coding.",
+                         result: run.annealBoosted ? "High-density annealing active." : nil, blocker: annealBoost, action: "Boost annealing") {
+                        store.act("High-density annealing injected") { $0.boostRunAnneal(run.id) }
+                    }
+                }
+                if run.design.reasoning || run.design.agentRL {
+                    tile("Inject teacher traces", symbol: "arrow.triangle.pull",
+                         body: "Distill verified CoT traces from \(teacher?.name ?? "your top reasoning model") (\(Fmt.money(TrainingInterventions.teacherTraceCost(s, run)))): +reasoning, +coding, −15% upcoming RL compute.",
+                         result: run.teacherInjected ? "Teacher traces injected." : nil, blocker: teacherBlock, action: "Inject traces") {
+                        store.act("Teacher traces injected") { $0.injectTeacherTraces(run.id) }
+                    }
                 }
                 if run.spikes > 0 || run.investigated {
                     tile("Investigate instability", symbol: "waveform.path.badge.minus",

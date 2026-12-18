@@ -102,6 +102,7 @@ extension GameState {
         culturePoints -= p.cost
         perks.insert(id)
         if p.tier == 4 { Achievements.unlock(&self, "culture") }
+        if p.tier == 5 { Achievements.unlock(&self, "culture_t5") }
         Sim.news(&self, "New culture: \(p.name)", "\(p.effect). It's how things are done at \(companyName) now.", .company, good: true)
         return nil
     }

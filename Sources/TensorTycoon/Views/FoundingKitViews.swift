@@ -161,7 +161,7 @@ struct KitCardList: View {
     }
 }
 
-/// The RL lab on the Research page: its level, what it adds, and the next upgrade.
+/// The RL lab on the Research page: its level, what it adds, the next upgrade, and verifiable RL gyms.
 struct RLLabCard: View {
     @Environment(GameStore.self) private var store
     let state: GameState
@@ -170,11 +170,16 @@ struct RLLabCard: View {
         let s = state
         let level = s.rlLabLevel
         let mult = FoundingKit.researchMultiplier(s)
+        let gymUpkeep = RLGyms.monthlyUpkeep(s)
+        let gymTokens = RLGyms.verifiableTokensT(s)
         Card {
             CardHeader(title: level > 0 ? "RL lab · level \(level) of \(FoundingKit.rlMaxLevel)" : "RL lab",
                        symbol: "arrow.triangle.2.circlepath",
                        subtitle: "Environments, reward models and the people who tune them. Sharpens reasoning and agents on every model you train.") {
                 if mult > 1 { Pill(text: "Research ×\(Fmt.trim(mult, 1))", color: .purple, symbol: "bolt.fill") }
+                if s.rlGyms.totalLevels > 0 {
+                    Pill(text: "\(s.rlGyms.builtCount) gym\(s.rlGyms.builtCount == 1 ? "" : "s") · −\(Int(((1 - RLGyms.rewardHackFactor(s)) * 100).rounded()))% reward hacking", color: .teal, symbol: "checkmark.shield.fill")
+                }
             }
             if level > 0 {
                 Text("Now: " + FoundingKit.rlLabEffects(level: level).joined(separator: " · ")).font(.caption)
@@ -192,6 +197,63 @@ struct RLLabCard: View {
                         store.act(level == 0 ? "RL lab opened" : "RL lab upgraded") { $0.upgradeRLLab() }
                     }
                     .disabled(s.cash < cost)
+                }
+            }
+            if level > 0 || s.rlGyms.totalLevels > 0 {
+                Divider()
+                HStack(alignment: .firstTextBaseline) {
+                    Label("Verifiable RL gyms", systemImage: "square.grid.3x2.fill").font(.callout.weight(.semibold))
+                    Spacer()
+                    if gymUpkeep > 0 {
+                        Text("+\(Fmt.tokens(gymTokens)) verifiable data · upkeep \(Fmt.money(gymUpkeep))/mo")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    } else {
+                        Text("Build domain sandboxes (up to RL lab level \(min(level, RLGyms.maxLevel)))").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 10, alignment: .top)], spacing: 10) {
+                    ForEach(RLGymKind.allCases) { kind in
+                        let lvl = s.rlGyms.level(kind)
+                        let blocker = RLGyms.upgradeBlocker(kind, s)
+                        let cost = RLGyms.upgradeCost(kind, s)
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 6) {
+                                Image(systemName: kind.symbol).foregroundStyle(lvl > 0 ? Color.teal : .secondary)
+                                Text(kind.title).font(.callout.weight(.semibold)).lineLimit(1)
+                                Spacer()
+                                HStack(spacing: 2) {
+                                    ForEach(1...RLGyms.maxLevel, id: \.self) { star in
+                                        Image(systemName: star <= lvl ? "star.fill" : "star")
+                                            .font(.caption2)
+                                            .foregroundStyle(star <= lvl ? Color.teal : .secondary.opacity(0.4))
+                                    }
+                                }
+                            }
+                            Text(kind.blurb).font(.caption2).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                            Text((lvl > 0 ? "Active (L\(lvl)): " : "L1: ") + RLGyms.effectLines(kind, level: max(1, lvl)).joined(separator: " · "))
+                                .font(.caption2).foregroundStyle(lvl > 0 ? .green : .secondary).fixedSize(horizontal: false, vertical: true)
+                            HStack {
+                                if let cost {
+                                    Button(lvl == 0 ? "Build (\(Fmt.money(cost)))" : "Upgrade L\(lvl + 1) (\(Fmt.money(cost)))") {
+                                        store.act("\(kind.title) \(lvl == 0 ? "built" : "upgraded")") { $0.upgradeRLGym(kind) }
+                                    }
+                                    .controlSize(.small)
+                                    .disabled(blocker != nil)
+                                    .help(blocker ?? "Build or upgrade this verifiable RL environment.")
+                                } else {
+                                    Label("Maxed", systemImage: "checkmark.seal.fill").font(.caption2).foregroundStyle(.teal)
+                                }
+                                if let blocker, lvl < RLGyms.maxLevel {
+                                    Text(blocker).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                                }
+                                Spacer()
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .background(lvl > 0 ? Color.teal.opacity(0.08) : Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(lvl > 0 ? Color.teal.opacity(0.35) : .clear, lineWidth: 1))
+                    }
                 }
             }
         }

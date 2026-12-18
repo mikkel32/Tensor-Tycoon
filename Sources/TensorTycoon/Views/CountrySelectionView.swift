@@ -783,7 +783,6 @@ struct NationalPartnershipsCard: View {
             let mine = s.hq.partners.sorted { $0.signed > $1.signed }
             if mine.isEmpty { Text("None yet.").font(.callout).foregroundStyle(.secondary) }
             ForEach(mine) { p in
-                let c = CountryCatalog.get(p.country)
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: p.kind.symbol).foregroundStyle(.secondary).frame(width: 18)
                     VStack(alignment: .leading, spacing: 1) {

@@ -119,7 +119,7 @@ enum ForecastEngine {
 
         // Data available & repetition
         var unique = Physics.availableTokensT(dataSources, y: y, bonuses: b)
-        unique += plan.syntheticUniqueT   // one synthetic budget: the slider and synthetic datasets, approaching your real tokens
+        unique += plan.syntheticUniqueT + RLGyms.verifiableTokensT(s)   // one synthetic budget + verifiable RL gym trajectories
         if plan.active { unique += plan.extraUniqueT }
         f.tokensPerParam = d.tokensT * 1000 / max(d.activeParamsB, 0.001)
         f.optimalTokensPerParam = d.tokensT > 0 ? (pre / 6 / (optimalParamsB(flops: pre) * 1e9)) / (optimalParamsB(flops: pre) * 1e9) : 20

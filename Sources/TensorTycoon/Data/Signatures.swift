@@ -3,7 +3,7 @@ import Foundation
 /// Your lab's signature secret: a proprietary research programme only you have, live from the first day of any era.
 /// It grows through five levels as you pour research into it, and levels 3 and 5 unlock capstone abilities.
 enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
-    case cortex, oracle, ouroboros, lodestar, mirror, forge, atlas, keel, antenna
+    case cortex, oracle, ouroboros, lodestar, mirror, forge, atlas, keel, antenna, manifold, fabric
 
     var id: String { rawValue }
 
@@ -18,6 +18,8 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
         case .atlas: "Cognitive Scaffold"
         case .keel: "Alignment Keel"
         case .antenna: "Xeno Resonance"
+        case .manifold: "Stiefel Manifold Engine"
+        case .fabric: "Optical Disaggregation Fabric"
         }
     }
 
@@ -35,6 +37,8 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
         case .atlas: "person.3.sequence.fill"
         case .keel: "shield.lefthalf.filled.badge.checkmark"
         case .antenna: "dot.radiowaves.left.and.right"
+        case .manifold: "function"
+        case .fabric: "point.3.connected.trianglepath.dotted"
         }
     }
 
@@ -49,6 +53,8 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
         case .atlas: "A scaffold that turns any model into a reliable, long-running agent."
         case .keel: "Alignment that makes models more trustworthy and more useful."
         case .antenna: "A strange knack for hearing what alien designs are trying to say."
+        case .manifold: "Post-AdamW geometry: orthogonalised updates along curved weight manifolds."
+        case .fabric: "Photonic KV interconnects splitting prefill and decode at line rate."
         }
     }
 
@@ -72,6 +78,10 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
             "Training that makes honesty and helpfulness the same objective. Customers, regulators and your own swarms trust what you ship."
         case .antenna:
             "A family of probes that map the internal geometry of designs no human wrote. Alien tech comes to you faster and makes more sense."
+        case .manifold:
+            "A closed-form Riemannian optimizer that constrains every matrix update to its natural spectral manifold. Zero gradient blow-ups and dramatic sample efficiency on post-AdamW runs."
+        case .fabric:
+            "A silicon-photonics serving fabric built to stream compressed KV blocks between compute-dense prefill racks and ultra-wideband decode engines with near-zero tail latency."
         }
     }
 
@@ -87,6 +97,8 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
         case .atlas: [.skill(.agent, 0.04), .agentQuality(0.12), .coordination(0.008)]
         case .keel: [.safety(5), .agentSafety(0.08), .enterpriseDemand(0.04), .skill(.chat, 0.03)]
         case .antenna: [.insight(0.2), .legibility(0.04)]
+        case .manifold: [.algo(0.05), .muonAlgo(0.03), .stability(0.08)]
+        case .fabric: [.throughput(0.10), .tps(0.12), .kvMemory(0.06), .scaleOut(0.05)]
         }
     }
 
@@ -102,6 +114,8 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
         case .atlas: [.agentRL(0.1)]
         case .keel: []
         case .antenna: []
+        case .manifold: [.mfu(0.03)]
+        case .fabric: [.tps(0.15)]
         }
     }
 
@@ -117,6 +131,8 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
         case .atlas: []
         case .keel: [.safety(10)]
         case .antenna: [.legibility(0.1)]
+        case .manifold: [.algo(0.13)]
+        case .fabric: [.throughput(0.20)]
         }
     }
 
@@ -132,6 +148,8 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
         case .atlas: "Agents need 40% fewer tokens, so the same chips run bigger swarms."
         case .keel: "Swarms and self-improvement runs drift 30% less."
         case .antenna: "Alien search works with a model a step below the frontier."
+        case .manifold: "Zero loss spikes on Muon and Muon² runs, plus +3 pts MFU."
+        case .fabric: "Disaggregated prefill/decode gains +12% extra capacity and +15% faster decode."
         }
     }
 
@@ -147,6 +165,8 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
         case .atlas: "Swarm output grows almost linearly with size."
         case .keel: "+10 safety, and safeguards cost your models no serving throughput."
         case .antenna: "+10 legibility, and every alien discovery arrives one generation stronger."
+        case .manifold: "Full geometric preconditioning: another ×1.35 effective compute on every run."
+        case .fabric: "Optical KV routing: +20% serving capacity and +20% decode speed across every model."
         }
     }
 

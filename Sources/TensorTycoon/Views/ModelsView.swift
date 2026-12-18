@@ -66,6 +66,14 @@ private struct ModelCard: View {
                         if m.efficiencyBoost > 0.05 { Pill(text: "+\(Int(m.efficiencyBoost * 100))% serving efficiency", color: .teal) }
                         if s.agentModelID == m.id { Pill(text: "Powers agent product", color: .indigo, symbol: "figure.walk.motion") }
                         if let f = Families.family(of: m.id, s), let t = f.tier(of: m.id) { Pill(text: "\(f.name) \(t.label)", color: .teal, symbol: t.symbol) }
+                        if m.kvQuant != .fp16 { Pill(text: m.kvQuant.short, color: .cyan, symbol: "memorychip.fill") }
+                        if m.prefixCache { Pill(text: "Prefix cache", color: .mint, symbol: "bolt.horizontal.fill") }
+                        if let draft = Physics.activeDraft(for: m, in: s, bonuses: store.derived.bonuses) {
+                            Pill(text: "Draft: \(draft.name)", color: .orange, symbol: "hare.fill")
+                        }
+                        if Physics.disaggregationProfile(m, state: s, bonuses: store.derived.bonuses) != nil {
+                            Pill(text: "Disaggregated", color: .indigo, symbol: "arrow.triangle.branch")
+                        }
                     }
                     Text("\(Fmt.params(m.design.paramsB)) params\(m.design.isMoE ? " (\(Fmt.params(m.design.activeParamsB)) active)" : "") · \(Fmt.tokens(m.design.tokensT)) tokens · \(m.design.contextK >= 1000 ? "1M" : "\(m.design.contextK)K") context · trained \(m.created.gameShort)")
                         .font(.callout).foregroundStyle(.secondary)
@@ -252,6 +260,7 @@ private struct ModelCard: View {
                     .pickerStyle(.segmented)
                     Text(Self.effortText(m, b)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+                servingStackPanel(m, s, b)
                 ForEach(m.deployments) { d in
                     if let a = HardwareCatalog.get(d.accelID) {
                         DeploymentRow(model: m, dep: d, accel: a, state: s)
@@ -349,6 +358,91 @@ private struct ModelCard: View {
                 }
             }
             .frame(width: 420)
+        }
+    }
+
+    /// 3.6: interactive Serving Stack panel — KV quantisation, prefix caching, speculative draft model pairing,
+    /// and disaggregated prefill/decode across heterogeneous chip deployments.
+    @ViewBuilder
+    private func servingStackPanel(_ m: AIModel, _ s: GameState, _ b: ResearchBonuses) -> some View {
+        let kvAllowed = Physics.allowedKVQuant(b)
+        let hasCache = b.researched.contains("prompt_caching")
+        let hasSpec = b.researched.contains("speculative")
+        let hasDisagg = b.researched.contains("disaggregation")
+        if kvAllowed.count > 1 || hasCache || hasSpec || hasDisagg {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Label("Serving architecture", systemImage: "cpu.fill").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Spacer()
+                    if let dis = Physics.disaggregationProfile(m, state: s, bonuses: b) {
+                        Text("Prefill \(dis.prefill.name) → Decode \(dis.decode.name) (×\(Fmt.trim(dis.capMult, 2)) cap, ×\(Fmt.trim(dis.tpsMult, 2)) tok/s)")
+                            .font(.caption2).foregroundStyle(.indigo)
+                    }
+                }
+                if kvAllowed.count > 1 {
+                    HStack(spacing: 8) {
+                        Text("KV cache").font(.caption).foregroundStyle(.secondary)
+                        Picker("KV cache", selection: Binding(get: { m.kvQuant }, set: { mode in
+                            store.act("\(m.name) KV cache set to \(mode.short)") { $0.setKVQuant(m.id, mode) }
+                        })) {
+                            ForEach(kvAllowed) { mode in Text(mode.short).tag(mode) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                    Text(m.kvQuant.detail).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 14) {
+                    if hasCache {
+                        Toggle("Prefix caching (+22% cap)", isOn: Binding(get: { m.prefixCache }, set: { on in
+                            store.act(on ? "Prefix caching enabled on \(m.name)" : "Prefix caching disabled") { $0.setPrefixCache(m.id, on) }
+                        }))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .font(.caption)
+                        .help("Reuse repeated system prompts, repositories and tool schemas in HBM (+22% serving throughput, +12% KV memory).")
+                    }
+                    if hasDisagg {
+                        let can = Physics.canDisaggregate(m, bonuses: b)
+                        Toggle("Disaggregate prefill/decode", isOn: Binding(get: { m.disaggregated && can }, set: { on in
+                            store.act(on ? "Disaggregated serving enabled on \(m.name)" : "Disaggregated serving disabled") { $0.setDisaggregated(m.id, on) }
+                        }))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .font(.caption)
+                        .disabled(!can)
+                        .help(can ? "Split compute-heavy prefill and bandwidth-heavy decode across your deployed chip types (+10–28% capacity and faster decode)."
+                                  : "Deploy \(m.name) onto at least two chip types (e.g. GPU prefill + wafer/LPU/fast-HBM decode) to enable.")
+                    }
+                }
+                if hasSpec {
+                    let drafts = Physics.eligibleDrafts(for: m, in: s)
+                    HStack(spacing: 8) {
+                        Text("Speculative draft").font(.caption).foregroundStyle(.secondary)
+                        Picker("Speculative draft", selection: Binding(get: { m.draftModelID }, set: { did in
+                            store.act(did == nil ? "Speculative draft cleared" : "Speculative draft paired") { $0.setDraftModel(m.id, draftID: did) }
+                        })) {
+                            Text("None").tag(UUID?.none)
+                            ForEach(drafts) { d in
+                                let st = Physics.speculativeStats(main: m, draft: d, bonuses: b)
+                                Text("\(d.name) (\(Fmt.params(d.design.activeParamsB)) · \(Int((st.acceptance * 100).rounded()))% accept · ×\(Fmt.trim(st.tpsMult, 2)) tok/s)").tag(UUID?.some(d.id))
+                            }
+                        }
+                        .labelsHidden()
+                        .disabled(drafts.isEmpty)
+                    }
+                    if drafts.isEmpty {
+                        Text("Release a smaller model (≤45% active parameters, e.g. a distilled tier) to pair as a speculative draft.")
+                            .font(.caption2).foregroundStyle(.tertiary)
+                    } else if let draft = Physics.activeDraft(for: m, in: s, bonuses: b) {
+                        let st = Physics.speculativeStats(main: m, draft: draft, bonuses: b)
+                        Text("Drafting with \(draft.name): \(Int((st.acceptance * 100).rounded()))% token acceptance → ×\(Fmt.trim(st.tpsMult, 2)) per-user tok/s (\(Fmt.pct(1 - st.capMult, decimals: 0)) draft FLOP overhead).")
+                            .font(.caption2).foregroundStyle(.orange)
+                    }
+                }
+            }
+            .padding(10)
+            .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
         }
     }
 

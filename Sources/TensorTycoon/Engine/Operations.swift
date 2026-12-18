@@ -26,6 +26,8 @@ struct OpsPolicy: Codable, Hashable {
     @D var autoLeads: Bool = false
     /// Plan and start the next frontier run on idle chips when it would beat your best model.
     @D var autoTrain: Bool = false
+    /// 3.6: automatically enable KV quantisation, prefix caching, disaggregated serving, and best speculative draft pairing.
+    @D var autoOptimizeServing: Bool = false
     /// Monthly cloud rent the capacity delegate may take on when your own chips can't carry demand (0 = never rents).
     @D var rentBudget: Double = 0
     /// The on-demand rentals the capacity delegate took out: it only ever gives back its own.
@@ -48,13 +50,13 @@ struct OpsPolicy: Codable, Hashable {
     static var recommended: OpsPolicy {
         var o = OpsPolicy()
         o.autoscale = true; o.autoLaunch = true; o.autoRenew = true; o.leaseIdle = true
-        o.autoRaises = true; o.autoLeads = true; o.autoTrain = true
+        o.autoRaises = true; o.autoLeads = true; o.autoTrain = true; o.autoOptimizeServing = true
         return o
     }
 
     var target: Double { targetUtil > 0 ? targetUtil : 0.8 }
     var reserveShare: Double { reserve > 0 ? reserve : 0.15 }
-    var anyOn: Bool { autoscale || autoLaunch || autoRenew || leaseIdle || autoHire || autoRaises || autoLeads || autoTrain }
+    var anyOn: Bool { autoscale || autoLaunch || autoRenew || leaseIdle || autoHire || autoRaises || autoLeads || autoTrain || autoOptimizeServing }
 }
 
 extension OpsPolicy: DefaultValue {
@@ -114,6 +116,7 @@ enum Operations {
         let day = Int(s.date.timeIntervalSince1970 / 86_400)
         guard day % comp.everyDays == 0 else { return }
         if s.ops.autoLaunch { autoLaunch(&s) }
+        if s.ops.autoOptimizeServing { optimizeServing(&s, b) }
         if s.ops.autoscale {
             autoscale(&s, b, precision: comp.precision)
             freeTrainingChips(&s, b)
@@ -174,7 +177,7 @@ enum Operations {
                 return abs(rx - ry) > 1e-9 * max(rx, ry) ? rx > ry : x.per > y.per
             }
             guard !cands.isEmpty else { continue }
-            let cap = m.deployments.reduce(0) { $0 + Physics.capacity(m, deployment: $1, bonuses: b) }
+            let cap = Physics.modelCapacity(m, state: s, bonuses: b)
             let need = demand > 0 ? demand / aim : 0
             // 3.5: a family tier on sale with no servers yet gets one replica, so it can start winning traffic.
             let seed = demand <= 0 && m.deployments.isEmpty && m.api && Families.tier(of: m.id, s) != nil
@@ -447,6 +450,11 @@ enum Operations {
             out["autoRenew"] = soon.isEmpty ? "No rental ends in the next two weeks."
                 : "\(soon.count) rental\(soon.count == 1 ? "" : "s") end within two weeks; in-use ones renew, idle ones lapse."
         }
+        if s.ops.autoOptimizeServing {
+            let live = s.models.filter { $0.released && !$0.retired }.count
+            out["autoOptimizeServing"] = live == 0 ? "No live models to optimise yet."
+                : "Checks \(live) live model\(live == 1 ? "" : "s") \(when) for KV compression, prefix caching, speculative drafts and disaggregation."
+        }
         if s.ops.autoTrain {
             if let r = s.runs.first(where: { $0.kind == .full && ($0.status == .running || $0.status == .postTraining) }) {
                 out["autoTrain"] = "\(r.design.name) is training; plans the next run after it finishes."
@@ -571,6 +579,39 @@ enum Operations {
             }
         }
     }
+    /// 3.6: automatically configure KV compression, prefix caching, disaggregated serving, and best speculative draft pairing.
+    static func optimizeServing(_ s: inout GameState, _ b: ResearchBonuses) {
+        let kvAllowed = Physics.allowedKVQuant(b)
+        let bestKV: KVQuantMode = kvAllowed.contains(.polar2) ? .polar2 : (kvAllowed.contains(.turbo35) ? .turbo35 : (kvAllowed.contains(.fp8) ? .fp8 : .fp16))
+        for i in s.models.indices where s.models[i].released && !s.models[i].retired {
+            let id = s.models[i].id
+            let name = s.models[i].name
+            if bestKV != .fp16 && s.models[i].design.contextK >= 32 && s.models[i].kvQuant == .fp16 {
+                if s.setKVQuant(id, bestKV) == nil {
+                    note(&s, "serveopt", "Enabled \(bestKV.short) KV compression on \(name).")
+                }
+            }
+            if !s.models[i].prefixCache && b.researched.contains("prompt_caching") {
+                if s.setPrefixCache(id, true) == nil {
+                    note(&s, "serveopt", "Enabled prompt prefix caching on \(name) (+22% throughput).")
+                }
+            }
+            if !s.models[i].disaggregated && Physics.canDisaggregate(s.models[i], bonuses: b) {
+                if s.setDisaggregated(id, true) == nil {
+                    note(&s, "serveopt", "Enabled disaggregated prefill/decode across \(name)'s heterogeneous chip fleet.")
+                }
+            }
+            if s.models[i].draftModelID == nil && b.researched.contains("speculative") {
+                let drafts = Physics.eligibleDrafts(for: s.models[i], in: s)
+                if let best = drafts.max(by: { Physics.speculativeStats(main: s.models[i], draft: $0, bonuses: b).tpsMult < Physics.speculativeStats(main: s.models[i], draft: $1, bonuses: b).tpsMult }),
+                   Physics.speculativeStats(main: s.models[i], draft: best, bonuses: b).tpsMult >= 1.35 {
+                    if s.setDraftModel(id, draftID: best.id) == nil {
+                        note(&s, "serveopt", "Paired \(best.name) as speculative draft for \(name).")
+                    }
+                }
+            }
+        }
+    }
 }
 
 // MARK: - Player actions
@@ -587,7 +628,6 @@ extension GameState {
         guard let i = models.firstIndex(where: { $0.id == id }) else { return "Not found." }
         if !models[i].released, let e = release(id, api: true, openWeights: false, plan: plan ?? Launches.delegatePlan(self), by: by) { return e }
         let m = models[i]
-        let b = bonuses
         // Servers: on its training hardware if there are idle chips, as many as the model it replaces had.
         if m.deployments.isEmpty { provisionServers(id) }
         func better(than other: UUID?) -> Bool {

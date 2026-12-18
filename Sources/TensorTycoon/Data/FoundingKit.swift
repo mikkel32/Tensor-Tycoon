@@ -114,11 +114,17 @@ enum FoundingKit {
         FoundingCard(id: "frontier_fever", name: "Frontier fever", category: .research, cost: 2, symbol: "sparkles",
                      blurb: "Your team only gets out of bed for ideas nobody has had yet.",
                      pros: ["+50% frontier research", "+10% research speed"]),
+        FoundingCard(id: "post_adamw", name: "Post-AdamW theorists", category: .research, cost: 4, symbol: "function",
+                     blurb: "Your founding team wrote the orthogonalised-momentum proofs before anyone else.",
+                     pros: ["Muon optimizer researched on day one", "Optimization research 1.5× as fast", "−20% loss spikes"]),
 
         // MARK: RL & post-training
         FoundingCard(id: "rl_pioneers", name: "RL pioneers", category: .rl, cost: 4, symbol: "arrow.triangle.2.circlepath",
                      blurb: "You trained agents to play games before it was cool. Now you train models to think.",
                      pros: ["Opens your RL lab at level 2", "Reasoning & RL research 2× as fast"]),
+        FoundingCard(id: "rl_gym_architects", name: "RL gym architects", category: .rl, cost: 4, symbol: "square.grid.3x2.fill",
+                     blurb: "You arrive with Formal Math and Containerised SWE verifiers already humming in the cloud.",
+                     pros: ["RL lab +1 level", "Formal Math & SWE Sandbox gyms start at level 1"]),
         FoundingCard(id: "rlhf_pipeline", name: "RLHF pipeline", category: .rl, cost: 3, symbol: "hand.thumbsup.fill",
                      blurb: "A labelling vendor, a preference dataset and the code to use them, ready on day one.",
                      pros: ["Instruction Tuning, RLHF and DPO researched", "RL lab +1 level"]),
@@ -151,6 +157,12 @@ enum FoundingKit {
         FoundingCard(id: "overclock", name: "Overclocked garage", category: .compute, cost: 2, symbol: "gauge.with.dots.needle.100percent",
                      blurb: "Custom kernels, custom cooling, custom everything.",
                      pros: ["+3 pts MFU", "×1.05 effective compute"]),
+        FoundingCard(id: "disagg_pioneers", name: "Disaggregated serving pioneers", category: .compute, cost: 3, symbol: "arrow.triangle.branch",
+                     blurb: "You built a custom prefill/decode router before it had a name.",
+                     pros: ["KV-Cache Quantization & Prompt Caching researched", "+20% serving throughput", "+15% tokens/sec"]),
+        FoundingCard(id: "nordic_wind", name: "Nordic wind consortium", category: .compute, cost: 3, symbol: "wind",
+                     blurb: "Long-term offshore wind contracts and cold air keep every rack humming for pennies.",
+                     pros: ["−20% power costs", "−15% hardware lead times", "+0.3 board confidence a month"]),
 
         // MARK: Money
         FoundingCard(id: "rich_uncle", name: "Rich uncle", category: .money, cost: 3, symbol: "banknote.fill",
@@ -224,6 +236,12 @@ enum FoundingKit {
         FoundingCard(id: "impatient_board", name: "Impatient board", category: .wildcard, cost: -3, symbol: "hourglass",
                      blurb: "Your investors want a return by Christmas.",
                      pros: [], cons: ["Board confidence drifts down 0.8 a month"]),
+        FoundingCard(id: "export_scrutiny", name: "Export-control scrutiny", category: .wildcard, cost: -3, symbol: "exclamationmark.shield.fill",
+                     blurb: "Customs and commerce officials review every single rack shipment twice.",
+                     pros: [], cons: ["−15% vendor allocation", "+20% hardware lead times", "+30% fines"]),
+        FoundingCard(id: "tech_debt", name: "Legacy codebase debt", category: .wildcard, cost: -2, symbol: "wrench.and.screwdriver.fill",
+                     blurb: "Your early framework is held together by bash scripts and prayers.",
+                     pros: [], cons: ["−2 pts MFU", "−8% research speed"]),
     ]
 
     static let byID: [String: FoundingCard] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
@@ -270,6 +288,10 @@ enum FoundingKit {
         case "reg_friend": t.fines += 0.5; t.confidence += 0.3; t.safety += 3
         case "glass_cannon": t.mfu += 0.03; t.safety -= 12; t.drift -= 0.40; t.fines -= 0.5
         case "impatient_board": t.confidence -= 0.8
+        case "post_adamw": t.spikes += 0.20
+        case "nordic_wind": t.power += 0.20; t.leadTime += 0.15; t.confidence += 0.3
+        case "export_scrutiny": t.allocation -= 0.15; t.leadTime -= 0.20; t.fines -= 0.30
+        case "tech_debt": t.mfu -= 0.02; t.rp -= 0.08
         default: break
         }
     }
@@ -291,6 +313,7 @@ enum FoundingKit {
         "synth_engine": [.dataTokens(0.3), .dataAlgo(0.04)],
         "data_curator": [.contaminationGuard(0.3)],
         "time_traveller": [.forecast(0.4)],
+        "disagg_pioneers": [.throughput(0.20), .tps(0.15)],
     ]
 
     static let virtualItems: [ResearchItem] = [
@@ -305,7 +328,7 @@ enum FoundingKit {
     static func rlLevels(_ id: String) -> Int {
         switch id {
         case "rl_pioneers": 2
-        case "rlhf_pipeline", "reward_whisperers", "self_play": 1
+        case "rlhf_pipeline", "reward_whisperers", "self_play", "rl_gym_architects": 1
         default: 0
         }
     }

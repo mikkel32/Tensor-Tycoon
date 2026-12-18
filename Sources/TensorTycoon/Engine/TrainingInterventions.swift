@@ -252,7 +252,7 @@ enum TrainingInterventions {
         var partial = run.design
         partial.tokensT = max(run.design.tokensT * p, 0.0001)
         let f = Training.forecast(partial, run, s)
-        let known = -run.qualityPenalty - plan.penalty + run.lrCredit - (run.bugFound ? run.bugPenalty * 0.25 : 0)
+        let known = -run.qualityPenalty + run.interventionBonusC - plan.penalty + run.lrCredit - (run.bugFound ? run.bugPenalty * 0.25 : 0)
         let c = f.c + run.revealMean + known
         let set = Leaderboard.indexSet(s)
         let extra = (run.dReasoning, run.dCode, run.dChat, run.dSafety, run.dLang)
@@ -280,7 +280,7 @@ enum TrainingInterventions {
         var longer = run.design
         longer.tokensT *= 1 + x
         let f = Training.forecast(longer, run, s)
-        let known = -run.qualityPenalty - (wsd ? 0 : 0.01) + run.lrCreditAtEnd - (run.bugFound ? run.bugPenalty * 0.25 : 0)
+        let known = -run.qualityPenalty + run.interventionBonusC - (wsd ? 0 : 0.01) + run.lrCreditAtEnd - (run.bugFound ? run.bugPenalty * 0.25 : 0)
         let extra = (run.dReasoning, run.dCode, run.dChat, run.dSafety, run.dLang)
         let index = ForecastEngine.index(ForecastEngine.profile(f, design: longer, key: "extend", c: f.c + run.revealMean + known, extra: extra),
                                          set: Leaderboard.indexSet(s))
@@ -372,6 +372,115 @@ enum TrainingInterventions {
         Training.runLog(&s, i, text)
         return text
     }
+
+    // MARK: 3.6: Mid-run optimizer swap, high-density annealing & teacher traces
+
+    static func muon2SwapBlocker(_ s: GameState, _ run: TrainingRun) -> String? {
+        guard run.kind == .full, run.status == .running else { return "Only a run in pre-training can switch optimizers." }
+        guard s.bonuses.has(.muon2) else { return "Research Muon² first." }
+        if run.design.optimizer == .muon2 || run.muon2Swapped { return "Already running on Muon²." }
+        if run.progress < 0.05 { return "Wait until 5% of pre-training before swapping optimizers." }
+        if run.progress > 0.85 { return "Too late in pre-training to amortise an optimizer state re-warm." }
+        return nil
+    }
+
+    /// Hot-swap a live AdamW/Muon/Shampoo run onto Muon² mid-run: costs 1 day of cluster FLOPs to re-warm
+    /// orthogonalised moments, boosts remaining MFU (+3.5 pts), cuts future loss spikes, and adds capability.
+    static func swapToMuon2(_ s: inout GameState, _ i: Int) -> String {
+        let perDay = Training.dailyFlops(s.runs[i], state: s)
+        let rewound = min(s.runs[i].flopsDone, perDay)
+        TrainingExperience.rewound(&s, i, rewound)
+        s.runs[i].flopsDone = max(0, s.runs[i].flopsDone - rewound)
+        let remaining = max(0.05, 1.0 - s.runs[i].progress)
+        let gain = remaining * 0.045 * s.bonuses.result("muon2")
+        s.runs[i].design.optimizer = .muon2
+        s.runs[i].muon2Swapped = true
+        s.runs[i].interventionBonusC += gain
+        Achievements.unlock(&s, "midrun_surgeon")
+        let text = "Hot-swapped optimizer to Muon² (1 day re-warm): +\(Fmt.trim(gain, 3)) c expected, higher MFU and fewer spikes ahead."
+        Training.runLog(&s, i, text)
+        return text
+    }
+
+    static func annealBoostCost(_ s: GameState, _ run: TrainingRun) -> Double {
+        max(100_000, Physics.dailyChipCost(run.design, state: s) * 1.5)
+    }
+
+    static func annealBoostBlocker(_ s: GameState, _ run: TrainingRun) -> String? {
+        guard run.kind == .full, run.status == .running else { return "Only a run in pre-training can boost annealing." }
+        guard s.bonuses.has(.curriculum) else { return "Research Annealing & Data Curriculum first." }
+        if run.annealBoosted { return "High-density annealing already active." }
+        if run.progress < 0.72 { return "Available during the final 28% of pre-training (currently \(Int(run.progress * 100))%)." }
+        let cost = annealBoostCost(s, run)
+        if s.cash < cost { return "Needs \(Fmt.money(cost)) for curated high-density data." }
+        return nil
+    }
+
+    /// Inject ultra-clean curated math/code/textbook data into the final pre-training cooldown phase.
+    static func boostAnneal(_ s: inout GameState, _ i: Int) -> String {
+        let cost = annealBoostCost(s, s.runs[i])
+        s.cash -= cost
+        s.month.costData += cost
+        s.runs[i].cost += cost
+        s.runs[i].annealBoosted = true
+        let gain = 0.038 * s.bonuses.result("curriculum")
+        s.runs[i].interventionBonusC += gain
+        s.runs[i].dReasoning += 0.02
+        s.runs[i].dCode += 0.02
+        Achievements.unlock(&s, "midrun_surgeon")
+        let text = "Final-phase high-density annealing injected (\(Fmt.money(cost))): +\(Fmt.trim(gain, 3)) c, +reasoning & +coding."
+        Training.runLog(&s, i, text)
+        return text
+    }
+
+    static func bestTeacher(for run: TrainingRun, in s: GameState) -> AIModel? {
+        let targetC = run.forecast?.baseC ?? 0
+        return s.releasedModels
+            .filter { $0.reasoning && $0.c >= targetC - 0.8 }
+            .max { $0.c < $1.c }
+    }
+
+    static func teacherTraceCost(_ s: GameState, _ run: TrainingRun) -> Double {
+        max(75_000, Physics.dailyChipCost(run.design, state: s) * 0.8)
+    }
+
+    static func teacherTraceBlocker(_ s: GameState, _ run: TrainingRun) -> String? {
+        guard run.kind == .full, run.status == .running || run.status == .postTraining else { return "Only a live run can use teacher traces." }
+        guard run.design.reasoning || run.design.agentRL else { return "Only reasoning or agentic runs benefit from teacher CoT traces." }
+        if run.teacherInjected { return "Teacher reasoning traces already injected." }
+        guard bestTeacher(for: run, in: s) != nil else { return "Release a strong reasoning model first to act as teacher." }
+        let cost = teacherTraceCost(s, run)
+        if s.cash < cost { return "Generating verified traces costs \(Fmt.money(cost))." }
+        return nil
+    }
+
+    /// Feed verified chain-of-thought traces from your strongest reasoning model into this run's post-training stages.
+    static func injectTeacher(_ s: inout GameState, _ i: Int) -> String {
+        guard let teacher = bestTeacher(for: s.runs[i], in: s) else { return "No teacher available." }
+        let cost = teacherTraceCost(s, s.runs[i])
+        s.cash -= cost
+        s.month.costOther += cost
+        s.runs[i].cost += cost
+        s.runs[i].teacherInjected = true
+        s.runs[i].dReasoning += 0.045
+        s.runs[i].dCode += 0.03
+        // Speed up upcoming Reasoning RL / Agentic RL stages by 15%.
+        var saved = 0.0
+        for idx in s.runs[i].stages.indices where !s.runs[i].stages[idx].isPre {
+            let name = s.runs[i].stages[idx].name
+            guard name == "Reasoning RL" || name == "Agentic RL" else { continue }
+            if s.runs[i].status == .running || idx > s.runs[i].stageIndex {
+                let cut = s.runs[i].stages[idx].flops * 0.15
+                s.runs[i].stages[idx].flops -= cut
+                saved += cut
+            }
+        }
+        if saved > 0 { s.runs[i].postTrainFlops = max(0, s.runs[i].postTrainFlops - saved) }
+        Achievements.unlock(&s, "midrun_surgeon")
+        let text = "Injected verified traces from \(teacher.name) (\(Fmt.money(cost))): +reasoning, +coding, −15% upcoming RL compute."
+        Training.runLog(&s, i, text)
+        return text
+    }
 }
 
 extension GameState {
@@ -407,6 +516,27 @@ extension GameState {
         guard let i = runs.firstIndex(where: { $0.id == id }) else { return "Not found." }
         if let why = TrainingInterventions.extendBlocker(self, runs[i], by: x) { return why }
         _ = TrainingInterventions.extend(&self, i, by: x)
+        return nil
+    }
+
+    mutating func swapRunToMuon2(_ id: UUID) -> String? {
+        guard let i = runs.firstIndex(where: { $0.id == id }) else { return "Not found." }
+        if let why = TrainingInterventions.muon2SwapBlocker(self, runs[i]) { return why }
+        _ = TrainingInterventions.swapToMuon2(&self, i)
+        return nil
+    }
+
+    mutating func boostRunAnneal(_ id: UUID) -> String? {
+        guard let i = runs.firstIndex(where: { $0.id == id }) else { return "Not found." }
+        if let why = TrainingInterventions.annealBoostBlocker(self, runs[i]) { return why }
+        _ = TrainingInterventions.boostAnneal(&self, i)
+        return nil
+    }
+
+    mutating func injectTeacherTraces(_ id: UUID) -> String? {
+        guard let i = runs.firstIndex(where: { $0.id == id }) else { return "Not found." }
+        if let why = TrainingInterventions.teacherTraceBlocker(self, runs[i]) { return why }
+        _ = TrainingInterventions.injectTeacher(&self, i)
         return nil
     }
 }

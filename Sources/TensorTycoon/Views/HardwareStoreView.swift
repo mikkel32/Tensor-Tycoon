@@ -478,12 +478,21 @@ struct AcceleratorDetail: View {
             if let rent {
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
+                    let spotMult = Economy.spotFactor(s)
                     Picker("Term", selection: $term) {
-                        ForEach(RentalTerm.allCases) { t in Text("\(t.rawValue) (\(Fmt.price(rent * t.discount))/hr)").tag(t) }
+                        ForEach(RentalTerm.allCases) { t in
+                            let hr = t == .spot ? rent * t.discount * spotMult : rent * t.discount
+                            Text("\(t.rawValue) (\(Fmt.price(hr))/hr)").tag(t)
+                        }
                     }
-                    let monthly = rent * term.discount * 24 * 30.4 * Double(qty)
+                    let unitHr = term == .spot ? rent * term.discount * spotMult : rent * term.discount
+                    let monthly = unitHr * 24 * 30.4 * Double(qty)
                     let room = Economy.rentalRoom(a, s)
                     let rented = Economy.rentedCount(a, s)
+                    if term == .spot {
+                        Label("Spot capacity floats daily (today \(Int((spotMult * 100).rounded()))% of baseline, cancelable anytime for $0) — great for research and fault-tolerant runs, but providers can reclaim chips during demand spikes.", systemImage: "bolt.badge.clock")
+                            .font(.caption2).foregroundStyle(.teal).fixedSize(horizontal: false, vertical: true)
+                    }
                     HStack {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("\(Fmt.money(monthly))/month").font(.headline.monospacedDigit())

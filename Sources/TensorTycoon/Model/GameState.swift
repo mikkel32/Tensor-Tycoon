@@ -95,6 +95,7 @@ struct Candidate: Codable, Identifiable, Hashable {
 // MARK: - Hardware
 
 enum RentalTerm: String, Codable, CaseIterable, Identifiable {
+    case spot = "Spot (interruptible)"
     case onDemand = "On-demand"
     case reserved1y = "1-year reserved"
     case reserved3y = "3-year reserved"
@@ -103,6 +104,7 @@ enum RentalTerm: String, Codable, CaseIterable, Identifiable {
 
     var discount: Double {
         switch self {
+        case .spot: 0.45
         case .onDemand: 1.0
         case .reserved1y: 0.68
         case .reserved3y: 0.48
@@ -111,7 +113,7 @@ enum RentalTerm: String, Codable, CaseIterable, Identifiable {
 
     var months: Int? {
         switch self {
-        case .onDemand: nil
+        case .spot, .onDemand: nil
         case .reserved1y: 12
         case .reserved3y: 36
         }
@@ -627,6 +629,11 @@ struct TrainingRun: Codable, Identifiable, Hashable {
     @D var automationActions: Int = 0
     @D var automationDiagnostics: Int = 0
     @D var automationMilestones: [Double] = []
+    // 3.6: live mid-run training interventions
+    @D var muon2Swapped: Bool = false
+    @D var annealBoosted: Bool = false
+    @D var teacherInjected: Bool = false
+    @D var interventionBonusC: Double = 0
 
     var schedule: LRSchedule { LRSchedule(rawValue: lr) ?? .standard }
     /// Learning-rate quality the finished model would carry if the current learning rate held to the end.
@@ -692,6 +699,53 @@ struct Deployment: Codable, Identifiable, Hashable {
     var accelID: String
     var chips: Int
 }
+
+/// 3.6: independent KV-cache compression for serving (separate from weight precision).
+enum KVQuantMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case fp16 = "FP16 KV"
+    case fp8 = "FP8 KV"
+    case turbo35 = "TurboQuant 3.5-bit"
+    case polar2 = "Sub-2-Bit Polar"
+    var id: String { rawValue }
+
+    var short: String {
+        switch self {
+        case .fp16: "FP16"
+        case .fp8: "FP8"
+        case .turbo35: "Turbo 3.5b"
+        case .polar2: "Polar 2b"
+        }
+    }
+
+    var memoryFactor: Double {
+        switch self {
+        case .fp16: 1.0
+        case .fp8: 0.55
+        case .turbo35: 0.22
+        case .polar2: 0.12
+        }
+    }
+
+    var qualityPenalty: Double {
+        switch self {
+        case .fp16: 0
+        case .fp8: 0.004
+        case .turbo35: 0.006
+        case .polar2: 0.010
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .fp16: "Full-precision key/value cache: zero quality loss, full KV memory."
+        case .fp8: "8-bit KV cache: −45% KV memory and faster long-context decode (−0.004 c)."
+        case .turbo35: "3.5-bit PolarQuant + QJL compression: −78% KV memory, near-lossless long-context speed (−0.006 c)."
+        case .polar2: "Sub-2-bit polar KV compression: −88% KV memory for extreme concurrency (−0.010 c)."
+        }
+    }
+}
+
+extension KVQuantMode: DefaultValue { static var defaultValue: KVQuantMode { .fp16 } }
 
 struct AIModel: Codable, Identifiable, Hashable {
     var id = StableID.next()
@@ -761,6 +815,11 @@ struct AIModel: Codable, Identifiable, Hashable {
     @D var knowHow: [Double] = []
     /// 3.8: how long a reasoning model thinks per answer (Families.thinkingTokens).
     @D var effort: ReasoningEffort = .medium
+    // 3.6: serving stack controls (KV quantisation, prefix caching, speculative draft pairing, disaggregated prefill/decode).
+    @D var kvQuant: KVQuantMode = .fp16
+    @D var prefixCache: Bool = false
+    @D var draftModelID: UUID? = nil
+    @D var disaggregated: Bool = false
     // live stats (updated daily)
     var demandTokensDay: Double = 0
     var servedTokensDay: Double = 0
@@ -1494,6 +1553,8 @@ struct GameState: Codable {
     @D var kitMode: String = ""
     /// Your reinforcement-learning lab's level (0 = none yet).
     @D var rlLabLevel: Int = 0
+    /// 3.6: domain-specific verifiable RL environments built inside the RL lab.
+    @D var rlGyms: RLGymState = RLGymState()
     /// Starter quests (the opening checklist pays small rewards) are on for this game.
     @D var questsOn: Bool = false
     /// Starter quests already rewarded.

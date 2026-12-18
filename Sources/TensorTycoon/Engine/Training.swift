@@ -363,7 +363,7 @@ enum Training {
         case .heavy: rl = 1.3
         case .extreme: rl = 1.6
         }
-        return 0.16 * rl * (s.researched.contains("cot_monitoring") ? 0.35 : 1) * (s.researched.contains("verifiers") ? 0.7 : 1) * (s.researched.contains("dapo") ? 0.75 : 1)
+        return 0.16 * rl * (s.researched.contains("cot_monitoring") ? 0.35 : 1) * (s.researched.contains("verifiers") ? 0.7 : 1) * (s.researched.contains("dapo") ? 0.75 : 1) * RLGyms.rewardHackFactor(s)
     }
 
     /// The post-training risks of a design and the research that prevents them, for the Model Lab.
@@ -628,6 +628,7 @@ enum Training {
 
     /// Daily chance of a loss spike once pre-training is past 3%.
     static func spikeChance(_ d: ModelDesign, lr: LRSchedule, state s: GameState, bonuses b: ResearchBonuses) -> Double {
+        if s.signatureAt(.manifold, 3) && (d.optimizer == .muon || d.optimizer == .muon2) { return 0 }
         let precision: Double = d.precision == .fp4 ? 2.2 : (d.precision == .fp8 ? 1.4 : 1)
         var arch = 1.0
         if d.optimizer == .muon { arch *= s.researched.contains("muon_clip") ? 0.9 : 1.8 }
@@ -650,7 +651,7 @@ enum Training {
 
     /// Deviation from forecast that the run has "earned" by fraction f (log10 effective compute).
     static func trueDeviation(_ run: TrainingRun, at f: Double) -> Double {
-        var dev = run.epsilon * sqrt(max(0, f)) - run.qualityPenalty
+        var dev = run.epsilon * sqrt(max(0, f)) - run.qualityPenalty + run.interventionBonusC
         if !run.bugFound && f > run.bugOnset {
             dev -= run.bugPenalty * min(1, (f - run.bugOnset) / 0.15)
         }
@@ -702,7 +703,7 @@ enum Training {
         guard let fc = run.forecast else { return (0, 0, 0) }
         let f = forecast(run.design, run, s)
         let set = Leaderboard.indexSet(s)
-        let known = -run.qualityPenalty + run.lrCreditAtEnd - (run.bugFound ? run.bugPenalty * 0.25 : 0)
+        let known = -run.qualityPenalty + run.interventionBonusC + run.lrCreditAtEnd - (run.bugFound ? run.bugPenalty * 0.25 : 0)
         let mean = fc.baseC + run.revealMean + known
         let extra = (run.dReasoning, run.dCode, run.dChat, run.dSafety, run.dLang)
         func idx(_ c: Double, _ k: String) -> Double {
@@ -1116,6 +1117,8 @@ enum Training {
             model.tradeoffChat = t.tradeoffChat
         }
         if let plan = run.dataPlan { for dom in CapDomain.allCases { domains[dom.index] += plan.domain(dom) } }
+        let gymDoms = RLGyms.domainBonuses(s)
+        for dom in CapDomain.allCases { domains[dom.index] += gymDoms[dom.index] }
         if domains.contains(where: { $0 != 0 }) { model.domainBonus = domains }
         model.safety = clamp(fc.safety + run.dSafety, 0, 100)
         model.cForecast = run.forecast?.c ?? base

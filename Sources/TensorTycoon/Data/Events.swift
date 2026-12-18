@@ -357,6 +357,13 @@ enum AchievementCatalog {
         Achievement(id: "turbo_served", title: "3.5-Bit Context", detail: "Unlock TurboQuant KV compression and serve over 500M tokens per second.", symbol: "memorychip.fill"),
         Achievement(id: "agent_merchant", title: "Autonomous Checkout", detail: "Generate $1B annualised revenue from Agentic Commerce.", symbol: "creditcard.fill"),
         Achievement(id: "sovereign_champion", title: "Nordic Forge", detail: "Release a Top 5 open-weights model from a non-US headquarters.", symbol: "globe.europe.africa.fill"),
+        // 3.6: serving stack, RL gyms, live interventions, spot compute & tier-5 culture
+        Achievement(id: "speculative_serve", title: "Speed Demon", detail: "Pair a smaller released model as a speculative decoding draft on a flagship model.", symbol: "hare.fill"),
+        Achievement(id: "disagg_architect", title: "Split Fabric", detail: "Enable disaggregated prefill/decode serving across two or more accelerator types.", symbol: "arrow.triangle.branch"),
+        Achievement(id: "gym_builder", title: "Gym Architect", detail: "Build three Verifiable RL Gyms or upgrade any gym to level 3.", symbol: "square.grid.3x2.fill"),
+        Achievement(id: "midrun_surgeon", title: "Mid-Run Surgeon", detail: "Perform a live mid-run intervention: Muon² hot-swap, high-density annealing, or teacher trace injection.", symbol: "wand.and.stars"),
+        Achievement(id: "spot_arbitrage", title: "Spot Arbitrageur", detail: "Rent at least 256 interruptible Spot accelerators at once.", symbol: "bolt.badge.clock.fill"),
+        Achievement(id: "culture_t5", title: "Civilisation Builder", detail: "Adopt a tier-5 capstone culture perk.", symbol: "crown.fill"),
     ] + FunCatalog.achievements   // 3.5: fun systems
 
     static let byID: [String: Achievement] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })

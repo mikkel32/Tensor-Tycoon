@@ -302,7 +302,7 @@ enum ReplayHarness {
         // Money: cash, debts, board confidence and the day's new alerts.
         let debts = s.corp.debts.map { "\($0.kind.rawValue) \(Fmt.money($0.balance)) (+\(Fmt.trim($0.penalty, 1)) pts, \($0.breaches) breaches)" }.joined(separator: ", ")
         let leases = s.sites.filter(\.isTermLease).map { "\($0.name): \(Fmt.money($0.monthlyFee))/mo, +\(Fmt.watts($0.rampKW * 1000)) to come, deposit \(Fmt.money($0.deposit))" }.joined(separator: "; ")
-        print("    cash \(Fmt.money(s.cash)) · debt \(Fmt.money(Economy.debt(s))) [\(debts)] · board \(Int(s.boardConfidence)) · rating \(s.corp.rating) · leases: \(leases)")
+        print("    cash \(Fmt.money(s.cash)) · debt \(Fmt.money(Economy.debt(s))) [\(debts)] · board \(Int(s.boardConfidence)) · rating \(s.corp.rating.map(String.init) ?? "—") · leases: \(leases)")
         if ProcessInfo.processInfo.environment["REPLAY_SITES"] != nil {
             for r in Campus.overview(s) {
                 print("    site \(r.site.name): \(r.ready ? "open" : "opens \(r.site.ready.gameShort)") free \(Fmt.watts(r.freeKW * 1000)) of \(Fmt.watts(r.site.capacityKW * 1000)) · chips \(r.chips.map { "\($0.count)× \($0.accelID)" }.joined(separator: ", ")) · waiting \(r.waiting) · arriving \(r.arrivals.prefix(3).map { "\($0.label) \($0.date.gameShort)" }.joined(separator: "; "))")

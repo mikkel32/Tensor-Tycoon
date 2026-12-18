@@ -83,6 +83,18 @@ enum Scenarios {
         case "munin_sovereign":
             return rankings && Fun.playerRank(s, openOnly: true) <= 5
                 && s.releasedModels.contains { $0.openWeights && (s.domainScores[$0.id.uuidString]?[.coding] ?? 0) >= 145 }
+        case "inference_king":
+            let live = s.releasedModels
+            let tpsTotal = live.reduce(0.0) { $0 + $1.servedTokensDay / 86_400 }
+            let dailyRev = live.reduce(0.0) { $0 + $1.revenueDay }
+            let dailyCost = live.reduce(0.0) { acc, m in
+                acc + m.deployments.reduce(0.0) { a2, dep in a2 + (HardwareCatalog.get(dep.accelID).map { Economy.chipDailyCost($0, count: dep.chips, state: s) } ?? 0) }
+            }
+            let margin = dailyRev > 0 ? (dailyRev - dailyCost) / dailyRev : 0
+            return tpsTotal >= 500_000_000 && margin >= 0.65 && Economy.runRate(s) >= 5e9
+        case "rl_over_scale":
+            return rankings && Fun.playerRank(s) == 1
+                && s.releasedModels.contains { $0.design.activeParamsB <= 120.01 }
         default: return false
         }
     }
@@ -98,9 +110,11 @@ enum Scenarios {
             if s.publication == .secret { return "You went Secretive." }
         case "muon_efficiency":
             if Economy.h100e(s) > 50_000 { return "Your fleet crossed 50,000 H100-equivalents." }
+        case "rl_over_scale":
+            if s.releasedModels.contains(where: { $0.design.activeParamsB > 120.01 }) { return "You released a model exceeding 120B active parameters." }
         case "bootstrapped":
             if s.rounds.count > 1 || s.isPublic { return "You took outside money." }
-        case "crash":
+        case "crash", "inference_king":
             if s.daysNegativeCash >= 55 { return "The money ran out." }
         case "alien_race":
             if s.alienArchs.isEmpty, let first = s.rivalXeno.min(by: { $0.value != $1.value ? $0.value < $1.value : $0.key < $1.key }) {
@@ -137,6 +151,14 @@ enum Scenarios {
             let byRank = r >= 99 ? 0 : min(1, 5 / Double(r))
             let bestCode = s.releasedModels.filter(\.openWeights).compactMap { s.domainScores[$0.id.uuidString]?[.coding] }.max() ?? 0
             return min(byRank, clamp(bestCode / 145, 0, 1))
+        case "inference_king":
+            let tpsTotal = s.releasedModels.reduce(0.0) { $0 + $1.servedTokensDay / 86_400 }
+            let byTps = clamp(tpsTotal / 500_000_000, 0, 1)
+            let byRev = clamp(Economy.runRate(s) / 5e9, 0, 1)
+            return min(byTps, byRev)
+        case "rl_over_scale":
+            let r = rank ?? Fun.playerRank(s)
+            return r >= 99 ? 0 : min(1, 1 / Double(r))
         default: return nil
         }
     }

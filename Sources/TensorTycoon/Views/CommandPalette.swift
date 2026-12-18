@@ -97,6 +97,19 @@ struct CommandPalette: View {
                         keywords: "era intro start help guide") { $0.showEraIntro = true })
         out.append(Item(id: "shortcuts", title: "Keyboard shortcuts", detail: "Help & Glossary", symbol: "keyboard",
                         keywords: "keys shortcuts hotkeys help") { $0.open(.help) })
+        out.append(Item(id: "quick-gyms", title: "Verifiable RL Gyms", detail: "Research → RL Lab & domain verifier sandboxes", symbol: "square.grid.3x2.fill",
+                        keywords: "rl gym verifier sandbox lean swe math cyber") { $0.open(.research) })
+        out.append(Item(id: "quick-serving", title: "Serving architecture (KV quant · Speculative · Disaggregated)", detail: "Models & Serving", symbol: "cpu.fill",
+                        keywords: "serving kv quant turboquant speculative draft disaggregated prefix cache") { $0.open(.models) })
+        out.append(Item(id: "quick-spot", title: "Spot Cloud Compute", detail: "Hardware Store — interruptible GPUs (~55% off)", symbol: "bolt.badge.clock.fill",
+                        keywords: "spot cloud interruptible rent gpu cheap") { $0.open(.hardware) })
+        if let s, !s.ops.autoOptimizeServing {
+            out.append(Item(id: "quick-serveopt", title: "Enable Serving Optimiser delegate", detail: "Automatically configures KV quant, prefix caching, drafts & disaggregation", symbol: "bolt.horizontal.circle.fill",
+                            keywords: "delegate ops auto optimise optimize serving") { st in
+                st.mutate { $0.ops.autoOptimizeServing = true }
+                st.show("Serving Optimiser delegate enabled")
+            })
+        }
         for section in Screen.sections {
             for screen in section.1 {
                 out.append(Item(id: "screen-\(screen.rawValue)", title: screen.title, detail: section.0, symbol: screen.symbol,

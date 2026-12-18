@@ -465,8 +465,82 @@ enum Physics {
 
     static func kvOverhead(_ m: AIModel, bonuses b: ResearchBonuses) -> Double {
         let ctx = m.design.contextK >= 512 ? 2.0 : (m.design.contextK >= 128 ? 1.4 : (m.design.contextK >= 32 ? 1.15 : 1.0))
-        guard m.archV2 else { return 0.3 * ctx * (1 - b.kvMemory) }
-        return 0.3 * ctx * kvFactor(m.design) * (1 - servingBonuses(m, b).kvMemory)
+        let base: Double
+        if m.archV2 {
+            base = 0.3 * ctx * kvFactor(m.design) * (1 - servingBonuses(m, b).kvMemory)
+        } else {
+            base = 0.3 * ctx * (1 - b.kvMemory)
+        }
+        let kvScaled = base * m.kvQuant.memoryFactor
+        // Prefix caching holds hot prompt KV blocks in HBM (+12% KV memory) in exchange for higher throughput.
+        let cacheMult = (m.prefixCache && b.researched.contains("prompt_caching")) ? 1.12 : 1.0
+        return kvScaled * cacheMult
+    }
+
+    static func allowedKVQuant(_ b: ResearchBonuses) -> [KVQuantMode] {
+        var out: [KVQuantMode] = [.fp16]
+        if b.researched.contains("kv_quant") { out.append(.fp8) }
+        if b.has(.turboQuant) || b.researched.contains("turboquant") { out.append(.turbo35) }
+        if b.researched.contains("x_polar_kv") { out.append(.polar2) }
+        return out
+    }
+
+    /// 3.6: throughput boost from reusing repeated prompt/system/repo KV prefixes.
+    static func prefixCacheMultiplier(_ m: AIModel, bonuses b: ResearchBonuses) -> Double {
+        guard m.prefixCache, b.researched.contains("prompt_caching") else { return 1.0 }
+        return 1.22
+    }
+
+    /// 3.6: smaller released models that can serve as a speculative draft model for `m`.
+    static func eligibleDrafts(for m: AIModel, in s: GameState) -> [AIModel] {
+        s.models.filter { cand in
+            cand.id != m.id && cand.released && !cand.retired
+                && cand.design.activeParamsB <= max(0.5, m.design.activeParamsB * 0.45)
+                && cand.design.paramsB < m.design.paramsB * 0.85
+        }.sorted { $0.c > $1.c }
+    }
+
+    /// 3.6: acceptance rate, per-user decode speed multiplier, and capacity factor for speculative draft serving.
+    static func speculativeStats(main m: AIModel, draft: AIModel, bonuses b: ResearchBonuses) -> (acceptance: Double, tpsMult: Double, capMult: Double) {
+        let gap = max(0, m.c - draft.c)
+        let eagle = b.researched.contains("eagle") ? 0.08 : 0.0
+        let familyMatch = (draft.teacherID == m.id) ? 0.09 : 0.0
+        let acceptance = clamp(0.86 - 0.14 * gap + eagle + familyMatch, 0.25, 0.94)
+        let ratio = clamp(m.design.activeParamsB / max(0.05, draft.design.activeParamsB), 2.0, 16.0)
+        let tpsMult = clamp(1.0 + acceptance * (0.65 + 0.12 * log2(ratio)), 1.15, 2.35)
+        let capMult = clamp(0.92 + 0.06 * acceptance, 0.92, 0.98)
+        return (acceptance, tpsMult, capMult)
+    }
+
+    /// 3.6: active speculative draft model for `m` (if enabled, researched, and still live).
+    static func activeDraft(for m: AIModel, in s: GameState, bonuses b: ResearchBonuses) -> AIModel? {
+        guard b.researched.contains("speculative"), let did = m.draftModelID,
+              let draft = s.models.first(where: { $0.id == did && $0.released && !$0.retired && $0.id != m.id }) else { return nil }
+        return draft
+    }
+
+    /// 3.6: whether `m` can run disaggregated prefill/decode (needs research + 2 distinct chip deployments).
+    static func canDisaggregate(_ m: AIModel, bonuses b: ResearchBonuses) -> Bool {
+        b.researched.contains("disaggregation") && m.deployments.count >= 2
+    }
+
+    /// 3.6: disaggregated prefill/decode pool pairing & gains (prefill on highest-FLOP pool, decode on fastest-bandwidth/decode pool).
+    static func disaggregationProfile(_ m: AIModel, state s: GameState? = nil, bonuses b: ResearchBonuses)
+        -> (prefill: Accelerator, decode: Accelerator, capMult: Double, tpsMult: Double)? {
+        guard m.disaggregated, canDisaggregate(m, bonuses: b) else { return nil }
+        let accels = m.deployments.compactMap { HardwareCatalog.get($0.accelID) }
+        guard accels.count >= 2 else { return nil }
+        let prefill = accels.max { $0.inferTFLOPS(m.servingPrecision) < $1.inferTFLOPS(m.servingPrecision) } ?? accels[0]
+        let decode = accels.max { ($0.bandwidthTBs * $0.decodeEff) < ($1.bandwidthTBs * $1.decodeEff) } ?? accels[1]
+        let heterogeneous = prefill.id != decode.id || accels.contains { $0.cls == .wafer || $0.decodeEff >= 0.7 }
+        let waferTech = b.researched.contains("disagg_wafer")
+        var capMult = heterogeneous ? (waferTech ? 1.28 : 1.18) : (waferTech ? 1.16 : 1.10)
+        var tpsMult = heterogeneous ? (waferTech ? 1.25 : 1.15) : 1.08
+        if let s, s.signatureAt(.fabric, 3) {
+            capMult += 0.12
+            tpsMult += 0.15
+        }
+        return (prefill, decode, capMult, tpsMult)
     }
 
     static func chipsPerReplica(_ m: AIModel, accel: Accelerator, precision: Precision, bonuses b: ResearchBonuses) -> Int {
@@ -488,7 +562,22 @@ enum Physics {
         guard usable > 0 else { return 0 }
         let flopsPerToken = 2 * max(m.design.activeParamsB, 0.001) * 1e9
         let tf = accel.inferTFLOPS(m.servingPrecision) * 1e12 * servingUtilization(b) * accel.serveFactor   // 3.9: your chips' compiler maturity
-        return Double(usable) * tf / flopsPerToken * 86_400 * (1 + m.efficiencyBoost)
+        return Double(usable) * tf / flopsPerToken * 86_400 * (1 + m.efficiencyBoost) * prefixCacheMultiplier(m, bonuses: b0)
+    }
+
+    /// 3.6: total serving capacity of `m` across all deployments, including prefix caching, speculative draft overhead,
+    /// disaggregated prefill/decode gain, and Optical Disaggregation Fabric signature.
+    static func modelCapacity(_ m: AIModel, state s: GameState, bonuses b: ResearchBonuses) -> Double {
+        var cap = m.deployments.reduce(0.0) { $0 + capacity(m, deployment: $1, bonuses: b) }
+        guard cap > 0 else { return 0 }
+        if let draft = activeDraft(for: m, in: s, bonuses: b) {
+            cap *= speculativeStats(main: m, draft: draft, bonuses: b).capMult
+        }
+        if let dis = disaggregationProfile(m, state: s, bonuses: b) {
+            cap *= dis.capMult
+        }
+        if s.signatureAt(.fabric, 5) { cap *= 1.20 }
+        return cap
     }
 
     /// Per-user decode speed in tokens/second.
@@ -499,7 +588,10 @@ enum Physics {
         let effParams = m.design.activeParamsB + 0.25 * (m.design.paramsB - m.design.activeParamsB)
         var bytesPerToken = max(effParams, 0.001) * 1e9 * precision.bytesPerParam
         // 3.4: each decoded token also reads the sequence's KV cache (a typical request fills a fifth of the window).
-        if m.archV2 { bytesPerToken += kvBytesPerToken(m.design) * (1 - b.kvMemory) * min(200_000, Double(m.design.contextK) * 1024 * 0.2) }
+        // 3.6: KV quantisation cuts per-token KV bytes read from memory bandwidth directly.
+        if m.archV2 {
+            bytesPerToken += kvBytesPerToken(m.design) * (1 - b.kvMemory) * m.kvQuant.memoryFactor * min(200_000, Double(m.design.contextK) * 1024 * 0.2)
+        }
         var t = bw / bytesPerToken * (1 + b.tps) * (1 + 0.5 * m.efficiencyBoost)
         t = min(t, 4_000)
         if load > 0.85 { t *= max(0.25, 1 - (load - 0.85) * 2.5) }
@@ -509,6 +601,30 @@ enum Physics {
     static func modelTPS(_ m: AIModel, bonuses b: ResearchBonuses, load: Double) -> Double {
         guard let dep = m.deployments.max(by: { $0.chips < $1.chips }), let accel = HardwareCatalog.get(dep.accelID) else { return 0 }
         return tps(m, accel: accel, precision: m.servingPrecision, bonuses: b, load: load)
+    }
+
+    /// 3.6: state-aware per-user decode speed including disaggregated decode routing, speculative draft acceleration,
+    /// and lab/founder inference bonuses.
+    static func modelTPS(_ m: AIModel, state s: GameState, bonuses b: ResearchBonuses, load: Double) -> Double {
+        guard !m.deployments.isEmpty else { return 0 }
+        let baseAccel: Accelerator
+        var mult = 1.0
+        if let dis = disaggregationProfile(m, state: s, bonuses: b) {
+            baseAccel = dis.decode
+            mult *= dis.tpsMult
+        } else if let dep = m.deployments.max(by: { $0.chips < $1.chips }), let a = HardwareCatalog.get(dep.accelID) {
+            baseAccel = a
+        } else {
+            return 0
+        }
+        var t = tps(m, accel: baseAccel, precision: m.servingPrecision, bonuses: b, load: load)
+        if let draft = activeDraft(for: m, in: s, bonuses: b) {
+            mult *= speculativeStats(main: m, draft: draft, bonuses: b).tpsMult
+        }
+        if s.background == .inferenceArchitect { mult *= 1.25 }
+        if s.signatureAt(.fabric, 5) { mult *= 1.20 }
+        t = min(t * mult, 6_000)
+        return t
     }
 
     static func allowedServingPrecisions(_ accel: Accelerator, bonuses b: ResearchBonuses) -> [Precision] {
@@ -527,9 +643,9 @@ enum Physics {
         }
     }
 
-    /// Quality hit from serving model `m` at its precision: quantisation-aware training cuts it to about a third.
+    /// Quality hit from serving model `m` at its precision + KV quantisation: quantisation-aware training cuts weight penalty to a third.
     static func servingPenalty(_ m: AIModel) -> Double {
-        servingPenalty(m.servingPrecision) * (m.qat ? 0.3 : 1)
+        servingPenalty(m.servingPrecision) * (m.qat ? 0.3 : 1) + m.kvQuant.qualityPenalty
     }
 }
 

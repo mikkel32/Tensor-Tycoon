@@ -86,11 +86,15 @@ extension GameState {
                 ? "\(a.cloudProvider) won't rent one customer more than \(Fmt.int(limit)) \(a.name): \(Fmt.pct(Economy.rentalSupplyShare(a, self), decimals: 0)) of the \(Fmt.count(supply)) in the world's clouds.\(already) Try newer chips, sign a supply deal or build your own."
                 : "\(a.cloudProvider) caps you at \(Fmt.int(limit)) \(a.name): two months of rent must be covered by your cash and revenue.\(already)"
         }
-        let hourly = rate * term.discount
+        let hourly = term == .spot ? rate * term.discount * Economy.spotFactor(self) : rate * term.discount
         let firstDay = hourly * 24 * Double(count)
         if firstDay > cash + cloudCredits { return "You can't afford even a day of this (\(Fmt.money(firstDay)))." }
         let end = term.months.map { GameCalendar.addMonths(date, $0) }
         rentals.append(Rental(accelID: accelID, count: count, hourly: hourly, term: term, start: date, end: end))
+        if term == .spot {
+            let totalSpot = rentals.filter { $0.term == .spot }.reduce(0) { $0 + $1.count }
+            if totalSpot >= 256 { Achievements.unlock(&self, "spot_arbitrage") }
+        }
         Sim.news(&self, "Rented \(Fmt.int(count))× \(a.name)", "\(term.rawValue) at \(Fmt.price(hourly))/chip-hour (\(Fmt.money(hourly * 24 * 30.4 * Double(count)))/month).",
                  .company, image: a.image, illustrative: a.photoIsStandIn)
         return nil
@@ -519,6 +523,95 @@ extension GameState {
         return nil
     }
 
+    /// 3.6: switch KV-cache quantisation mode (re-cuts replicas cleanly just like `setServingPrecision`).
+    mutating func setKVQuant(_ id: UUID, _ mode: KVQuantMode) -> String? {
+        guard let i = models.firstIndex(where: { $0.id == id }) else { return "Not found." }
+        let m = models[i]
+        guard mode != m.kvQuant else { return nil }
+        guard Physics.allowedKVQuant(bonuses).contains(mode) else {
+            return "Serving with \(mode.rawValue) requires the matching KV-cache research."
+        }
+        var trial = m
+        trial.kvQuant = mode
+        var cut: [Deployment] = []
+        for d in m.deployments {
+            guard let a = HardwareCatalog.get(d.accelID) else { cut.append(d); continue }
+            let k = Physics.chipsPerReplica(trial, accel: a, precision: trial.servingPrecision, bonuses: bonuses)
+            var n = d.chips / k * k
+            let rem = d.chips - n
+            if rem > 0 && k - rem <= rem && Economy.freeChips(self, d.accelID) >= k - rem { n += k }
+            if n > 0 { cut.append(Deployment(id: d.id, accelID: d.accelID, chips: n)) }
+        }
+        let had = m.deployments.reduce(0.0) { $0 + Physics.capacity(m, deployment: $1, bonuses: bonuses) }
+        if had > 0 && cut.isEmpty, let d = m.deployments.first, let a = HardwareCatalog.get(d.accelID) {
+            let k = Physics.chipsPerReplica(trial, accel: a, precision: trial.servingPrecision, bonuses: bonuses)
+            return "With \(mode.short) one replica needs \(Fmt.int(k)) \(a.name); add chips first."
+        }
+        models[i].kvQuant = mode
+        models[i].deployments = cut
+        return nil
+    }
+
+    /// 3.6: toggle prompt / prefix KV caching on a model (+22% serving throughput, +12% KV memory).
+    mutating func setPrefixCache(_ id: UUID, _ on: Bool) -> String? {
+        guard let i = models.firstIndex(where: { $0.id == id }) else { return "Not found." }
+        let m = models[i]
+        guard on != m.prefixCache else { return nil }
+        if on && !bonuses.researched.contains("prompt_caching") {
+            return "Research Prompt Caching first."
+        }
+        var trial = m
+        trial.prefixCache = on
+        var cut: [Deployment] = []
+        for d in m.deployments {
+            guard let a = HardwareCatalog.get(d.accelID) else { cut.append(d); continue }
+            let k = Physics.chipsPerReplica(trial, accel: a, precision: trial.servingPrecision, bonuses: bonuses)
+            var n = d.chips / k * k
+            let rem = d.chips - n
+            if rem > 0 && k - rem <= rem && Economy.freeChips(self, d.accelID) >= k - rem { n += k }
+            if n > 0 { cut.append(Deployment(id: d.id, accelID: d.accelID, chips: n)) }
+        }
+        let had = m.deployments.reduce(0.0) { $0 + Physics.capacity(m, deployment: $1, bonuses: bonuses) }
+        if had > 0 && cut.isEmpty, let d = m.deployments.first, let a = HardwareCatalog.get(d.accelID) {
+            let k = Physics.chipsPerReplica(trial, accel: a, precision: trial.servingPrecision, bonuses: bonuses)
+            return "With prefix caching enabled one replica needs \(Fmt.int(k)) \(a.name); add chips first."
+        }
+        models[i].prefixCache = on
+        models[i].deployments = cut
+        return nil
+    }
+
+    /// 3.6: pair (or clear) a smaller released model as speculative decoding draft for `id`.
+    mutating func setDraftModel(_ id: UUID, draftID: UUID?) -> String? {
+        guard let i = models.firstIndex(where: { $0.id == id }) else { return "Not found." }
+        if let draftID {
+            guard bonuses.researched.contains("speculative") else { return "Research Speculative Decoding first." }
+            let eligible = Physics.eligibleDrafts(for: models[i], in: self)
+            guard eligible.contains(where: { $0.id == draftID }) else {
+                return "Pick a smaller released model (at most 45% of active parameters) as the draft."
+            }
+            models[i].draftModelID = draftID
+            Achievements.unlock(&self, "speculative_serve")
+        } else {
+            models[i].draftModelID = nil
+        }
+        return nil
+    }
+
+    /// 3.6: toggle disaggregated prefill/decode serving across 2+ deployed chip types.
+    mutating func setDisaggregated(_ id: UUID, _ on: Bool) -> String? {
+        guard let i = models.firstIndex(where: { $0.id == id }) else { return "Not found." }
+        if on {
+            guard bonuses.researched.contains("disaggregation") else { return "Research Prefill/Decode Disaggregation first." }
+            guard models[i].deployments.count >= 2 else { return "Deploy \(models[i].name) onto at least two chip types to split prefill and decode." }
+            models[i].disaggregated = true
+            Achievements.unlock(&self, "disagg_architect")
+        } else {
+            models[i].disaggregated = false
+        }
+        return nil
+    }
+
     /// Set an API price by hand (turns auto-pricing off). You can't sell below what serving the tokens costs you:
     /// a lower price is raised to that floor and the reason returned.
     @discardableResult
@@ -537,6 +630,9 @@ extension GameState {
         guard let i = models.firstIndex(where: { $0.id == id }) else { return }
         models[i].retired = true
         models[i].deployments = []
+        models[i].disaggregated = false
+        models[i].draftModelID = nil
+        for j in models.indices where models[j].draftModelID == id { models[j].draftModelID = nil }
         // Products move to your best remaining model that can carry them; contracts to your best model that
         // qualifies, or they start breaching.
         let others = models.filter { $0.released && !$0.retired }

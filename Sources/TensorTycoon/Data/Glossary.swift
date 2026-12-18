@@ -6,9 +6,9 @@ enum GlossaryTerm: String, CaseIterable, Identifiable, Sendable {
     // The race
     case intelligenceIndex, capability, effectiveCompute, saturation, rank, taskHorizon, arenaElo, domains, milestones
     // Training
-    case forecast, scalingLadder, mfu, goodput, opsCoverage, checkpoint, lossSpike, postTraining, moe, distillation, precision, optimizers
+    case forecast, scalingLadder, mfu, goodput, opsCoverage, checkpoint, lossSpike, postTraining, moe, distillation, precision, optimizers, rlGyms
     // Compute and serving
-    case h100e, chipsPerReplica, servingCapacity, reservedCloud, leasing, cloudCredits
+    case h100e, chipsPerReplica, servingCapacity, reservedCloud, spotCompute, kvQuant, prefixCaching, speculativeDecoding, disaggregatedServing, leasing, cloudCredits
     // Money
     case runRate, burn, runway, valuation, termSheet, dilution, netWorth
     // Products and customers
@@ -420,6 +420,36 @@ extension GlossaryTerm {
                           definition: "Designs your agents find where no human would look: architectures, chips, optimizers and more, which people only partly understand.",
                           detail: "Study them to make them legible, then keep them exclusive, sell the chips or license the blueprint.",
                           screen: .xeno, aliases: ["xeno", "alien architecture"])
+        case .kvQuant:
+            GlossaryEntry(title: "KV-cache quantisation", category: .compute,
+                          definition: "Compressing the key-value attention cache independently of model weights (FP8, TurboQuant 3.5-bit, or Sub-2-Bit Polar).",
+                          detail: "Long-context models burn huge amounts of HBM and memory bandwidth reading KV caches every token. Compressing KV shrinks chips per replica and accelerates decode with near-zero quality loss.",
+                          screen: .models, aliases: ["turboquant", "kv cache", "polar", "kv compression"])
+        case .prefixCaching:
+            GlossaryEntry(title: "Prompt prefix caching", category: .compute,
+                          definition: "Pinning shared system prompts, repository snapshots and tool schemas in HBM so repeated requests skip redundant prefill.",
+                          detail: "Boosts effective serving throughput by +22% across coding, agent and enterprise workloads at a +12% KV memory overhead. Unlocked by Prompt Caching research.",
+                          screen: .models, aliases: ["prompt caching", "kv reuse", "cache"])
+        case .speculativeDecoding:
+            GlossaryEntry(title: "Speculative draft serving", category: .compute,
+                          definition: "Pairing a smaller, faster draft model with a flagship model so the flagship verifies multiple candidate tokens in parallel.",
+                          detail: "Distilled tiers from the same flagship achieve the highest token acceptance rates, delivering ×1.3–2.3× faster per-user tokens/sec for a small 2–8% capacity trade-off.",
+                          screen: .models, aliases: ["speculative", "draft model", "eagle", "tok/s"])
+        case .disaggregatedServing:
+            GlossaryEntry(title: "Disaggregated prefill / decode", category: .compute,
+                          definition: "Splitting compute-bound prompt prefill and bandwidth-bound token decode across two distinct accelerator pools.",
+                          detail: "Deploy a model onto at least two chip types (such as high-FLOP GPUs for prefill and high-bandwidth or wafer-scale chips for decode) after researching Prefill/Decode Disaggregation to lift both throughput and tokens/sec.",
+                          screen: .models, aliases: ["disaggregation", "prefill", "decode", "wafer"])
+        case .spotCompute:
+            GlossaryEntry(title: "Spot cloud compute", category: .compute,
+                          definition: "Interruptible cloud accelerators priced ~55% below on-demand with no long-term lock-in or break fee.",
+                          detail: "Spot rates float daily with market hype and compute gluts. Providers can reclaim spot chips during demand spikes — Async Checkpointing and Elastic Training cut preemption losses sharply.",
+                          screen: .hardware, aliases: ["spot", "interruptible", "preemptible", "spot gpu"])
+        case .rlGyms:
+            GlossaryEntry(title: "Verifiable RL gyms", category: .training,
+                          definition: "Domain-specific automated grading sandboxes built inside your RL Lab: Formal Math (Lean), SWE Sandboxes, Browser & Commerce, OS Cyber-Range, Physics Sim and Bio Sim.",
+                          detail: "Each gym boosts models in its domain, feeds verifiable synthetic trajectories to push back the data wall, and cuts reward-hacking risk during Reasoning RL.",
+                          screen: .research, aliases: ["rl gym", "verifiers", "sandboxes", "lean", "rlvr"])
         }
     }
 }

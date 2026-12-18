@@ -638,9 +638,9 @@ final class Updater {
             guard let sigAsset = release.signature else { throw UpdateError.missingSignature }
             let signature = try await UpdateEngine.fetchSmall(sigAsset.url)
             phase = .verifying
-            let app = try await Task.detached(priority: .userInitiated) {
+            let app = try await Task.detached(priority: .userInitiated) { [weak self] in
                 try UpdateEngine.verify(zip: zipURL, release: release, signature: signature, workDir: dir) { step in
-                    Task { @MainActor [weak self] in self?.steps.append(step) }
+                    Task { @MainActor in self?.steps.append(step) }
                 }
             }.value
             stagedApp = app

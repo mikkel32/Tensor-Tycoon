@@ -10,10 +10,11 @@ extension FoundingKit {
         researchMultiplier(kit: s.kit, genius: s.kitMode == KitMode.genius.rawValue)
     }
 
-    /// Extra speed on one research item from the kit (RL pioneers: reasoning & RL twice as fast).
+    /// Extra speed on one research item from the kit (RL pioneers: reasoning & RL twice as fast; Post-AdamW theorists: optimization 1.5×).
     static func categorySpeed(_ s: GameState, _ item: ResearchItem) -> Double {
         guard !s.kit.isEmpty else { return 1 }
         if item.category == .reasoning && s.kit.contains("rl_pioneers") { return 2 }
+        if item.category == .optimization && s.kit.contains("post_adamw") { return 1.5 }
         return 1
     }
 
@@ -141,6 +142,8 @@ extension FoundingKit {
             known.append(item.name)
         }
         if kit.contains("rlhf_pipeline") { for id in ["instruction_tuning", "rlhf", "dpo"] { learn(id) } }
+        if kit.contains("post_adamw") { learn("muon") }
+        if kit.contains("disagg_pioneers") { for id in ["kv_quant", "prompt_caching"] { learn(id) } }
         if kit.contains("prodigy") {
             for _ in 0..<3 {
                 let next = (s.researchQueue.first { ResearchCatalog.byID[$0] != nil })
@@ -158,6 +161,11 @@ extension FoundingKit {
         if rl > 0 {
             s.rlLabLevel = rl
             lines.append("an RL lab at level \(rl)")
+        }
+        if kit.contains("rl_gym_architects") {
+            s.rlGyms.levels[RLGymKind.formalMath.rawValue] = max(1, s.rlGyms.level(.formalMath))
+            s.rlGyms.levels[RLGymKind.sweSandboxes.rawValue] = max(1, s.rlGyms.level(.sweSandboxes))
+            lines.append("Formal Math & SWE Sandbox RL gyms online")
         }
         if kit.contains("alien_signal") {
             s.xenoInsight += 0.4 * XenoScience.insightNeeded(s)

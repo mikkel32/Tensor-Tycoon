@@ -1138,6 +1138,7 @@ enum ResearchCatalog {
     static let virtual: [ResearchItem] = SignatureSecret.virtualItems + Breakthroughs.fusionItems + XenoCatalog.virtualItems
         + FrontierProgram.virtualItems + Moonshots.virtualItems   // 3.4: late game
         + FoundingKit.virtualItems   // 3.5: founding kit and RL lab
+        + RLGyms.virtualItems   // 3.6: verifiable RL gyms
         + AdvancedProjects.virtualItems   // 3.5: advanced projects
         + Semis.virtualItems   // 3.5: semiconductors
         + Science.virtualItems   // 3.6: science labs

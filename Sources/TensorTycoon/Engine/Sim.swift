@@ -17,6 +17,7 @@ enum Sim {
         historicalEvents(&s)
         deliveries(&s)
         rentalExpiry(&s)
+        spotMarket(&s)   // 3.6: interruptible spot repricing & preemptions (zero-op when no spot blocks exist)
         siteConstruction(&s)
         rebalance(&s, Economy.pools(s))
         Operations.daily(&s, b)
@@ -185,6 +186,34 @@ enum Sim {
         for r in expired {
             news(&s, "Reserved capacity ended: \(Fmt.int(r.count))× \(HardwareCatalog.get(r.accelID)?.name ?? "")",
                  "Your \(r.term.rawValue.lowercased()) contract finished. Rent again if you still need the capacity.", .company)
+        }
+    }
+
+    /// 3.6: daily repricing and occasional cloud preemption for interruptible Spot blocks.
+    /// Does not touch `s.rng` unless the player holds at least one spot rental, preserving 100% determinism on existing seeds.
+    static func spotMarket(_ s: inout GameState) {
+        guard s.rentals.contains(where: { $0.term == .spot }) else { return }
+        let faultShield = (s.researched.contains("elastic") ? 0.55 : 1.0) * (s.researched.contains("checkpointing") ? 0.75 : 1.0)
+        let dailyPreempt = clamp(0.014 * s.market.hype * s.market.rentPrice, 0.004, 0.075) * faultShield
+        var preempted: [(String, Int)] = []
+        for i in s.rentals.indices where s.rentals[i].term == .spot {
+            if let a = HardwareCatalog.get(s.rentals[i].accelID),
+               let q = Economy.effectiveRentQuote(a, s, term: .spot, renewing: s.rentals[i].count) {
+                s.rentals[i].hourly = q
+            }
+            if s.rng.chance(dailyPreempt) {
+                let n = s.rentals[i].count
+                let drop = n <= 8 ? n : max(1, Int((Double(n) * s.rng.range(0.25, 0.5)).rounded()))
+                s.rentals[i].count -= drop
+                preempted.append((s.rentals[i].accelID, drop))
+            }
+        }
+        s.rentals.removeAll { $0.count <= 0 }
+        for (id, drop) in preempted {
+            let name = HardwareCatalog.get(id)?.name ?? id
+            news(&s, "Spot capacity preempted: \(Fmt.int(drop))× \(name)",
+                 "Cloud demand spiked and the provider reclaimed \(Fmt.int(drop)) interruptible spot \(name). Elastic Training & Async Checkpointing cut preemption losses.",
+                 .hardware, good: false)
         }
     }
 
@@ -487,7 +516,7 @@ enum Sim {
         var agentServed = 0.0
         for i in s.models.indices {
             let id = s.models[i].id
-            let cap = s.models[i].deployments.reduce(0) { $0 + Physics.capacity(s.models[i], deployment: $1, bonuses: b) }
+            let cap = Physics.modelCapacity(s.models[i], state: s, bonuses: b)
             let dem = demand[id] ?? 0
             let served = min(cap, dem)
             // Contract traffic is served first (provisioned throughput): a shortage hits API, chat and agent users
@@ -505,7 +534,7 @@ enum Sim {
             s.models[i].capacityTokensDay = cap
             s.models[i].demandTokensDay = dem
             s.models[i].servedTokensDay = served
-            s.models[i].tps = Physics.modelTPS(s.models[i], bonuses: b, load: min(load, 2))
+            s.models[i].tps = Physics.modelTPS(s.models[i], state: s, bonuses: b, load: min(load, 2))
             let api = (apiDemand[id] ?? 0) * frac
             let r = api / 1e6 * s.models[i].apiPrice
             s.models[i].revenueDay = r
@@ -597,13 +626,15 @@ enum Sim {
         let data = Economy.dataMonthlyCost(s) / 30.4
         let marketing = s.marketingBudget / 30.4
         let maintenance = s.sites.filter { $0.kind == .datacenter }.reduce(0) { $0 + $1.capex * 0.015 } / 365
+        let gyms = RLGyms.monthlyUpkeep(s) / 30.4
         s.month.costRent += rentCash
         s.month.costPower += power
         s.month.costSites += sites + office + maintenance
         s.month.costPayroll += payroll
         s.month.costData += data
         s.month.costMarketing += marketing
-        s.cash -= rentCash + power + sites + office + payroll + data + marketing + maintenance
+        s.month.costOther += gyms
+        s.cash -= rentCash + power + sites + office + payroll + data + marketing + maintenance + gyms
     }
 
     // MARK: - Solvency
