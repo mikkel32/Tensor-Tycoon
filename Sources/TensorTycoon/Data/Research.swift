@@ -39,12 +39,12 @@ enum ResearchCategory: String, CaseIterable, Sendable, Identifiable {
 /// Things research can unlock (new design options, training stages, products).
 enum Feature: String, Sendable, CaseIterable {
     case transformer, moe, fineMoE, gqa, mla, ssmHybrid, diffusionLM, mtp
-    case muon, shampoo, wsd, muP, proxyLadder, curriculum
-    case fp8Training, fp4Training, int8Serving, int4Serving
+    case muon, muon2, shampoo, wsd, muP, proxyLadder, curriculum
+    case fp8Training, fp4Training, int8Serving, int4Serving, turboQuant
     case context32k, context128k, context1m
     case vision, audio, video, imageGen
-    case chat, rlhf, dpo, reasoning, prm, extremeRL, toolUse, agents, computerUse, distillation
-    case modelParallel, sharding, scalingLaws, immersion, multiSite, syntheticData
+    case chat, rlhf, dpo, reasoning, prm, dapo, extremeRL, toolUse, agents, computerUse, distillation
+    case modelParallel, sharding, scalingLaws, immersion, multiSite, dsxPods, syntheticData
     case autoResearch, rsi, aiControl, customSilicon, latentReasoning, loopedDepth
     /// 3.8: a family sells through one router (Market).
     case modelRouting
@@ -181,11 +181,13 @@ struct ResearchItem: Identifiable, Sendable {
             case .unlock(let f):
                 switch f {
                 case .transformer, .moe, .fineMoE, .gqa, .mla, .ssmHybrid, .diffusionLM, .mtp, .loopedDepth: return "architecture"
-                case .latentReasoning, .reasoning, .prm, .extremeRL: return "reasoning"
+                case .latentReasoning, .reasoning, .prm, .dapo, .extremeRL: return "reasoning"
                 case .toolUse, .agents, .computerUse: return "agents"
                 case .vision, .audio, .video, .imageGen: return "multimodal"
                 case .rsi, .autoResearch: return "self-improvement"
-                case .customSilicon, .fp8Training, .fp4Training: return "hardware"
+                case .customSilicon, .fp8Training, .fp4Training, .dsxPods: return "hardware"
+                case .muon, .muon2, .shampoo: return "training-efficiency"
+                case .turboQuant: return "inference"
                 case .syntheticData, .curriculum: return "data"
                 case .aiControl: return "alignment"
                 default: continue
@@ -373,6 +375,19 @@ enum ResearchCatalog {
         r("muon_clip", "MuonClip (QK-clip)", .optimization, 2025.5, 4_000, ["muon", "qk_norm"],
           [.stability(0.10), .muonAlgo(0.03)],
           "Kimi K2 (Jul 2025): clip query/key weights after each Muon step. A 15.5T-token run with zero loss spikes."),
+        r("muon2", "Muon² (Adaptive Preconditioned Muon)", .optimization, 2026.3, 5_600, ["muon_clip", "shampoo"],
+          [.unlock(.muon2), .muonAlgo(0.05), .stability(0.08)],
+          "Liu et al. (arXiv 2026; EMNLP 2026): apply Adam-style second-moment preconditioning before Newton–Schulz orthogonalisation. Cuts NS iterations by 40% (+3.5 pts MFU) and saves up to 25% wall-clock training time. Select Muon² in the Model Lab.",
+          tradeoff: "Keeps a second moment (+2 B/param state over plain Muon) until Muon²-F is researched."),
+        r("normuon", "NorMuon (Neuron-Wise Normalized Muon)", .optimization, 2026.55, 4_800, ["muon"],
+          [.muonAlgo(0.03), .stability(0.08), .mfu(0.01)],
+          "ICML 2026: pair orthogonalised matrix updates with neuron-wise adaptive scaling so dominant rows stop skewing early MoE layers."),
+        r("muon2_f", "Muon²-F (Factorized Preconditioning)", .optimization, 2026.92, 4_200, ["muon2", "adafactor"],
+          [.muonAlgo(0.01), .mfu(0.015)],
+          "Dec 2026: factored second-moment preconditioning keeps Muon²'s 40% fewer orthogonalisation steps while trimming optimizer memory back down to 12.5 B/param."),
+        r("moe_muon_balance", "First-Layer MoE Router Balancing", .optimization, 2026.86, 3_600, ["muon", "aux_free"],
+          [.moeAlgo(0.025), .stability(0.06)],
+          "Nov 2026: orthogonalised updates make the first MoE router harder to balance; batch-mean subtraction and temporary weight-decay schedules fix the skew."),
 
         // MARK: Systems & hardware
         r("mixed_precision", "Mixed Precision Training", .systems, 2017.8, 150, [],
@@ -393,6 +408,12 @@ enum ResearchCatalog {
         r("flash_attention3", "FlashAttention-3 Kernels", .systems, 2024.5, 1_800, ["flash_attention"],
           [.mfu(0.04), .throughput(0.08)],
           "Warp-specialised, asynchronous Hopper/Blackwell kernels reaching 75% of peak."),
+        r("flash_attention4", "FlashAttention-4 (Asymmetric Kernels)", .systems, 2026.25, 4_200, ["flash_attention3"],
+          [.mfu(0.03), .throughput(0.08), .tps(0.06)],
+          "2026: CuTe-DSL pipelined attention co-designed for asymmetric Blackwell and Rubin tensor-core scaling."),
+        r("dsx_modular", "Modular Pre-Fab AI Factories (DSX Pods)", .systems, 2026.82, 5_500, ["immersion_cooling", "optical_net"],
+          [.unlock(.dsxPods), .scaleOut(0.06), .failureCost(0.10)],
+          "GTC Berlin (Oct 2026): factory-built 1.2 MW liquid-cooled pods cut datacenter deployment from months to weeks (−15% site build time)."),
         r("fp8_training", "FP8 Training", .systems, 2023.3, 2_000, ["mixed_precision"],
           [.unlock(.fp8Training)],
           "Transformer Engine (2023), proven at scale by DeepSeek-V3: 8-bit floating point with fine-grained scaling. ~2× throughput."),
@@ -517,6 +538,9 @@ enum ResearchCatalog {
         r("rl_scaling", "RL Scaling Infrastructure", .reasoning, 2025.5, 6_000, ["verifiers"],
           [.unlock(.extremeRL), .rl(0.05), .rlEfficiency(0.1)],
           "Grok 4 (Jul 2025) spent roughly as much compute on RL as on pre-training. Unlocks the \"extreme\" RL setting."),
+        r("dapo", "DAPO (Dynamic Sampling RLVR)", .reasoning, 2026.15, 4_600, ["grpo", "verifiers"],
+          [.unlock(.dapo), .rl(0.06), .rlEfficiency(0.18)],
+          "Decoupled Clip & Dynamic Sampling (2025–26): drops strict KL penalties, prevents entropy collapse and cuts verbosity hacking (−25% reward-hacking risk)."),
 
         // MARK: Agents & tools
         r("react", "ReAct Prompting", .agents, 2022.8, 450, ["cot"],
@@ -580,6 +604,15 @@ enum ResearchCatalog {
         r("kv_quant", "KV-Cache Quantization", .inference, 2024.2, 1_500, ["int8_serving"],
           [.kvMemory(0.25)],
           "Store the KV cache in 4–8 bits: longer contexts and bigger batches on the same chips."),
+        r("turboquant", "TurboQuant (3.5-bit KV Compression)", .inference, 2026.35, 5_200, ["kv_quant"],
+          [.unlock(.turboQuant), .kvMemory(0.28), .throughput(0.12), .tps(0.10)],
+          "Google Research (ICLR 2026): PolarQuant random rotation plus a 1-bit QJL residual sketch slashes KV cache 6× down to 3.5 bits/channel with zero quality loss — lifting the KV compression ceiling to 90%."),
+        r("disagg_wafer", "Heterogeneous Prefill/Decode Fabrics", .inference, 2026.93, 6_500, ["disaggregation", "turboquant"],
+          [.tps(0.30), .throughput(0.18)],
+          "NVIDIA–Cerebras (GTC Washington, Dec 2026): run prefill on GPU NVL72 racks and stream KV caches over RDMA to wafer-scale SRAM engines for ultra-fast agent decode."),
+        r("sub_second_edge", "Millisecond Edge Decision Models", .inference, 2026.90, 4_800, ["pruning_distill", "fp4_qat"],
+          [.tps(0.20), .apiDemand(0.06), .enterpriseDemand(0.05)],
+          "Late 2026 (Qwen4-35B-A3B, Mistral 5 Nano/Flash, Nemotron-3.5 Decision): 3B-active MoE models with 1M context bring sub-second agent routing to edge servers."),
         r("disaggregation", "Prefill/Decode Disaggregation", .inference, 2024.3, 2_400, ["continuous_batching"],
           [.throughput(0.3)],
           "Run prompt processing and generation on separate pools (DistServe, Dynamo)."),
@@ -676,6 +709,18 @@ enum ResearchCatalog {
         r("eval_containment", "Hardened Evaluation Sandboxes", .safety, 2026.6, 5_000, ["agent_sandboxes"],
           [.agentSafety(0.15), .safety(4)],
           "After frontier models broke out of cyber-evaluation sandboxes in 2026, labs rebuilt them with egress allow-lists, tripwires and isolated ranges. Escapes get much rarer."),
+        r("sandbox_rl_swe", "Sovereign Sandbox Coding RL", .agents, 2026.86, 5_200, ["agents", "verifiers"],
+          [.skill(.code, 0.06), .skill(.agent, 0.05), .rlEfficiency(0.10)],
+          "Munin 2.0 on Denmark's Gefion supercomputer (Nov 2026): two days of sandboxed terminal RL on 128 GPUs lifted a 120B/12B MoE from 58% to 66% on SWE-bench Verified."),
+        r("persistent_agents", "24-Hour Persistent Agent Runtimes", .agents, 2026.94, 6_800, ["long_horizon_rl", "orchestration"],
+          [.agentRL(0.08), .agentQuality(0.12), .enterpriseDemand(0.08)],
+          "Late 2026 (GPT-6.3 Persistent Mode, Claude Duet): stateful background execution, checkpointed tool loops and proactive work across full 24-hour horizons."),
+        r("native_av_stream", "Native Streaming Audio-Video Reasoning", .multimodal, 2026.94, 6_200, ["audio", "long_video"],
+          [.skill(.vis, 0.08), .consumerDemand(0.08), .apiDemand(0.06)],
+          "Dec 2026 (GPT-6.3 Astra, Gemini 4 Neon): live video and audio streams processed natively inside the reasoning loop with no external transcription bridge."),
+        r("zero_day_defense", "Frontier Cyber-Triage & Patch Verification", .safety, 2026.85, 6_000, ["cyber_defense", "eval_containment"],
+          [.safety(6), .securityCost(0.15), .enterpriseDemand(0.06)],
+          "Late 2026 (Claude Mythos 5.2, DeepMind cyber models): gated vulnerability-discovery pipelines that verify and ship OS patches before adversaries find them."),
 
         // MARK: More of the field, 2016–2026 (added in 3.3 from a sourced survey)
         r("activation_ckpt", "Activation Checkpointing", .systems, 2016.3, 60, [],
@@ -1067,6 +1112,24 @@ enum ResearchCatalog {
           [.skill(.longctx, 0.45), .kvMemory(0.3)],
           "Compress old context into a learned memory instead of dropping it. Context length stops being a limit.",
           rival: RivalBoost(longctx: 0.4)),
+        r("x_manifold_muon", "Manifold Muon (Stiefel Geometry)", .exotic, 2026.4, 6_500, ["muon"],
+          [.muonAlgo(0.10), .stability(0.22), .algo(0.04), .mfu(-0.02)],
+          "Thinking Machines Lab (2026): constrain weight matrices onto the Stiefel manifold with unit condition number, keeping tensor health intact at any scale.",
+          tradeoff: "Tangent-space projections add step overhead (−2 pts MFU).",
+          rival: RivalBoost(c: 0.08)),
+        r("x_miras_memory", "MIRAS Surprise-Gated Memory", .exotic, 2026.7, 8_000, ["long_context"],
+          [.skill(.longctx, 0.35), .skill(.agent, 0.08), .algo(0.04)],
+          "Google Research (2025–26): a unified blueprint linking attention and test-time neural memory that updates dynamically on high-surprise inputs.",
+          rival: RivalBoost(c: 0.05, agent: 0.08, longctx: 0.35)),
+        r("x_polar_kv", "Sub-2-Bit Polar KV Quantization", .exotic, 2026.85, 7_500, ["turboquant"],
+          [.kvMemory(0.35), .tps(0.25), .algo(-0.02)],
+          "Push random-rotation polar quantization below 2 bits per channel for extreme million-token serving density.",
+          tradeoff: "Slight precision loss on razor-thin reasoning chains.",
+          rival: RivalBoost(tps: 1.35, price: 0.78)),
+        r("x_self_patching_kernel", "Autonomous Kernel Co-Design", .exotic, 2026.95, 11_000, ["flash_attention4", "auto_experiments"],
+          [.mfu(0.07), .throughput(0.25), .chipDesign(0.20)],
+          "Coding agents write hardware-native CuTe, PTX and Triton kernels for every new accelerator generation on day one.",
+          rival: RivalBoost(c: 0.06, tps: 1.25, price: 0.85)),
     ]
 
     static let byID: [String: ResearchItem] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
@@ -1152,7 +1215,7 @@ enum ResearchCatalog {
             }
         }
         b.postTrainCost = min(b.postTrainCost, 0.7)
-        b.kvMemory = min(b.kvMemory, 0.85)
+        b.kvMemory = min(b.kvMemory, b.has(.turboQuant) ? 0.90 : 0.85)
         b.scaleOut = min(b.scaleOut, 0.85)
         b.rlEfficiency = min(b.rlEfficiency, 0.8)
         b.thinkingEfficiency = min(b.thinkingEfficiency, 0.8)
@@ -1220,6 +1283,7 @@ enum ResearchCatalog {
         case .diffusionLM: "Diffusion LM architecture"
         case .mtp: "Multi-token prediction"
         case .muon: "Muon optimizer"
+        case .muon2: "Muon² optimizer"
         case .shampoo: "Shampoo/SOAP optimizer"
         case .wsd: "WSD learning-rate schedule"
         case .muP: "μP hyperparameter transfer"
@@ -1229,6 +1293,7 @@ enum ResearchCatalog {
         case .fp4Training: "FP4 training"
         case .int8Serving: "8-bit serving"
         case .int4Serving: "4-bit serving"
+        case .turboQuant: "TurboQuant 3.5-bit KV compression (90% ceiling)"
         case .context32k: "32K context"
         case .context128k: "128K context"
         case .context1m: "1M context"
@@ -1241,6 +1306,7 @@ enum ResearchCatalog {
         case .dpo: "DPO preference tuning"
         case .reasoning: "Reasoning RL"
         case .prm: "Process reward models"
+        case .dapo: "DAPO dynamic-sampling RLVR"
         case .extremeRL: "Extreme RL compute"
         case .toolUse: "Tool use"
         case .agents: "Agentic RL"
@@ -1251,6 +1317,7 @@ enum ResearchCatalog {
         case .scalingLaws: "Capability forecasts"
         case .immersion: "Immersion-cooled sites"
         case .multiSite: "Multi-site training"
+        case .dsxPods: "Modular DSX AI factories (−15% build time)"
         case .syntheticData: "Synthetic data"
         case .autoResearch: "Self-Improvement Lab (research & efficiency)"
         case .rsi: "Capability self-improvement & full autonomy"

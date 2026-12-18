@@ -390,6 +390,8 @@ enum CountryCatalog {
                             real: "Innovation Fund Denmark Grand Solutions"),
                 HQProgramme(kind: .compute, name: "national AI supercomputer allocation", pitch: "GPU time on Denmark's national AI supercomputer, funded by a life-science foundation.", base: 1_000_000,
                             from: 2024.8, real: "Gefion (Danish Centre for AI Innovation), from October 2024"),
+                HQProgramme(kind: .compute, name: "Sovereign open coding-model RL sprint", pitch: "Priority multi-thousand-GPU Gefion allocation for containerised open-weights coding RL — inspired by Denmark's Munin 2.0 sprint.", base: 2_800_000,
+                            from: 2026.85, real: "Danish Foundation Models Munin 2.0 sprint on Gefion, November 2026"),
                 HQProgramme(kind: .contract, name: "Danish public sector AI", pitch: "Municipalities and the health service want a Danish-language assistant.", base: 0),
             ],
             affinities: [HQAffinity(product: "health", relief: 4, pull: 1.15, partner: "Danish hospitals and pharma")],

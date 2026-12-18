@@ -164,6 +164,12 @@ enum ForecastEngine {
                 algo += b.muonAlgo
                 drivers.append(ForecastDriver(name: "Muon optimizer", value: b.muonAlgo, kind: .gain))
                 f.keyTech.append("Muon")
+            case .muon2 where b.has(.muon2):
+                let gain = b.muonAlgo + 0.04 * b.result("muon2")
+                algo += gain
+                drivers.append(ForecastDriver(name: "Muon² optimizer", value: gain, kind: .gain,
+                                              detail: "Adaptive second-moment preconditioning before Newton–Schulz orthogonalisation"))
+                f.keyTech.append("Muon²")
             case .shampoo where b.has(.shampoo):
                 algo += b.shampooAlgo
                 drivers.append(ForecastDriver(name: "Second-order optimizer", value: b.shampooAlgo, kind: .gain))
@@ -466,6 +472,7 @@ enum ForecastEngine {
         if d.isMoE { out.append(("moe", "Mixture-of-Experts", 0.08)) }
         switch d.optimizer {
         case .muon: out.append(("muon", "Muon optimizer", 0.07))
+        case .muon2: out.append(("muon2", "Muon² optimizer", 0.05))
         case .shampoo: out.append(("shampoo", "Second-order optimizer", 0.04))
         case .adamw: break
         }

@@ -269,7 +269,17 @@ enum OptimizerKind: String, Codable, CaseIterable, Identifiable {
     case adamw = "AdamW"
     case shampoo = "Shampoo / SOAP"
     case muon = "Muon"
+    case muon2 = "Muon²"
     var id: String { rawValue }
+
+    var detail: String {
+        switch self {
+        case .adamw: "Decoupled adaptive moments: reliable baseline (16 B/param state)."
+        case .shampoo: "Second-order curvature preconditioning: better sample efficiency, +4 B/param state and −2 pts MFU."
+        case .muon: "Newton–Schulz orthogonalised momentum: ~2× sample efficiency, −4 B/param state. Needs MuonClip at scale."
+        case .muon2: "Adaptive second-moment preconditioning before orthogonalisation: 40% fewer Newton–Schulz steps (+3.5 pts MFU), stronger efficiency and fewer spikes."
+        }
+    }
 }
 
 enum ScheduleKind: String, Codable, CaseIterable, Identifiable {

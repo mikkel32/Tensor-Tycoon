@@ -205,7 +205,7 @@ enum DCMarket {
     /// Days until a leased block is handed over: small cages next month, big blocks built to suit.
     static func leaseLeadDays(mw: Double, _ loc: Location, _ s: GameState) -> Int {
         let base: Double = mw <= 5 ? 30 : (mw <= 50 ? 60 : (mw <= 300 ? 150 : (mw <= 1_000 ? 300 : 300 + (mw - 1_000) / 1_000 * 120)))
-        let slow = Policy.buildFactor(s, location: loc.id) * s.market.buildDelay * XenoScience.buildFactor(s) / Campus.speedup(s.year) / loc.buildSpeed
+        let slow = Policy.buildFactor(s, location: loc.id) * s.market.buildDelay * XenoScience.buildFactor(s) * (s.bonuses.has(.dsxPods) ? 0.85 : 1) / Campus.speedup(s.year) / loc.buildSpeed
         return Int(mw <= 5 ? base : max(30, base * slow))
     }
 

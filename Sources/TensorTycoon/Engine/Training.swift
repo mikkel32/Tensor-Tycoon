@@ -363,7 +363,7 @@ enum Training {
         case .heavy: rl = 1.3
         case .extreme: rl = 1.6
         }
-        return 0.16 * rl * (s.researched.contains("cot_monitoring") ? 0.35 : 1) * (s.researched.contains("verifiers") ? 0.7 : 1)
+        return 0.16 * rl * (s.researched.contains("cot_monitoring") ? 0.35 : 1) * (s.researched.contains("verifiers") ? 0.7 : 1) * (s.researched.contains("dapo") ? 0.75 : 1)
     }
 
     /// The post-training risks of a design and the research that prevents them, for the Model Lab.
@@ -384,6 +384,7 @@ enum Training {
                 var missing: [String] = []
                 if !s.researched.contains("cot_monitoring") { missing.append("Chain-of-Thought Monitoring (÷3)") }
                 if !s.researched.contains("verifiers") { missing.append("Verifiable Environments at Scale (−30%)") }
+                if !s.researched.contains("dapo") && s.year >= 2026 { missing.append("DAPO Dynamic Sampling RLVR (−25%)") }
                 out.append("\(Int((p * 100).rounded()))% chance reasoning RL learns to game its graders"
                            + (missing.isEmpty ? "." : ". Research \(missing.joined(separator: " and ")) to cut it."))
             }
@@ -630,6 +631,7 @@ enum Training {
         let precision: Double = d.precision == .fp4 ? 2.2 : (d.precision == .fp8 ? 1.4 : 1)
         var arch = 1.0
         if d.optimizer == .muon { arch *= s.researched.contains("muon_clip") ? 0.9 : 1.8 }
+        if d.optimizer == .muon2 { arch *= 0.78 }
         if d.isMoE {
             // Routers get touchier with more experts; aux-loss-free balancing keeps most of that in check.
             let pool = log2(Double(max(8, TrainingExperience.layout(d).experts)) / 8)
@@ -1152,6 +1154,7 @@ enum Training {
              important: true, good: delta > -3)
         if delta >= 5 { Achievements.unlock(&s, "genius") }
         if d.allChips >= 500_000 { Achievements.unlock(&s, "gigawatt_run") }
+        if d.optimizer == .muon2 { Achievements.unlock(&s, "muon2_master") }
         if run.sdcMissed >= 1 || run.prevented >= 10 {
             runLog(&s, i, "Ops report: \(Int(run.prevented)) failures prevented, \(Int(run.sdcCaught)) corrupt nodes caught, \(Int(run.sdcMissed)) slipped through.")
         }

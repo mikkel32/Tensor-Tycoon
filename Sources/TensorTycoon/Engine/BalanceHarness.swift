@@ -18,6 +18,7 @@ enum BalanceHarness {
             Case(name: "Kimi K2 (MoE, Muon)", y: 2025.5, flops: 3.0e24, ratio: 484, moe: 0.032, target: 5.6, mmlu: 89.5),
             Case(name: "Grok 4 (5e26)", y: 2025.5, flops: 5e26, ratio: 20, moe: 0.125, target: 7.0, mmlu: nil),
             Case(name: "Frontier 2026.8 (1e27)", y: 2026.8, flops: 1e27, ratio: 20, moe: 0.0625, target: 8.1, mmlu: nil),
+            Case(name: "Frontier 2026.95 (Muon²)", y: 2026.95, flops: 1.5e27, ratio: 24, moe: 0.0625, target: 8.35, mmlu: nil),
         ]
         print("model                       year   raw    alloc  algo   data   c(pred)  target  Δ      σ")
         for k in cases {
@@ -32,7 +33,7 @@ enum BalanceHarness {
             d.paramsB = nActive / 1e9 / k.moe
             d.tokensT = k.ratio * nActive / 1e12
             let b = s.bonuses
-            d.optimizer = k.name.contains("Muon") ? .muon : .adamw
+            d.optimizer = k.name.contains("Muon²") ? .muon2 : (k.name.contains("Muon") ? .muon : .adamw)
             d.attention = b.has(.mla) ? .mla : (b.has(.gqa) ? .gqa : .mha)
             d.mtp = b.has(.mtp) && k.y > 2024.9
             d.anneal = b.has(.curriculum)

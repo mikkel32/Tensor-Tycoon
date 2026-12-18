@@ -347,7 +347,7 @@ struct ModelLabView: View {
     }
 
     private func bestRecipe(_ b: ResearchBonuses) {
-        design.optimizer = b.has(.muon) ? .muon : (b.has(.shampoo) ? .shampoo : .adamw)
+        design.optimizer = b.has(.muon2) ? .muon2 : (b.has(.muon) ? .muon : (b.has(.shampoo) ? .shampoo : .adamw))
         design.attention = b.has(.mla) ? .mla : (b.has(.gqa) ? .gqa : .mha)
         design.mtp = b.has(.mtp)
         design.anneal = b.has(.curriculum)
@@ -646,7 +646,9 @@ struct ModelLabView: View {
                     Card {
                         CardHeader("Optimization", symbol: "dial.medium")
                         LabeledPicker(title: "Optimizer", selection: $design.optimizer, options: OptimizerKind.allCases,
-                                      enabled: { $0 == .adamw || ($0 == .muon && b.has(.muon)) || ($0 == .shampoo && b.has(.shampoo)) })
+                                      enabled: { $0 == .adamw || ($0 == .muon && b.has(.muon)) || ($0 == .muon2 && b.has(.muon2)) || ($0 == .shampoo && b.has(.shampoo)) })
+                        Text(design.optimizer.detail + (design.optimizer == .muon2 && s.researched.contains("muon2_f") ? " Muon²-F active: state memory trimmed to 12.5 B/param." : ""))
+                            .font(.caption).foregroundStyle(.secondary)
                         Picker("Precision", selection: $design.precision) {
                             Text("BF16").tag(Precision.bf16)
                             Text("FP8").tag(Precision.fp8).disabled(!b.has(.fp8Training))
@@ -672,7 +674,7 @@ struct ModelLabView: View {
                         Toggle("Auto-rollback on loss spikes", isOn: $autoRollback).toggleStyle(.switch)
                         // 3.4: memory and fault tolerance are design choices with costs.
                         LabeledPicker(title: "Memory plan", selection: $design.memoryPlan, options: MemoryPlan.allCases, enabled: { _ in true })
-                        Text("\(design.memoryPlan.detail) Needs \(Fmt.trim(Physics.trainingBytes(design, bonuses: b), 1)) bytes per parameter (\(Fmt.trim(Physics.stateBytesPerParam(design), 1)) of optimizer state and weights, \(Fmt.trim(Physics.activationBytesPerParam(design, bonuses: b), 1)) of activations at this context).")
+                        Text("\(design.memoryPlan.detail) Needs \(Fmt.trim(Physics.trainingBytes(design, bonuses: b), 1)) bytes per parameter (\(Fmt.trim(Physics.stateBytesPerParam(design, bonuses: b), 1)) of optimizer state and weights, \(Fmt.trim(Physics.activationBytesPerParam(design, bonuses: b), 1)) of activations at this context).")
                             .font(.caption).foregroundStyle(.secondary)
                         Picker("Hot spares", selection: $design.spares) {
                             Text("None").tag(0.0)

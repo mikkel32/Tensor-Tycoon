@@ -154,6 +154,9 @@ enum TrainingInterventions {
         if d.optimizer == .muon && !s.researched.contains("muon_clip") {
             return ("Attention logits growing without bound under Muon.", "Capped the query-key logits for the rest of the run.")
         }
+        if d.optimizer == .muon && d.isMoE && !s.researched.contains("normuon") && !s.researched.contains("moe_muon_balance") {
+            return ("Orthogonalised Muon updates skewed the first MoE router layer.", "Applied batch-mean subtraction and neuron-wise norm damping to the router.")
+        }
         if d.isMoE && !s.researched.contains("aux_free") {
             return ("The MoE router collapsing onto a few experts.", "Raised the balancing loss and re-initialised dead experts.")
         }

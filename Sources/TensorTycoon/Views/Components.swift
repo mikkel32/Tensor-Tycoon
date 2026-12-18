@@ -31,6 +31,9 @@ enum Theme {
         case .huawei: Color(red: 0.8, green: 0.05, blue: 0.1)
         case .qualcomm: Color(red: 0.2, green: 0.38, blue: 0.89)
         case .tenstorrent: Color(red: 0.55, green: 0.36, blue: 0.96)
+        case .etched: Color(red: 0.08, green: 0.72, blue: 0.65)
+        case .sambanova: Color(red: 0.92, green: 0.28, blue: 0.48)
+        case .meta: Color(red: 0.03, green: 0.40, blue: 1.0)
         case .custom: .purple
         }
     }

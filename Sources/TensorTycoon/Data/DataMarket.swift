@@ -353,6 +353,18 @@ enum DataMarketCatalog {
         DatasetDef("materials_notebooks", "Materials & chemistry lab notebooks", .specialist, seller: "a chemicals company", from: 2024, tokensT: 0.02,
                    q: q(0.85, 0.7, 0.1, 0.4, 0.2, 0.9, 0.95, 0.85, 0.7, 0.05, 0.6), perRun: 6_000_000, terms: [.perRun, .exclusive], rivalValue: 0.005,
                    "Synthesis recipes, failed experiments included. Failures are what models never see."),
+        // 3.5: late-2026 agentic, world-model and sovereign corpora
+        DatasetDef("sandbox_swe_traces", "Containerised SWE execution traces", .code, seller: "a cloud-CI platform", from: 2026.5, tokensT: 0.18,
+                   q: q(0.94, 0.95, 0.05, 0.75, 0.3, 0.4, 0.95, 0.95, 0.9, 0.1, 0.9), monthly: 5_500_000, perRun: 18_000_000,
+                   terms: [.licence, .perRun, .exclusive], rivalValue: 0.016, focus: .coding,
+                   "Millions of live build-test-fix terminal sessions verified in isolated containers. The fuel behind 2026 coding RL."),
+        DatasetDef("worldsim_av", "Synchronised audio-visual 3D captures", .video, seller: "a simulation-studio alliance", from: 2026.6, tokensT: 24.0,
+                   q: q(0.88, 0.9, 0.1, 0.85, 0.4, 0.3, 0.85, 0.95, 0.85, 0.05, 0.8), monthly: 7_500_000, terms: [.licence, .partnership, .exclusive],
+                   rivalValue: 0.012, focus: .vision,
+                   "Multi-camera 3D environments paired with spatial stereo audio and physics telemetry for live interactive world models."),
+        DatasetDef("sovereign_eu_corpus", "Nordic & European public-sector archive", .web, seller: "a European open-data consortium", from: 2026.4, tokensT: 1.8,
+                   q: q(0.86, 0.85, 0.08, 0.9, 0.98, 0.5, 0.6, 0.98, 0.98, 0.1, 0.85), price: 14_000_000, terms: [.buy, .partnership],
+                   "Clean, fully licensed Scandinavian and continental European text, parliamentary records, technical manuals and open code."),
 
         // Rare collections: only ever at auction or as a one-off offer.
         DatasetDef("rare_library", "A national library's digitised archive", .books, seller: "a national library", from: 2019, tokensT: 0.6,
@@ -370,6 +382,9 @@ enum DataMarketCatalog {
         DatasetDef("rare_proofs", "A mathematician's unpublished proofs", .math, seller: "a mathematician's estate", from: 2018, tokensT: 0.0005,
                    q: q(0.97, 0.4, 0.0, 0.5, 0.2, 1.0, 1.0, 0.95, 0.9, 0.0, 0.6), price: 20_000_000, terms: [.exclusive], rivalValue: 0.004, rare: true,
                    "Forty years of notebooks and drafts nobody has ever seen. Zero contamination: these problems are on no benchmark."),
+        DatasetDef("rare_zeroday", "A security firm's 20-year exploit & patch vault", .code, seller: "a retired cyber-defence firm", from: 2026.2, tokensT: 0.04,
+                   q: q(0.95, 0.75, 0.02, 0.7, 0.2, 0.5, 0.98, 0.9, 0.85, 0.0, 0.9), price: 140_000_000, terms: [.exclusive], rivalValue: 0.015, rare: true,
+                   focus: .coding, "Twenty years of kernel fuzzing logs, root-cause analyses and verified patches. Zero benchmark contamination."),
     ]
 
     static let byID: [String: DatasetDef] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
@@ -395,6 +410,9 @@ enum DataMarketCatalog {
         AnnotationVendor(id: "teleop", name: "Robot teleoperation crews", kind: .robotics, focus: .robotics, available: 2024.5, monthly: 6_000_000, throughputT: 0.002,
                          quality: q(0.85, 0.9, 0.1, 0.6, 0.2, 0.2, 0.9, 1, 1, 0.0, 0.6),
                          blurb: "Operators drive your robots through household and factory tasks, logging every motion."),
+        AnnotationVendor(id: "sandbox_verifiers", name: "Containerised RL environment builders", kind: .expert, focus: .agents, available: 2026.3, monthly: 7_500_000, throughputT: 0.0006,
+                         quality: q(0.95, 0.95, 0.02, 0.75, 0.3, 0.5, 0.95, 1, 1, 0.02, 0.92),
+                         blurb: "Engineers building deterministic sandboxes, compilers and live browser-commerce environments for verifiable agent RL."),
     ]
 
     static let vendorByID: [String: AnnotationVendor] = Dictionary(uniqueKeysWithValues: vendors.map { ($0.id, $0) })

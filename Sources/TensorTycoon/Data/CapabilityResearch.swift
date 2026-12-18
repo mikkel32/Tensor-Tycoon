@@ -45,6 +45,9 @@ extension ResearchCatalog {
         cap("world_simulators", "Interactive World Simulators", .multimodal, 2025.6, 5_000, ["video_dit"],
             [.domain(.vision, 0.12), .domain(.robotics, 0.1)],
             "Aug 2025: a model generates a playable 3D world from a prompt at 24 frames a second and keeps it consistent for minutes. A training ground for agents and robots."),
+        cap("world_audio_sim", "Audio-Visual Live World Models (Genie 4)", .multimodal, 2026.80, 6_800, ["world_simulators", "full_duplex_voice"],
+            [.domain(.vision, 0.18), .domain(.voice, 0.12), .domain(.robotics, 0.12)],
+            "Oct 2026: real-time 24 fps interactive worlds with synchronized stereo audio, ambient physics and mid-session prompt steering — streamed live to browsers and robot simulators."),
 
         // MARK: Voice
         cap("audio_codecs", "Neural Audio Codecs", .multimodal, 2021.55, 500, ["transformer"],
@@ -93,6 +96,9 @@ extension ResearchCatalog {
         cap("tool_scale", "Tool Use at Scale", .agents, 2025.85, 3_500, ["mcp"],
             [.domain(.agents, 0.15), .domain(.coding, 0.05)],
             "Late 2025: agents that search a library of thousands of tools, load only what they need and write code to chain them. Context stops filling up with tool definitions."),
+        cap("agentic_commerce", "Agentic Commerce & Biometric Wallets", .agents, 2026.88, 5_800, ["mcp", "agent_sandboxes"],
+            [.domain(.agents, 0.12), .domain(.social, 0.08), .product("commerce")],
+            "Nov 2026 (ChatGPT Wallet & card-network agent tokens): personal agents compare, negotiate and pay under biometric spending limits without exposing card details."),
         cap("episodic_memory", "Episodic Memory Consolidation", .agents, 2027.2, 13_000, ["long_term_memory", "nested_learning"],
             [.domain(.memory, 0.3), .domain(.agents, 0.05)],
             "Projected for 2027: like sleep for models — each day's experience is distilled into lasting memories and skills without forgetting the old ones."),

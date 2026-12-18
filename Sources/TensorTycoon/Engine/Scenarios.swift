@@ -17,6 +17,8 @@ enum Scenarios {
         g.background = d.background
         g.difficulty = d.difficulty
         g.locationID = d.location
+        g.hqCountry = d.hqCountry
+        g.hqCity = d.hqCity
         return g
     }
 
@@ -75,6 +77,12 @@ enum Scenarios {
         case "crash": return s.date >= d.deadline && s.valuation >= crashTarget
         case "sovereign": return s.monthsAtTop >= 3
         case "alien_race": return !s.alienArchs.isEmpty
+        case "muon_efficiency":
+            return rankings && Economy.h100e(s) <= 50_000 && Fun.playerRank(s) <= 3
+                && s.releasedModels.contains { $0.design.optimizer == .muon2 }
+        case "munin_sovereign":
+            return rankings && Fun.playerRank(s, openOnly: true) <= 5
+                && s.releasedModels.contains { $0.openWeights && (s.domainScores[$0.id.uuidString]?[.coding] ?? 0) >= 145 }
         default: return false
         }
     }
@@ -86,8 +94,10 @@ enum Scenarios {
             if s.chatMoment != nil && !s.achievements.contains("chat_moment") { return "Another lab's chatbot started the boom first." }
         case "safety_frontier", "sovereign":
             if s.thefts > 0 { return "A model's weights were stolen." }
-        case "open_insurgent":
+        case "open_insurgent", "munin_sovereign":
             if s.publication == .secret { return "You went Secretive." }
+        case "muon_efficiency":
+            if Economy.h100e(s) > 50_000 { return "Your fleet crossed 50,000 H100-equivalents." }
         case "bootstrapped":
             if s.rounds.count > 1 || s.isPublic { return "You took outside money." }
         case "crash":
@@ -118,6 +128,15 @@ enum Scenarios {
             return r >= 99 ? 0 : min(1, 3 / Double(r))
         case "bootstrapped": return clamp(Economy.runRate(s) / 10e9, 0, 1)
         case "crash": return clamp(s.valuation / crashTarget, 0, 1)
+        case "muon_efficiency":
+            let r = rank ?? Fun.playerRank(s)
+            let byRank = r >= 99 ? 0 : min(1, 3 / Double(r))
+            return s.releasedModels.contains { $0.design.optimizer == .muon2 } ? byRank : min(0.5, byRank * 0.5)
+        case "munin_sovereign":
+            let r = Fun.playerRank(s, openOnly: true)
+            let byRank = r >= 99 ? 0 : min(1, 5 / Double(r))
+            let bestCode = s.releasedModels.filter(\.openWeights).compactMap { s.domainScores[$0.id.uuidString]?[.coding] }.max() ?? 0
+            return min(byRank, clamp(bestCode / 145, 0, 1))
         default: return nil
         }
     }

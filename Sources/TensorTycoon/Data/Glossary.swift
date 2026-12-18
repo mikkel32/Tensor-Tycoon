@@ -6,7 +6,7 @@ enum GlossaryTerm: String, CaseIterable, Identifiable, Sendable {
     // The race
     case intelligenceIndex, capability, effectiveCompute, saturation, rank, taskHorizon, arenaElo, domains, milestones
     // Training
-    case forecast, scalingLadder, mfu, goodput, opsCoverage, checkpoint, lossSpike, postTraining, moe, distillation, precision
+    case forecast, scalingLadder, mfu, goodput, opsCoverage, checkpoint, lossSpike, postTraining, moe, distillation, precision, optimizers
     // Compute and serving
     case h100e, chipsPerReplica, servingCapacity, reservedCloud, leasing, cloudCredits
     // Money
@@ -168,6 +168,11 @@ extension GlossaryTerm {
                           definition: "The number format used for the math. Each step down roughly doubles throughput and halves memory, at a small cost in quality.",
                           detail: "FP8 training and lower-precision serving need research. Serving at FP8 costs a little capability; 4-bit costs more but fits a model on far fewer chips.",
                           screen: .models, aliases: ["BF16", "FP8", "FP4", "quantization", "INT8"])
+        case .optimizers:
+            GlossaryEntry(title: "Optimizers (AdamW, Shampoo, Muon, Muon²)", category: .training,
+                          definition: "The update rule that turns gradients into weight updates during training. Better optimizers extract far more intelligence from the same FLOPs and memory.",
+                          detail: "AdamW is the classic baseline (12 B/param of optimizer state). Shampoo/SOAP adds second-order curvature; Muon orthogonalises 2D weight updates with Newton-Schulz iterations (cutting optimizer state and boosting sample efficiency, though plain Muon can skew first-layer MoE routers without NorMuon or First-Layer MoE Router Balancing). Muon² combines orthogonalisation with adaptive second-moment preconditioning for an even bigger effective-compute gain, higher MFU and fewer loss spikes — and Factorised Muon²-F trims optimizer memory further.",
+                          screen: .lab, aliases: ["optimizer", "adamw", "shampoo", "soap", "muon", "muon2", "muon²", "muon2-f", "normuon", "newton-schulz"])
 
         // MARK: Compute and serving
         case .h100e:

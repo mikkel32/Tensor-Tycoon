@@ -599,7 +599,7 @@ enum PTPlay {
         d.agentRL = b.has(.agents) && d.toolUse
         d.vision = b.has(.vision)
         d.contextK = b.has(.context128k) ? 128 : (b.has(.context32k) ? 32 : 8)
-        d.optimizer = b.has(.muon) ? .muon : (b.has(.shampoo) ? .shampoo : .adamw)
+        d.optimizer = b.has(.muon2) ? .muon2 : (b.has(.muon) ? .muon : (b.has(.shampoo) ? .shampoo : .adamw))
         d.attention = b.has(.mla) ? .mla : (b.has(.gqa) ? .gqa : .mha)
         d.mtp = b.has(.mtp)
         d.anneal = b.has(.curriculum)

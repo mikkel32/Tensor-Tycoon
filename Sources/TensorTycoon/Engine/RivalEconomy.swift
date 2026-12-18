@@ -156,7 +156,10 @@ enum RivalEconomy {
             s.competitors[i].econReady = true
             s.competitors[i].headcount = RivalHistory.headcount(id, at: y)
             let past = (RivalHistory.rounds[id] ?? []).filter { $0.year <= y }
-            for r in past { s.competitors[i].rounds.append(record(r)) }
+            for r in past {
+                s.competitors[i].rounds.append(record(r))
+                if r.kind == .ipo { s.competitors[i].isPublic = true }
+            }
             s.competitors[i].historyIndex = past.count
             s.competitors[i].totalRaised = past.reduce(0) { $0 + $1.amount }
             if let v = RivalHistory.valuation(id, at: y) { s.competitors[i].valuation = v }
@@ -221,6 +224,7 @@ enum RivalEconomy {
             let r = all[s.competitors[i].historyIndex]
             s.competitors[i].historyIndex += 1
             s.competitors[i].rounds.append(record(r))
+            if r.kind == .ipo { s.competitors[i].isPublic = true }
             s.competitors[i].cash += r.amount
             s.competitors[i].totalRaised += r.amount
             if r.post > 0 { s.competitors[i].valuation = r.post }
@@ -748,7 +752,7 @@ enum RivalEconomy {
         let kept = f * max(0, 1 - amount / p)
         if kept < 1e-7 {
             // Wiped out (a rescue round bigger than the lab's new value).
-            s.month.oneOffIncome -= s.rivalStakeCost[id] ?? 0
+            Books.disposed(&s, proceeds: 0, book: s.rivalStakeCost[id] ?? 0)
             s.rivalStakes[id] = nil
             s.rivalStakeCost[id] = nil
             Sim.news(&s, "Your stake in \(s.competitors[i].def.name) is wiped out", "The new money takes the whole company. Early investors get nothing.",
@@ -910,7 +914,7 @@ extension GameState {
         let value = f * c.valuation * (c.isPublic ? 1 : 0.85)
         let cost = rivalStakeCost[id] ?? 0
         cash += value
-        month.oneOffIncome += value - cost
+        Books.disposed(&self, proceeds: value, book: cost)
         rivalStakes[id] = nil
         rivalStakeCost[id] = nil
         Sim.news(&self, "Sold your stake in \(c.def.name)", "\(Fmt.money(value)) for a stake that cost \(Fmt.money(cost)) — \(value >= cost ? "a gain" : "a loss") of \(Fmt.money(abs(value - cost))).",

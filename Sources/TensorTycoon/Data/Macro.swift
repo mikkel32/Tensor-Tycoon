@@ -8,7 +8,7 @@ enum Macro {
         (2016.5, -1.8), (2017.5, -1.0), (2018.5, -0.2), (2019.1, 0.4), (2020.4, 2.8),
         (2021.9, 3.4), (2022.3, 3.9), (2022.9, 4.4), (2023.2, 5.1), (2024.2, 5.5),
         (2024.4, 5.6), (2024.7, 5.9), (2025.2, 6.5), (2025.6, 7.0), (2025.9, 7.3),
-        (2026.4, 7.75), (2026.8, 8.1), (2027.5, 8.6), (2028.5, 9.3), (2030.0, 10.2), (2035.0, 12.5),
+        (2026.4, 7.75), (2026.8, 8.1), (2026.96, 8.35), (2027.5, 8.6), (2028.5, 9.3), (2030.0, 10.2), (2035.0, 12.5),
     ]
 
     static func frontier(_ y: Double) -> Double { interpolate(frontierCurve, at: y, extrapolate: true) }
@@ -82,11 +82,11 @@ enum Macro {
         (2018.95, 2.40), (2019.5, 2.40), (2019.6, 2.13), (2019.75, 1.83), (2019.95, 1.55), (2020.15, 1.58), (2020.2, 0.65),
         (2020.3, 0.05), (2021.95, 0.08), (2022.2, 0.33), (2022.45, 1.21), (2022.7, 3.08), (2022.95, 4.10), (2023.2, 4.65),
         (2023.55, 5.33), (2024.65, 5.33), (2024.7, 5.13), (2024.85, 4.64), (2024.95, 4.48), (2025.65, 4.33), (2025.7, 4.22),
-        (2025.8, 4.09), (2025.9, 3.88), (2025.95, 3.64), (2026.5, 3.55), (2026.8, 3.40),
+        (2025.8, 4.09), (2025.9, 3.88), (2025.95, 3.64), (2026.5, 3.55), (2026.8, 3.40), (2026.96, 3.30),
     ]
 
     static func historicalRate(_ y: Double) -> Double? {
-        y <= 2026.8 ? interpolate(fedFunds, at: y) : nil
+        y <= 2026.96 ? interpolate(fedFunds, at: y) : nil
     }
 
     /// Market salary (USD/yr, total comp) for a role at a skill of 50.
@@ -107,7 +107,7 @@ enum Macro {
     /// Valuation of a frontier-level lab (sets the scale for the "hype" valuation).
     static let frontierLabValuation: [(Double, Double)] = [
         (2016.5, 1e9), (2019.0, 1e9), (2019.5, 1.5e9), (2021.0, 1.4e10), (2023.0, 2.9e10), (2023.3, 8.6e10),
-        (2024.8, 1.57e11), (2025.2, 3e11), (2025.8, 5e11), (2026.5, 8.5e11), (2028.0, 1.5e12), (2030.0, 2.5e12),
+        (2024.8, 1.57e11), (2025.2, 3e11), (2025.8, 5e11), (2026.5, 8.5e11), (2026.96, 1.4e12), (2028.0, 1.8e12), (2030.0, 2.8e12),
         // 3.4: after 2030 a frontier lab's worth grows with the AI market (~19% a year), not 29% a year.
         (2035.0, 6e12),
     ]
@@ -197,8 +197,8 @@ struct Era: Identifiable, Sendable {
         Era(id: "2022", title: "The ChatGPT Moment", subtitle: "September 2022",
             start: GameCalendar.date(2022, 9, 1), cash: 15_000_000, image: "h100_stack",
             blurb: "H100s are about to ship. In three months a chatbot will reach 100M users. Will it be yours?"),
-        Era(id: "2026", title: "The Gigawatt Race", subtitle: "October 2026",
-            start: GameCalendar.date(2026, 10, 15), cash: 40_000_000, image: "hgx_b200",
-            blurb: "Today. Rubin is shipping, TPU 8t/8i are imminent and labs measure clusters in gigawatts. Find your niche or out-build the giants."),
+        Era(id: "2026", title: "The Post-AdamW Frontier", subtitle: "December 2026",
+            start: GameCalendar.date(2026, 12, 18), cash: 50_000_000, image: "hgx_b200",
+            blurb: "Today. Halcyon just IPO'd at $1.5 trillion, Muon² is retiring AdamW, Rubin and wafer-scale inference are splitting prefill from decode, and sovereign labs are RL-training open coding models in days. Find your edge or out-build the giants."),
     ]
 }

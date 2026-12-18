@@ -768,13 +768,14 @@ enum RivalLifecycle {
         s.cash += cash
         if shares > 0, s.competitors[b].valuation > 0 {
             s.rivalStakes[buyer, default: 0] += shares / s.competitors[b].valuation
-            s.rivalStakeCost[buyer, default: 0] += cost * (worth > 0 ? shares / worth : 0)
-            s.month.oneOffIncome += cash - cost * (worth > 0 ? cash / worth : 1)
+            let keptCost = cost * (worth > 0 ? shares / worth : 0)
+            s.rivalStakeCost[buyer, default: 0] += keptCost
+            Books.disposed(&s, proceeds: cash, book: cost - keptCost)
             Sim.news(&s, "Your \(s.competitors[t].def.name) stake becomes \(s.competitors[b].def.name) shares",
                      "\(Fmt.money(shares)) of it was paid in \(s.competitors[b].def.name) stock\(cash > 0 ? " and \(Fmt.money(cash)) in cash" : ""): you now own \(Fmt.pct(s.rivalStakes[buyer] ?? 0)) of \(s.competitors[b].def.name).",
                      .finance, image: "stock_exchange")
         } else {
-            s.month.oneOffIncome += cash - cost
+            Books.disposed(&s, proceeds: cash, book: cost)
         }
         return cash
     }
@@ -787,7 +788,7 @@ enum RivalLifecycle {
         let cost = s.rivalStakeCost[id] ?? 0
         let paid = stake * max(0, value)
         s.cash += paid
-        s.month.oneOffIncome += paid - cost
+        Books.disposed(&s, proceeds: paid, book: cost)
         s.rivalStakes[id] = nil
         s.rivalStakeCost[id] = nil
         return paid

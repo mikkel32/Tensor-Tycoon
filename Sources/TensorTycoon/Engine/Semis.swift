@@ -117,7 +117,7 @@ enum Semis {
     static func designable(_ s: GameState) -> [ProcessNode] {
         let y = s.year
         let newest = SemiCatalog.nodes.filter { $0.launch <= y }.map(\.launch).max() ?? 2015
-        return SemiCatalog.nodes.filter { launch($0, s) <= y + 2 && launch($0, s) >= newest - 6 }
+        return SemiCatalog.nodes.filter { launch($0, s) <= y + 2 && launch($0, s) >= newest - 7 }
     }
 
     /// Defect density across the industry for a node in year `y`: five times the mature level at launch, falling as the

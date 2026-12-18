@@ -57,6 +57,20 @@ enum RealModels {
         RealModel(name: "GPT-5", lab: "OpenAI", date: YM(2025, 8), flops: nil, c: 7.05, reasoning: 0.65, code: 0.35, agent: 0.35, chat: 1.25, vision: true, contextK: 400),
         RealModel(name: "Gemini 3 Pro", lab: "Google", date: YM(2025, 11), flops: nil, c: 7.4, reasoning: 0.65, code: 0.35, agent: 0.35, chat: 1.25, vision: true, contextK: 1000),
         RealModel(name: "Claude Opus 4.5", lab: "Anthropic", date: YM(2025, 11), flops: nil, c: 7.4, reasoning: 0.6, code: 0.45, agent: 0.4, chat: 1.25, vision: true, contextK: 200),
+        RealModel(name: "DeepSeek-V4", lab: "DeepSeek", date: YM(2026, 4), flops: nil, c: 7.55, reasoning: 0.65, code: 0.45, agent: 0.40, chat: 1.25, vision: true, contextK: 1000),
+        RealModel(name: "Kimi K3", lab: "Moonshot", date: YM(2026, 7), flops: nil, c: 7.72, reasoning: 0.70, code: 0.48, agent: 0.48, chat: 1.28, vision: true, contextK: 1000),
+        RealModel(name: "Mistral Large 4", lab: "Mistral", date: YM(2026, 10), flops: nil, c: 7.75, reasoning: 0.65, code: 0.45, agent: 0.42, chat: 1.28, vision: true, contextK: 256),
+        RealModel(name: "Claude Haiku 5.5", lab: "Anthropic", date: YM(2026, 10), flops: nil, c: 7.65, reasoning: 0.62, code: 0.48, agent: 0.45, chat: 1.30, vision: true, contextK: 1000),
+        RealModel(name: "Muse Wonder", lab: "Meta", date: YM(2026, 10), flops: nil, c: 7.90, reasoning: 0.70, code: 0.45, agent: 0.48, chat: 1.28, vision: true, contextK: 256),
+        RealModel(name: "Gemini 4 Argon", lab: "Google", date: YM(2026, 10), flops: nil, c: 7.95, reasoning: 0.72, code: 0.48, agent: 0.48, chat: 1.30, vision: true, contextK: 1000),
+        RealModel(name: "DeepSeek-V4.1-Flash", lab: "DeepSeek", date: YM(2026, 10), flops: nil, c: 7.70, reasoning: 0.68, code: 0.50, agent: 0.46, chat: 1.28, vision: true, contextK: 1000),
+        RealModel(name: "Claude Fable 5.2", lab: "Anthropic", date: YM(2026, 11), flops: nil, c: 8.20, reasoning: 0.78, code: 0.58, agent: 0.58, chat: 1.35, vision: true, contextK: 1000),
+        RealModel(name: "Claude Mythos 5.2", lab: "Anthropic", date: YM(2026, 11), flops: nil, c: 8.30, reasoning: 0.82, code: 0.62, agent: 0.56, chat: 1.32, vision: true, contextK: 1000),
+        RealModel(name: "Munin 2.0 (120B-A12B)", lab: "Danish Foundation Models", date: YM(2026, 11), flops: nil, c: 7.35, reasoning: 0.58, code: 0.54, agent: 0.50, chat: 1.22, vision: false, contextK: 128),
+        RealModel(name: "GPT-6.2 Astra", lab: "OpenAI", date: YM(2026, 11), flops: nil, c: 8.15, reasoning: 0.78, code: 0.54, agent: 0.56, chat: 1.35, vision: true, contextK: 512),
+        RealModel(name: "Gemini 4 Neon", lab: "Google", date: YM(2026, 11), flops: nil, c: 8.25, reasoning: 0.80, code: 0.55, agent: 0.55, chat: 1.35, vision: true, contextK: 1000),
+        RealModel(name: "Qwen4-35B-A3B", lab: "Alibaba", date: YM(2026, 12), flops: nil, c: 7.45, reasoning: 0.60, code: 0.46, agent: 0.44, chat: 1.24, vision: false, contextK: 1000),
+        RealModel(name: "GPT-6.3 Astra", lab: "OpenAI", date: YM(2026, 12), flops: nil, c: 8.35, reasoning: 0.82, code: 0.58, agent: 0.62, chat: 1.38, vision: true, contextK: 1000),
     ]
 
     nonisolated(unsafe) private static var cache: (String, [(RealModel, Double)])? = nil

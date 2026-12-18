@@ -1,10 +1,10 @@
 import Foundation
 
 /// The business history of the rival labs, mapped from their real-world counterparts (rounds, valuations,
-/// headcount) up to October 2026. After that, their finances run on the game's own economics.
+/// headcount) up to December 2026. After that, their finances run on the game's own economics.
 enum RivalHistory {
     /// The last date covered by real data. After it, rounds, IPOs and failures are procedural.
-    static let end = 2026.79
+    static let end = 2026.96
 
     struct Round: Sendable {
         let year: Double
@@ -31,6 +31,7 @@ enum RivalHistory {
             Round(year: 2026.16, label: "Strategic round", amount: 5e10, post: 0, lead: "Amazon", quiet: true, kind: .strategic),
             Round(year: 2026.25, label: "Mega-round", amount: 7.2e10, post: 8.52e11, lead: "Andromeda Ventures", quiet: true),
             Round(year: 2026.61, label: "Employee tender", amount: 0, post: 8.52e11, lead: "the company", kind: .tender),
+            Round(year: 2026.92, label: "Strategic mega-round", amount: 3e10, post: 1.4e12, lead: "Falcon Sovereign Fund"),
         ],
         // Anthropic: small Series A, then the cloud giants, then rounds that outran everyone.
         "halcyon": [
@@ -47,6 +48,8 @@ enum RivalHistory {
             Round(year: 2026.12, label: "Series G", amount: 3e10, post: 3.8e11, lead: "Falcon Sovereign Fund", quiet: true),
             Round(year: 2026.31, label: "Strategic investment", amount: 1.5e10, post: 0, lead: "Amazon and Google", kind: .strategic),
             Round(year: 2026.41, label: "Series H", amount: 6.5e10, post: 9.65e11, lead: "Benchmark Hill", quiet: true),
+            Round(year: 2026.88, label: "IPO & private placement", amount: 1.073e11, post: 1.5e12, lead: "public markets & strategic partners", quiet: true, kind: .ipo),
+            Round(year: 2026.95, label: "Hardware credit facility", amount: 1.7e10, post: 0, lead: "bank syndicate", kind: .debt),
         ],
         // xAI: three fast rounds, a merger with a social network, then its founder's rocket company.
         "xenon": [
@@ -61,6 +64,7 @@ enum RivalHistory {
         // DeepSeek: funded by its quant-fund parent until its first outside round.
         "dragonlake": [
             Round(year: 2026.45, label: "First outside round", amount: 7.2e9, post: 5.5e10, lead: "Tidal Wave Capital"),
+            Round(year: 2026.90, label: "Series B", amount: 5e9, post: 8.5e10, lead: "Tidal Wave Capital"),
         ],
         // Mistral: Europe's champion.
         "sirocco": [
@@ -94,14 +98,14 @@ enum RivalHistory {
     static func headcount(_ id: String, at y: Double) -> Int {
         let pts: [(Double, Double)]
         switch id {
-        case "prometheus": pts = [(2016, 60), (2019, 120), (2023, 750), (2024, 2_000), (2025, 3_000), (2026.7, 4_500)]
-        case "deepgrove": pts = [(2016, 700), (2020, 1_200), (2023, 2_500), (2026.7, 6_000)]
-        case "halcyon": pts = [(2021, 10), (2023, 300), (2024, 1_000), (2025.9, 2_300), (2026.7, 3_500)]
-        case "xenon": pts = [(2023.5, 20), (2024.5, 300), (2025.5, 1_200), (2026.7, 1_200)]
-        case "openweights": pts = [(2016, 300), (2023, 1_500), (2026.7, 3_000)]
-        case "dragonlake": pts = [(2023.3, 60), (2025, 160), (2026.7, 250)]
-        case "sirocco": pts = [(2023.3, 15), (2024, 100), (2025, 600), (2026.7, 1_000)]
-        case "aletheia": pts = [(2024.4, 10), (2025, 40), (2026.7, 60)]
+        case "prometheus": pts = [(2016, 60), (2019, 120), (2023, 750), (2024, 2_000), (2025, 3_000), (2026.7, 4_500), (2026.96, 5_100)]
+        case "deepgrove": pts = [(2016, 700), (2020, 1_200), (2023, 2_500), (2026.7, 6_000), (2026.96, 6_400)]
+        case "halcyon": pts = [(2021, 10), (2023, 300), (2024, 1_000), (2025.9, 2_300), (2026.7, 3_500), (2026.96, 4_200)]
+        case "xenon": pts = [(2023.5, 20), (2024.5, 300), (2025.5, 1_200), (2026.7, 1_200), (2026.96, 1_500)]
+        case "openweights": pts = [(2016, 300), (2023, 1_500), (2026.7, 3_000), (2026.96, 3_300)]
+        case "dragonlake": pts = [(2023.3, 60), (2025, 160), (2026.7, 250), (2026.96, 320)]
+        case "sirocco": pts = [(2023.3, 15), (2024, 100), (2025, 600), (2026.7, 1_000), (2026.96, 1_200)]
+        case "aletheia": pts = [(2024.4, 10), (2025, 40), (2026.7, 60), (2026.96, 75)]
         default: pts = [(2016, 50)]
         }
         return Int(interpolate(pts, at: y))

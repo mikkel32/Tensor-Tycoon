@@ -14,6 +14,9 @@ enum Vendor: String, Codable, CaseIterable, Sendable, Identifiable {
     case huawei = "Huawei"
     case qualcomm = "Qualcomm"
     case tenstorrent = "Tenstorrent"
+    case etched = "Etched"
+    case sambanova = "SambaNova"
+    case meta = "Meta"
     case custom = "Your Silicon"
 
     var id: String { rawValue }
@@ -33,6 +36,9 @@ enum Vendor: String, Codable, CaseIterable, Sendable, Identifiable {
         case .huawei: "antenna.radiowaves.left.and.right"
         case .qualcomm: "dot.radiowaves.left.and.right"
         case .tenstorrent: "circle.grid.cross.fill"
+        case .etched: "bolt.circle.fill"
+        case .sambanova: "waveform.path.ecg.rectangle.fill"
+        case .meta: "infinity.circle.fill"
         case .custom: "sparkles"
         }
     }
@@ -299,6 +305,14 @@ enum HardwareCatalog {
             price: 9_499, rent: nil, transistors: 184,
             image: "mac_studio", rep: true, fact: "512 GB unified memory: hobbyists run 600B+ MoE models at home.",
             est: "bf16, tdp", decodeEff: 0.6, mfu: 0.22),
+        acc("m5ultra", "Mac Studio M5 Ultra 512GB", .apple, .workstation, arch: "Apple M5 Ultra",
+            announced: YM(2026, 6), available: YM(2026, 10), process: "TSMC N3P",
+            mem: 512, memType: "Unified LPDDR5X", bw: 1.2, bf16: 96, fp8: 192, fp4: 384, int8: 192,
+            tdp: 320, ic: "Thunderbolt 5", icGBs: 15, scaleUp: 1,
+            price: 9_999, rent: nil, transistors: 240,
+            image: "mac_studio", rep: true,
+            fact: "80-core GPU with per-core Neural Accelerators and 512 GB unified memory: runs 70B–120B agentic models locally via MLX.",
+            est: "bw, bf16, fp8, fp4, tdp, transistors", decodeEff: 0.65, mfu: 0.25),
         acc("dgxspark", "DGX Spark (GB10)", .nvidia, .workstation, arch: "Grace Blackwell",
             announced: YM(2025, 1), available: YM(2025, 10), process: "TSMC 3nm",
             mem: 128, memType: "Unified LPDDR5x", bw: 0.273, bf16: 125, fp8: 250, fp4: 500, int8: 250,
@@ -675,6 +689,38 @@ enum HardwareCatalog {
             image: "wafer_closeup", rep: true,
             fact: "Jim Keller's RISC-V AI card: 32 GB and 664 block-FP8 TFLOPS for $1,399, chained over Ethernet. The software is still maturing.",
             est: "bf16, rent", mfu: 0.24),
+        acc("tt_quasar", "Tenstorrent Quasar", .tenstorrent, .custom, arch: "Quasar (Tensix + RISC-V chiplet)",
+            announced: YM(2026, 8), available: YM(2026, 12), process: "Samsung SF4X (4nm)",
+            mem: 128, memType: "HBM3e", bw: 3.2, bf16: 1_400, fp8: 2_800, fp4: 5_600, int8: 2_800,
+            tdp: 450, ic: "Ethernet scale-up", icGBs: 800, scaleUp: 64,
+            price: 9_500, rent: 1.50, rentFloor: 0.65,
+            image: "wafer_closeup", rep: true,
+            fact: "Modular Samsung 4nm RISC-V + Tensix AI chiplet built for low-cost inference and open-source compiler stacks.",
+            est: "mem, bw, bf16, fp8, fp4, tdp, price, rent", mfu: 0.28),
+        acc("etched_sohu", "Etched Sohu (Transformer ASIC)", .etched, .custom, arch: "Sohu (hardwired Transformer)",
+            announced: YM(2024, 6), available: YM(2026, 10), process: "TSMC 4nm",
+            mem: 144, memType: "HBM3e", bw: 4.8, bf16: 1_800, fp8: 7_200, fp4: 14_400, int8: 7_200,
+            tdp: 750, ic: "Cluster Scale Memory", icGBs: 1_800, scaleUp: 8,
+            price: 28_000, rent: 3.20, rentFloor: 1.30, liquid: true,
+            image: "wafer", rep: true,
+            fact: "Transformer attention burned directly into silicon with Low Voltage Inference: blistering decode speeds on standard Transformers, but zero flexibility for non-Transformer architectures.",
+            est: "bw, bf16, fp8, fp4, tdp, price, rent", decodeEff: 0.92, mfu: 0.26),
+        acc("sambanova_sn50", "SambaNova SN50 RDU", .sambanova, .custom, arch: "SN50 Dataflow",
+            announced: YM(2026, 5), available: YM(2026, 11), process: "TSMC 3nm (est)",
+            mem: 256, memType: "HBM3e + On-chip SRAM", bw: 9.6, bf16: 2_200, fp8: 4_400, fp4: 8_800, int8: 4_400,
+            tdp: 650, ic: "Dataflow Fabric", icGBs: 1_600, scaleUp: 16,
+            price: 24_000, rent: 3.00, rentFloor: 1.25, liquid: true,
+            image: "wafer_closeup", rep: true,
+            fact: "Reconfigurable Dataflow Unit built for disaggregated decode beside GPU prefill racks (Supermicro late-2026 alliance).",
+            est: "mem, bw, bf16, fp8, fp4, tdp, price, rent, process", decodeEff: 0.85, mfu: 0.30),
+        acc("meta_mtia400", "Meta MTIA 400", .meta, .custom, arch: "MTIA v4",
+            announced: YM(2026, 6), available: YM(2026, 11), process: "TSMC 3nm",
+            mem: 192, memType: "HBM3e", bw: 6.4, bf16: 2_100, fp8: 4_200, fp4: 8_400, int8: 4_200,
+            tdp: 600, ic: "Ethernet scale-up", icGBs: 1_600, scaleUp: 64,
+            price: nil, rent: 4.80, rentFloor: 2.10, liquid: true,
+            image: "wafer", rep: true,
+            fact: "Broadcom/TSMC PyTorch-native inference and ranking accelerator deployed across Meta's hyperscale fleet. Rentable in this game.",
+            est: "mem, bw, bf16, fp8, fp4, tdp, rent", decodeEff: 0.78, mfu: 0.33),
 
         // MARK: - Wafer-scale & SRAM machines
         acc("cs3", "Cerebras CS-3 (WSE-3)", .cerebras, .wafer, arch: "WSE-3",

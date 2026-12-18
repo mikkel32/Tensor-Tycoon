@@ -32,10 +32,12 @@ enum Breakthroughs {
         "x_lattice_optimizer": .legendary, "x_world_sim": .legendary, "x_quantum_routing": .legendary,
         "x_neuromorphic": .legendary, "x_holographic": .legendary, "x_recursive_distill": .legendary,
         "x_energy_reasoning": .legendary, "x_alphaevolve": .legendary, "x_latent_reasoning": .legendary,
+        "x_self_patching_kernel": .legendary,
         "x_diffusion_lm": .epic, "x_looped_depth": .epic, "x_absolute_zero": .epic, "x_titans": .epic,
         "x_persona_societies": .epic, "x_oracle_data": .epic, "x_photonic": .epic, "x_thermodynamic": .epic,
         "x_retro": .epic, "x_learned_optimizers": .epic, "x_infinite_context": .epic, "x_memory_layers": .epic,
         "x_grokking": .epic, "x_dreamer": .epic, "x_self_rewarding": .epic, "x_evolved_nas": .epic,
+        "x_manifold_muon": .epic, "x_miras_memory": .epic,
     ]
 
     static func rarity(_ id: String) -> Rarity { rarity[id] ?? .rare }
@@ -125,6 +127,12 @@ enum Breakthroughs {
         Fusion(id: "fusion:evolving_search", name: "Evolving Search", a: "x_pbt", b: "x_self_rewarding",
                effects: [.rlEfficiency(0.2), .forecast(0.2)],
                blurb: "Populations of self-rewarding learners, each tuning the next. RL that tunes itself."),
+        Fusion(id: "fusion:stiefel_memory", name: "Geometric Continual Memory", a: "x_manifold_muon", b: "x_miras_memory",
+               effects: [.algo(0.07), .stability(0.18), .skill(.agent, 0.08)],
+               blurb: "Stiefel-constrained surprise memory that updates cleanly at test time without forgetting or diverging."),
+        Fusion(id: "fusion:zero_overhead_stack", name: "Zero-Overhead Inference Stack", a: "x_polar_kv", b: "x_self_patching_kernel",
+               effects: [.tps(0.45), .throughput(0.35), .kvMemory(0.2)],
+               blurb: "Self-written hardware kernels fused with sub-2-bit polar KV compression: million-token serving on a shoestring."),
     ]
 
     static let fusionByID: [String: Fusion] = Dictionary(uniqueKeysWithValues: fusions.map { ($0.id, $0) })

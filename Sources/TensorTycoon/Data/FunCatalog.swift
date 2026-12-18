@@ -55,6 +55,8 @@ struct ScenarioDef: Identifiable, Sendable {
     let background: FounderBackground
     var difficulty: Difficulty = .normal
     var location = "nova"
+    var hqCountry = "us"
+    var hqCity = "sf"
     /// Starting cash multiplier on top of the era's.
     var cash = 1.0
     let deadline: Date
@@ -100,6 +102,7 @@ enum FunCatalog {
         "World Models", "Mechanistic Interpretability", "Speculative Decoding", "Self-Play", "Process Supervision",
         "Low-Precision Training", "Mixture-of-Experts Routing", "Memory Layers", "Curriculum Learning", "Model Merging",
         "Preference Optimisation", "Video Tokenisers", "Robot Foundation Models", "Agentic Evaluation",
+        "Muon² Preconditioning", "3.5-Bit KV Compression", "Disaggregated Wafer Decode", "Containerised SWE RL",
     ]
 
     // MARK: Challenges
@@ -164,23 +167,35 @@ enum FunCatalog {
                     era: "2022", doctrine: .product, background: .serialFounder, deadline: GameCalendar.date(2027, 12, 31),
                     symbol: "dollarsign.circle.fill", image: "rtx_3090", stars: 3),
         ScenarioDef(id: "crash", title: "Survive the 2027 Crash", tagline: "The bubble bursts in spring. Be standing when it's over.",
-                    story: "October 2026. Valuations are at forty times revenue and everyone is building gigawatts on credit. In April 2027 it all comes down. Your job: still be here, and be worth a lot more.",
+                    story: "December 2026. Valuations are at forty times revenue and everyone is building gigawatts on credit. In April 2027 it all comes down. Your job: still be here, and be worth a lot more.",
                     goal: "Stay solvent and be worth $500B on 1 January 2029.",
                     lose: "Bankruptcy, or a valuation under $500B on 1 January 2029.",
                     era: "2026", doctrine: .efficiency, background: .serialFounder, deadline: GameCalendar.date(2029, 1, 1),
                     symbol: "chart.line.downtrend.xyaxis", image: "stock_exchange", stars: 2),
         ScenarioDef(id: "sovereign", title: "A Lab for a Small Nation", tagline: "A national fund, a cold island and big ambitions.",
-                    story: "October 2026. A small country's sovereign fund hands you three times the usual budget and one condition: build the best model in the world, and keep its weights at home.",
+                    story: "December 2026. A small country's sovereign fund hands you three times the usual budget and one condition: build the best model in the world, and keep its weights at home.",
                     goal: "Hold #1 on the Intelligence Index for three months in a row.",
                     lose: "A model's weights are stolen, or the end of 2029 arrives first.",
                     era: "2026", doctrine: .balanced, background: .policy, location: "iceland", cash: 3, deadline: GameCalendar.date(2029, 12, 31),
                     symbol: "flag.fill", image: "dc_hall", stars: 2),
         ScenarioDef(id: "alien_race", title: "The Alien Signal Race", tagline: "Find a design no human wrote, before anyone else does.",
-                    story: "October 2026. Whispers say agent swarms are turning up architectures nobody designed. Be the first lab to find one.",
+                    story: "December 2026. Whispers say agent swarms are turning up architectures nobody designed. Be the first lab to find one.",
                     goal: "Discover an alien architecture before any rival lab does.",
                     lose: "A rival unveils one first, or the end of 2033 arrives.",
                     era: "2026", doctrine: .moonshot, background: .researcher, deadline: GameCalendar.date(2033, 12, 31),
                     symbol: "atom", image: "wafer_closeup", stars: 3),
+        ScenarioDef(id: "muon_efficiency", title: "Post-AdamW Insurgent", tagline: "Beat gigawatt clusters with pure math and Muon².",
+                    story: "December 2026. The hyperscalers are burning tens of billions on brute-force clusters while the Muon² paper just rewrote optimization theory. Prove that better math beats bigger capex.",
+                    goal: "Reach Top 3 on the Intelligence Index with a model trained using Muon² while keeping your fleet at or below 50,000 H100e.",
+                    lose: "Your fleet passes 50,000 H100e, or 1 January 2029 arrives first.",
+                    era: "2026", doctrine: .efficiency, background: .researcher, deadline: GameCalendar.date(2029, 1, 1),
+                    symbol: "function", image: "wafer_closeup", stars: 3),
+        ScenarioDef(id: "munin_sovereign", title: "The Gefion Sprint", tagline: "From Copenhagen to the world's coding leaderboard, open weights all the way.",
+                    story: "December 2026. Inspired by Denmark's Munin 2.0 sprint on the Gefion supercomputer, you've set up shop in Copenhagen with clean wind power, national compute access and a bold thesis: Europe can build a world-class open coding agent.",
+                    goal: "Release an open-weights model ranking Top 5 overall with a Coding score of at least 145 before 2029.",
+                    lose: "You switch to a Secretive publication policy, or 1 January 2029 arrives first.",
+                    era: "2026", doctrine: .open, background: .hacker, location: "dk_jutland", hqCountry: "dk", hqCity: "copenhagen", cash: 1.5,
+                    deadline: GameCalendar.date(2029, 1, 1), symbol: "terminal.fill", image: "hq_dk_wind", stars: 2),
     ]
 
     static let scenarioByID: [String: ScenarioDef] = Dictionary(uniqueKeysWithValues: scenarios.map { ($0.id, $0) })

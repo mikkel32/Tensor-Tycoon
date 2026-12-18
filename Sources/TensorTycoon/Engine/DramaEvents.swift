@@ -15,6 +15,7 @@ extension Drama {
         evOpenDrop, evRansomware, evInvestor, evContractors, evUniversity,
         evBurnout, evNuclear, evViralPaper, evHungerStrike, evDeepfake,
         evOutage, evMedical, evSentience, evRoadmap,
+        evRemoteAccessAudit, evAcquiHire, evStateAGSuit, evSupplierCeoShock, evZeroDayDiscovery, evSovereignRLSprint,
     ]
 
     // MARK: Datacenters and power
@@ -1264,6 +1265,235 @@ extension Drama {
             }
         })
 
+    // MARK: 3.5 — Late-2026 frontier crises & opportunities
+
+    static let evRemoteAccessAudit = Def(
+        id: "remote_audit", name: "Remote-access compute audit", blurb: "Export-control inspectors flag a foreign reseller running training loads on your cloud fleet.", image: "gov_capitol",
+        safe: 1, cooldownDays: 1_200, days: 14,
+        weight: { s in
+            guard s.year >= 2026.85, s.market.exportControls, !s.rentals.isEmpty || !s.leases.isEmpty || !s.releasedModels.isEmpty else { return 0 }
+            return s.drama.hardened.contains("kyc_telemetry") ? 0.2 : 0.65
+        },
+        fire: { s, def in
+            let audit = scaled(s, floor: 400_000, share: 0.002, cap: 30e6)
+            post(&s, def, title: "BIS flags remote-access traffic on your cluster",
+                 body: "Under the new \"Addressing Remote Access to Advanced Semiconductors\" rule, Commerce Department investigators traced a shell reseller routing frontier distillation and training workloads through your API and leased capacity.",
+                 options: [
+                    DecisionOption(label: "Deploy automated KYC telemetry & full logging (\(Fmt.money(audit)))",
+                                   detail: "Verify every high-volume customer and log training-scale bursts. Keeps Washington happy and hardens you against future audits."),
+                    DecisionOption(label: "Cut off the flagged accounts immediately",
+                                   detail: "Free, fast and compliant. You lose a sliver of enterprise API traffic and some developer grumbling."),
+                    DecisionOption(label: "Challenge the rule's reach in court and keep serving",
+                                   detail: "Developers cheer, Washington fumes. About 40% odds an injunction sticks; otherwise expect a steep compliance fine."),
+                 ], costs: [0: audit], ref: ["fine": String(Int(round2(audit * 3)))], category: .policy)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                pay(&s, cost(d, 0) ?? 0)
+                s.drama.hardened.insert("kyc_telemetry")
+                s.safetyScore = min(100, s.safetyScore + 1)
+                Stakeholders.move(&s, ["us": 4, "public": 1], "Built KYC telemetry for remote-access export controls")
+                return Outcome(title: "KYC compute telemetry live", body: "Commerce closed the inquiry with commendation. Future remote-access audits will be far rarer.", tone: .good, category: .policy)
+            case 1:
+                Stakeholders.move(&s, ["us": 1, "developers": -1], "Cut off a reseller flagged under remote-access rules")
+                return Outcome(title: "Flagged accounts terminated", body: "The reseller went dark within an hour. Regulators noted prompt compliance.", tone: .mixed, category: .policy)
+            default:
+                Stakeholders.move(&s, ["developers": 3, "us": -3], "Challenged remote-access compute rules in court")
+                later(&s, d, kind: "bis_audit", days: s.rng.int(70, 110), amount: num(d, "fine"))
+                return Outcome(title: "You sue to narrow the remote-access rule", body: "Trade groups filed amicus briefs; a federal judge will hear the injunction this quarter.", tone: .mixed, category: .policy)
+            }
+        })
+
+    static let evAcquiHire = Def(
+        id: "acquihire", name: "Reverse acqui-hire offer", blurb: "A boutique optimizer startup pitches a weekend license-and-hire deal.", image: "biz_boardroom",
+        safe: 1, cooldownDays: 1_200, days: 21,
+        weight: { s in s.year >= 2025.5 && s.employees.count >= 15 && s.cash >= 15_000_000 ? 0.55 : 0 },
+        fire: { s, def in
+            let lead = person(&s)
+            let fee = scaled(s, floor: 15_000_000, share: 0.012, cap: 400e6)
+            let lic = round2(fee * 0.25)
+            post(&s, def, title: "A post-AdamW startup pitches a reverse acqui-hire",
+                 body: "Three ex-academic researchers led by \(lead) built a second-moment orthogonalisation kernel that cuts training instability sharply. Rather than a merger that takes a year of antitrust review, their investors want a weekend deal: a non-exclusive license plus jobs for the founders.",
+                 options: [
+                    DecisionOption(label: "Sign the reverse acqui-hire (\(Fmt.money(fee)))",
+                                   detail: "License their code, bank +4,500 research points and put two star researchers onto your Team page. Regulators may raise an eyebrow."),
+                    DecisionOption(label: "Pass — keep your cash and stay off antitrust radar",
+                                   detail: "Free. Another frontier lab will probably pick them up next week."),
+                    DecisionOption(label: "Buy a plain non-exclusive license only (\(Fmt.money(lic)))",
+                                   detail: "Skip the hiring drama; bank +2,000 research points from their kernels."),
+                 ], costs: [0: fee, 2: lic], ref: ["lead": lead], category: .research, good: true)
+        },
+        resolve: { s, d, o in
+            let lead = value(d, "lead") ?? "The startup's founder"
+            switch o {
+            case 0:
+                pay(&s, cost(d, 0) ?? 0)
+                s.researchBanked += 4_500
+                var c1 = People.makeCandidate(&s, role: .researcher, star: true)
+                c1.name = lead
+                c1.bio = "Co-founder of a post-AdamW optimizer startup brought in via reverse acqui-hire."
+                s.candidates.insert(c1, at: 0)
+                var c2 = People.makeCandidate(&s, role: .mlEngineer, star: true)
+                c2.bio = "Systems co-founder who wrote fused second-moment orthogonalisation kernels."
+                s.candidates.insert(c2, at: 1)
+                Stakeholders.move(&s, ["investors": 2, "researchers": 2, "us": -1], "Closed a weekend reverse acqui-hire for an optimizer startup")
+                return Outcome(title: "Reverse acqui-hire closed", body: "Their kernels are in your repo (+4,500 banked RP) and \(lead) plus their systems co-founder are ready on your Team page.", tone: .good, category: .research)
+            case 1:
+                return Outcome(title: "You pass on the reverse acqui-hire", body: "A rival signed the same founders ten days later.", tone: .mixed, category: .research)
+            default:
+                pay(&s, cost(d, 2) ?? 0)
+                s.researchBanked += 2_000
+                return Outcome(title: "Optimizer kernels licensed", body: "No antitrust noise, and +2,000 banked research points from their codebase.", tone: .good, category: .research)
+            }
+        })
+
+    static let evStateAGSuit = Def(
+        id: "state_ag_suit", name: "State AGs' \"abnormally dangerous\" suit", blurb: "A bipartisan coalition of attorneys general demands mandatory pre-release frontier audits.", image: "gov_capitol",
+        safe: 1, cooldownDays: 1_300, days: 14,
+        weight: { s in s.year >= 2026.85 && (bestReleased(s)?.c ?? 0) >= 7.2 ? 0.6 : 0 },
+        fire: { s, def in
+            let m = bestReleased(s)?.name ?? "your flagship model"
+            let audit = scaled(s, floor: 1_000_000, share: 0.004, cap: 80e6)
+            post(&s, def, title: "State attorneys general sue over \"abnormally dangerous\" models",
+                 body: "Citing \(m)'s agentic and cyber scores, a bipartisan group of state attorneys general filed a federal complaint arguing frontier AI requires strict-liability safety testing before launch.",
+                 options: [
+                    DecisionOption(label: "Sign a voluntary pre-release audit accord (\(Fmt.money(audit)))",
+                                   detail: "Fund independent 30-day red-team audits before major releases. Safety +3, strong goodwill in Washington and with the public."),
+                    DecisionOption(label: "Join the industry lawsuit seeking federal pre-emption",
+                                   detail: "Free. Keep release velocity untouched; public concern nudges up."),
+                    DecisionOption(label: "Publish your full red-team harness and eval logs",
+                                   detail: "Free. Researchers and the public applaud; investors worry about giving rivals an edge."),
+                 ], costs: [0: audit], category: .policy)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                pay(&s, cost(d, 0) ?? 0)
+                s.safetyScore = min(100, s.safetyScore + 3)
+                Stakeholders.move(&s, ["public": 3, "us": 3, "investors": -1], "Signed a pre-release frontier audit accord")
+                return Outcome(title: "Pre-release audit accord signed", body: "Several states dropped \(s.companyName) from the injunction motion. Safety +3.", tone: .good, category: .policy)
+            case 1:
+                Stakeholders.move(&s, ["investors": 1, "public": -2], "Fought state AGs' frontier-safety lawsuit")
+                World.shock(&s, concern: 1, "Frontier labs battled state attorneys general over strict AI liability")
+                return Outcome(title: "Industry pushes for federal pre-emption", body: "Your lawyers joined the consolidated brief. The White House hinted at a compromise bill.", tone: .mixed, category: .policy)
+            default:
+                s.safetyScore = min(100, s.safetyScore + 1)
+                s.brand = min(100, s.brand + 1)
+                Stakeholders.move(&s, ["researchers": 3, "public": 2, "investors": -2], "Opened internal red-team eval logs to public inspection")
+                return Outcome(title: "Red-team harness published", body: "Independent evaluators called it the cleanest transparency move of the year. Brand +1, safety +1.", tone: .good, category: .policy)
+            }
+        })
+
+    static let evSupplierCeoShock = Def(
+        id: "supplier_ceo", name: "Chip-supplier boardroom shock", blurb: "Your main accelerator vendor's CEO resigns abruptly and markets convulse.", image: "nvidia_hq",
+        safe: 1, cooldownDays: 1_400, days: 10,
+        weight: { s in s.year >= 2026.5 && !s.owned.isEmpty ? 0.55 : 0 },
+        fire: { s, def in
+            s.market.hype = max(0.5, s.market.hype - 0.03)
+            let deposit = scaled(s, floor: 5_000_000, share: 0.008, cap: 250e6)
+            post(&s, def, title: "Accelerator giant's CEO resigns overnight",
+                 body: "Your primary GPU supplier's longtime chief executive stepped down without warning after a boardroom dispute. Chip stocks are down 9%, allocation schedules are under review, and rival silicon vendors are calling your COO.",
+                 options: [
+                    DecisionOption(label: "Put down a multi-vendor allocation deposit (\(Fmt.money(deposit)))",
+                                   detail: "Reserve backup racks from competing silicon makers. Trims lead times by 10 days and reassures investors."),
+                    DecisionOption(label: "Hold your existing allocation and wait out the boardroom storm",
+                                   detail: "Free. If the board reverses course within two weeks, the panic blows over; if not, hardware stays tight."),
+                    DecisionOption(label: "Shift burst workloads onto disaggregated cloud inference",
+                                   detail: "Free. Signals architectural independence; slightly softens your cloud pricing."),
+                 ], costs: [0: deposit], category: .hardware)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                pay(&s, cost(d, 0) ?? 0, capex: true)
+                s.market.leadTimeDays = max(7, s.market.leadTimeDays - 10)
+                Stakeholders.move(&s, ["investors": 3], "Diversified chip supply during a supplier leadership shock")
+                return Outcome(title: "Multi-vendor chip reserve secured", body: "Your fleet now spans two architectures. Investors praised the supply-chain discipline.", tone: .good, category: .hardware)
+            case 1:
+                later(&s, d, kind: "supplier_reinstated", days: s.rng.int(10, 18))
+                return Outcome(title: "Holding steady on allocations", body: "You told your supply team to keep calm and let the Santa Clara board sort itself out.", tone: .mixed, category: .hardware)
+            default:
+                s.market.rentPrice = max(0.5, s.market.rentPrice - 0.02)
+                s.brand = min(100, s.brand + 1)
+                return Outcome(title: "Burst decode shifted across clouds", body: "Disaggregated prefill/decode kept serving latency flat while everyone else scrambled for GPUs.", tone: .good, category: .hardware)
+            }
+        })
+
+    static let evZeroDayDiscovery = Def(
+        id: "zeroday_find", name: "Autonomous zero-day discovery", blurb: "Pre-release testing shows your model finds unpatched OS zero-days on its own.", image: "network",
+        safe: 0, cooldownDays: 1_100, days: 10,
+        weight: { s in s.year >= 2026.2 && (bestReleased(s)?.c ?? 0) >= 7.0 ? 0.65 : 0 },
+        fire: { s, def in
+            let m = bestReleased(s)?.name ?? "your model"
+            let bounty = scaled(s, floor: 1_000_000, share: 0.003, cap: 50e6)
+            post(&s, def, title: "\(m) finds 19 unpatched zero-days across major operating systems",
+                 body: "During a routine cyber evaluation, an internal checkpoint of \(m) autonomously discovered nineteen critical memory-corruption vulnerabilities across every major OS kernel and cloud hypervisor. Your security lead warns an ungated release would outpace patching.",
+                 options: [
+                    DecisionOption(label: "Gate offensive cyber tools and launch a vetted defender tier",
+                                   detail: "Free. Restrict the raw capability to verified security teams. Safety +4, brand +2, strong standing with governments."),
+                    DecisionOption(label: "Fund a 30-day coordinated patching sprint (\(Fmt.money(bounty)))",
+                                   detail: "Pay OS maintainers and run your own agents to generate verified patches before shipping. Safety +5, brand +4."),
+                    DecisionOption(label: "Ship the unrestricted model on schedule",
+                                   detail: "Free. Open-security advocates cheer; regulators and the public are alarmed (safety −5, brand −3)."),
+                 ], costs: [1: bounty], category: .policy)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                s.safetyScore = min(100, s.safetyScore + 4)
+                s.brand = min(100, s.brand + 2)
+                Stakeholders.move(&s, ["public": 3, "us": 4, "researchers": 2], "Gated zero-day cyber capabilities to vetted defenders")
+                return Outcome(title: "Vetted cyber-defender programme launched", body: "National cyber agencies and cloud CISOs signed up within 48 hours. Safety +4, brand +2.", tone: .good, category: .policy)
+            case 1:
+                pay(&s, cost(d, 1) ?? 0)
+                s.safetyScore = min(100, s.safetyScore + 5)
+                s.brand = min(100, s.brand + 4)
+                Stakeholders.move(&s, ["public": 5, "developers": 4, "us": 3], "Funded a coordinated zero-day patching sprint across major OS kernels")
+                return Outcome(title: "All 19 zero-days patched before disclosure", body: "Your agents drafted verified fixes for every maintainer. The press called it AI defence done right. Safety +5, brand +4.", tone: .good, category: .policy)
+            default:
+                s.safetyScore = max(0, s.safetyScore - 5)
+                s.brand = max(0, s.brand - 3)
+                Stakeholders.move(&s, ["developers": 3, "public": -5, "us": -4], "Shipped an unrestricted model after it found 19 OS zero-days")
+                World.shock(&s, concern: 3, "\(s.companyName) shipped a frontier model capable of finding OS zero-days without gating")
+                return Outcome(title: "Unrestricted release triggers cyber uproar", body: "Security researchers scrambled to patch bugs overnight as exploit proofs circulated. Safety −5, brand −3.", tone: .bad, category: .policy)
+            }
+        })
+
+    static let evSovereignRLSprint = Def(
+        id: "sovereign_rl", name: "Sovereign supercomputer RL sprint", blurb: "A Nordic national AI supercomputer offers a priority weekend slot for an open coding RL sprint.", image: "hq_copenhagen",
+        safe: 1, cooldownDays: 1_300, days: 14,
+        weight: { s in s.year >= 2026.8 && !s.releasedModels.isEmpty ? 0.6 : 0 },
+        fire: { s, def in
+            let ops = scaled(s, floor: 300_000, share: 0.001, cap: 15e6)
+            post(&s, def, title: "Nordic supercomputer offers a 72-hour sovereign coding RL sprint",
+                 body: "Copenhagen's national AI supercomputer consortium has a 72-hour maintenance window across thousands of liquid-cooled GPUs. They're inviting \(s.companyName) to run an end-to-end containerised coding RL sprint — on the condition that you release the recipe and evaluation harness openly.",
+                 options: [
+                    DecisionOption(label: "Send an RL squad and run the open sprint (\(Fmt.money(ops)))",
+                                   detail: "Bank +3,500 research points, brand +3, and major goodwill across European regulators, developers and researchers."),
+                    DecisionOption(label: "Decline politely — keep your coding RL stack proprietary",
+                                   detail: "Free. Keep full focus on internal runs."),
+                    DecisionOption(label: "Contribute your containerised eval suite only",
+                                   detail: "Free. Modest research and European goodwill without touching your weights."),
+                 ], costs: [0: ops], category: .research, good: true)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                pay(&s, cost(d, 0) ?? 0)
+                s.researchBanked += 3_500
+                s.brand = min(100, s.brand + 3)
+                Stakeholders.move(&s, ["researchers": 4, "developers": 4, "eu": 5], "Co-led a 72-hour open coding RL sprint on a Nordic sovereign supercomputer")
+                return Outcome(title: "72-hour sovereign RL sprint ships a hit", body: "Trained over live containerised repos on wind-powered GPUs, the open checkpoint topped European coding benchmarks overnight (+3,500 banked RP, brand +3).", tone: .good, category: .research)
+            case 1:
+                return Outcome(title: "You pass on the sovereign RL sprint", body: "A Danish consortium ran the sprint solo and published an impressive 120B open coding model.", tone: .mixed, category: .research)
+            default:
+                s.brand = min(100, s.brand + 1)
+                Stakeholders.move(&s, ["researchers": 2, "eu": 2], "Donated a containerised SWE eval harness to a European supercomputer sprint")
+                return Outcome(title: "Eval harness shared with the Nordic consortium", body: "Every European coding model now reports scores on your harness. Brand +1.", tone: .good, category: .research)
+            }
+        })
+
     /// Raises a candidate's skill and their asking pay with it (pay scales with skill^1.6, as on the market).
     static func boost(_ c: inout Candidate, to skill: Double) {
         guard skill > c.skill else { return }
@@ -1309,6 +1539,23 @@ extension Drama {
             s.brand = min(100, s.brand + 2)
             Stakeholders.move(&s, ["public": 2], "A clinical pilot of your model went well")
             return Outcome(title: "Clinical pilot results are in", body: "Fewer missed interactions and faster discharges. Two more hospital networks are interested.", tone: .good)
+        case "bis_audit":
+            if s.rng.chance(0.4) {
+                s.brand = min(100, s.brand + 1)
+                Stakeholders.move(&s, ["developers": 2], "Won an injunction narrowing remote-access compute rules")
+                return Outcome(title: "Court narrows the remote-access rule", body: "A federal judge paused the broadest API logging requirements pending formal rulemaking.", tone: .good, category: .policy)
+            }
+            let fine = round2(max(500_000, f.amount))
+            pay(&s, fine)
+            Stakeholders.move(&s, ["us": -4], "Fined for violating remote-access semiconductor export controls")
+            return Outcome(title: "Commerce fines \(s.companyName) \(Fmt.money(fine))", body: "Your injunction failed and BIS imposed a civil penalty plus mandatory third-party cloud audits.", tone: .bad, category: .policy)
+        case "supplier_reinstated":
+            if s.rng.chance(0.7) {
+                s.market.hype += 0.04
+                return Outcome(title: "Chip giant's board reinstates its CEO", body: "After eleven turbulent days the founder is back in Santa Clara. Allocations stay intact and chip stocks rally.", tone: .good, category: .hardware)
+            }
+            s.market.leadTimeDays += 15
+            return Outcome(title: "Supplier restructuring stretches lead times", body: "An interim executive froze new allocations while reorganising rack shipments (+15 days lead time).", tone: .bad, category: .hardware)
         default:
             return nil
         }

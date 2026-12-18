@@ -551,6 +551,13 @@ enum Achievements {
         if s.employees.filter({ $0.role == .researcher }).count >= 100 { unlock(&s, "researchers") }
         let tpus = s.rentals.filter { HardwareCatalog.get($0.accelID)?.cls == .tpu }.reduce(0) { $0 + $1.count }
         if tpus >= 1000 { unlock(&s, "tpu") }
+        if s.bonuses.has(.turboQuant) && s.releasedModels.contains(where: { $0.design.contextK >= 1000 && !$0.deployments.isEmpty }) {
+            unlock(&s, "turbo_served")
+        }
+        if s.productLines.contains(where: { $0.id == "commerce" }) { unlock(&s, "agent_merchant") }
+        if HQ.country(s).region == .eu && s.releasedModels.contains(where: { $0.openWeights }) && Fun.playerRank(s, openOnly: true) <= 5 {
+            unlock(&s, "sovereign_champion")
+        }
         guard !s.achievements.contains("frontier") || !s.achievements.contains("arena") else { return }
         let board = Leaderboard.entries(s, includeUnreleased: false)
         if board.first?.isPlayer == true { unlock(&s, "frontier") }

@@ -329,6 +329,21 @@ enum CastCatalog {
                blurb: "Runs the Open Model Foundation. Argues that open weights are a public good and secrecy is the real risk.",
                desc: "who runs the Open Model Foundation",
                beats: [b(2018, 7, "the Open Model Foundation", "Executive director", .critic, "Became executive director of the Open Model Foundation.")]),
+        Person(id: "ac-chen-opt", name: "Wei-Lin Zhou", traits: [.academic, .bold], voice: .professor,
+               open: 0.85, safety: 0.4, regulation: 0.0, handle: "@weilin_opt", region: "US", stature: 0.5, focus: "post-AdamW optimizers",
+               blurb: "Matrix-optimization theorist at Bayview University whose orthogonal-preconditioning papers helped push frontier labs off AdamW.",
+               desc: "an optimization theorist at Bayview University",
+               beats: [b(2020, 9, "Bayview University", "Professor of optimization", .academic, "Joined Bayview University to study matrix geometry and deep-learning optimizers.")]),
+        Person(id: "po-vestergaard", name: "Mette Vestergaard", traits: [.pragmatic, .bold], voice: .sovereign,
+               open: 0.9, safety: 0.6, regulation: 0.4, handle: "@mvestergaard_dk", region: "EU", stature: 0.45, focus: "Nordic sovereign compute",
+               blurb: "Directs Copenhagen's sovereign AI supercomputing consortium. Proved small European teams can ship frontier open coding models in days.",
+               desc: "who directs Copenhagen's sovereign AI supercomputer consortium",
+               beats: [b(2024, 10, "the Nordic AI Foundry", "Executive director", .official, "Appointed to lead Copenhagen's national AI supercomputer consortium.")]),
+        Person(id: "po-alvarez", name: "Carmen Alvarez", traits: [.cautious, .contrarian], voice: .activist,
+               open: -0.2, safety: 0.85, regulation: 0.9, handle: "@agalvarez", region: "US", stature: 0.5, focus: "state AI liability",
+               blurb: "State attorney general leading a bipartisan coalition arguing unverified frontier AI models should face strict-liability pre-release audits.",
+               desc: "a state attorney general leading the frontier-AI liability coalition",
+               beats: [b(2022, 11, "State Attorney General's Office", "Attorney general", .official, "Elected state attorney general and launched a consumer-tech enforcement unit.")]),
     ]
 
     static let byID: [String: Person] = Dictionary(uniqueKeysWithValues: people.map { ($0.id, $0) })

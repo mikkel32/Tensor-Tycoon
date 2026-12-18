@@ -167,6 +167,7 @@ extension GameState {
         var m = (7 + min(22, mw * 0.025)) / loc.buildSpeed * market.buildDelay * Policy.buildFactor(self, location: loc.id) * XenoScience.buildFactor(self)   // 3.4 overhaul: US permitting law on US soil only
             * Science.buildFactor(self) * AgentOrgs.buildFactor(self)   // energy discoveries; 3.9: infrastructure teams planning construction
         m /= Campus.speedup(year)
+        if bonuses.has(.dsxPods) { m *= 0.85 }
         if power == .gas { m *= 0.7 }
         if power == .smr || power == .fusion { m *= 0.85 }
         return m
@@ -264,6 +265,7 @@ extension GameState {
         let mem = Physics.trainingMemoryAll(d, bonuses: b) ?? Physics.trainingMemory(d, accel: a, bonuses: b)
         if !mem.ok { return "Out of memory: needs \(Fmt.memory(mem.needGB)), you have \(Fmt.memory(mem.haveGB)). \(mem.note)" }
         if d.optimizer == .muon && !b.has(.muon) { return "Research the Muon optimizer first." }
+        if d.optimizer == .muon2 && !b.has(.muon2) { return "Research the Muon² optimizer first." }
         if d.optimizer == .shampoo && !b.has(.shampoo) { return "Research second-order preconditioning first." }
         if d.attention == .gqa && !b.has(.gqa) { return "Research grouped-query attention first." }
         if d.attention == .mla && !b.has(.mla) { return "Research multi-head latent attention first." }

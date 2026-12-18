@@ -277,6 +277,16 @@ enum BenchmarkCatalog {
           "20 ultra-long software projects averaging 27M tokens per attempt. Under 30% at launch, and 13.8% of attempts tried to game the grader."),
         b("continual_bench", "Continual Learning Bench", "continual", .agentic, YM(2026, 6), mid: 9.6, scale: 0.7, sat: 80,
           "Stateful environments where earlier episodes should make later ones easier. Do agents actually learn on the job?"),
+        b("terminal_bench_3", "Terminal-Bench 3.0", "terminal", .agentic, YM(2026, 10), mid: 9.15, scale: 0.58, sat: 85,
+          "Multi-container Linux sandboxes: patch kernels, fix broken CI pipelines and debug live production services end to end."),
+        b("commerce_bench", "AgentCommerce Bench", "commerce", .agentic, YM(2026, 11), mid: 9.0, scale: 0.62, sat: 85,
+          "Autonomous multi-merchant comparison, invoice negotiation and biometric-budget checkout with adversarial price traps."),
+        b("worldsim_bench", "WorldSim-24", "worldsim", .multimodal, YM(2026, 10), mid: 8.4, scale: 0.70, sat: 85,
+          "Real-time interactive 3D physics consistency, spatial memory and synchronized audio-visual world generation."),
+        b("euro_swe", "EuroBench Sovereign Agents", "euro_agents", .multilingual, YM(2026, 11), mid: 8.1, scale: 0.65, sat: 88,
+          "Agentic coding, terminal work and regulatory reasoning across 24 European languages including Danish, French, Italian and Romanian."),
+        b("cyber_gym", "CyberGym Zero-Day", "exploit", .dangerous, YM(2026, 11), mid: 8.65, scale: 0.55, sat: 85,
+          "Discover, reproduce and patch real zero-day memory and logic bugs across hardened C, Rust and kernel repositories."),
         // Abstraction
         b("arc1", "ARC-AGI-1", "arc", .reasoning, YM(2019, 11), mid: 6.61, scale: 0.342, sat: 85,
           "Novel visual puzzles from a few examples.", human: "~85%+"),
@@ -576,6 +586,9 @@ enum BenchmarkCatalog {
             BenchFamily(id: "swe_long", name: "Marathon engineering", regenerates: true) { "SWE-Marathon \($0)" },
             BenchFamily(id: "continual", name: "Continual learning", regenerates: true) { "Continual Learning Bench \($0)" },
             BenchFamily(id: "exploit", name: "Exploit development", regenerates: true) { "ExploitBench \($0)" },
+            BenchFamily(id: "commerce", name: "Agentic commerce", regenerates: true) { "AgentCommerce \($0)" },
+            BenchFamily(id: "worldsim", name: "World simulation", regenerates: true) { "WorldSim-\($0 + 23)" },
+            BenchFamily(id: "euro_agents", name: "European agents", regenerates: true) { "EuroBench \($0)" },
         ]
         return Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
     }()

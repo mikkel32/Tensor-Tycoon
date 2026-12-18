@@ -117,6 +117,13 @@ enum ProductLines {
                    market: [(2024.5, 1.6e8), (2025.0, 3.7e8), (2026.0, 7.5e8), (2028.0, 2.1e9), (2030.0, 4.2e9), (2035.0, 1.1e10)],
                    upkeep: 3e6, serving: 0.25, specialists: 5,
                    appetite: ["halcyon": 0.8, "prometheus": 0.7, "xenon": 0.6, "sirocco": 0.6, "openweights": 0.4], suffix: "Gov"),
+        ProductDef(id: "commerce", name: "Agentic Commerce", symbol: "creditcard.and.123",
+                   pitch: "Biometric agent wallets and autonomous procurement: agents that shop, negotiate and settle payments.",
+                   earns: "Card-network take-rates and enterprise procurement fees.",
+                   needs: [(.agents, 140), (.social, 128)], research: "agentic_commerce", mix: [(.agents, 0.6), (.social, 0.25), (.reasoning, 0.15)],
+                   market: [(2026.8, 1.8e8), (2027.5, 1.6e9), (2028.5, 5.4e9), (2030.0, 1.4e10), (2035.0, 3.8e10)],
+                   upkeep: 2.8e6, serving: 0.30, specialists: 3,
+                   appetite: ["prometheus": 1.0, "halcyon": 0.8, "deepgrove": 0.8, "openweights": 0.5], suffix: "Wallet"),
     ]
 
     static let byID: [String: ProductDef] = Dictionary(uniqueKeysWithValues: catalog.map { ($0.id, $0) })

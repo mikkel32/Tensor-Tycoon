@@ -20,11 +20,12 @@ enum Physics {
     /// Bytes of training state per parameter: BF16 weights and gradients plus FP32 master weights and the optimizer's
     /// moments (Adam keeps two, Muon one, Shampoo/SOAP adds preconditioners). Lower-precision training keeps smaller
     /// copies, and offloading moves the master weights and moments to host memory.
-    static func stateBytesPerParam(_ d: ModelDesign) -> Double {
+    static func stateBytesPerParam(_ d: ModelDesign, bonuses b: ResearchBonuses? = nil) -> Double {
         var bytes = trainingBytesPerParam
         switch d.optimizer {
         case .adamw: break
         case .muon: bytes -= 4
+        case .muon2: bytes -= (b?.researched.contains("muon2_f") == true) ? 3.5 : 2
         case .shampoo: bytes += 4
         }
         switch d.precision {
@@ -47,7 +48,7 @@ enum Physics {
 
     /// Training memory per parameter, state plus activations (17.6 bytes for an AdamW BF16 short-context design).
     static func trainingBytes(_ d: ModelDesign, bonuses b: ResearchBonuses) -> Double {
-        d.mode == .finetune ? finetuneBytesPerParam : stateBytesPerParam(d) + activationBytesPerParam(d, bonuses: b)
+        d.mode == .finetune ? finetuneBytesPerParam : stateBytesPerParam(d, bonuses: b) + activationBytesPerParam(d, bonuses: b)
     }
 
     /// Throughput kept by the memory plan: recomputing activations costs about a third of a forward pass, and
@@ -171,6 +172,8 @@ enum Physics {
     static func runMFU(_ d: ModelDesign, accel: Accelerator, coverage cov: Double, state s: GameState, bonuses b: ResearchBonuses) -> Double {
         var m = mfu(accel: accel, chips: d.allChips, state: s, bonuses: b) + 0.02 * cov
         if d.optimizer == .shampoo { m -= 0.02 }
+        // Muon² cuts Newton–Schulz iterations by 40%, saving up to 25% of wall-clock training time.
+        if d.optimizer == .muon2 && b.has(.muon2) { m += 0.035 * b.result("muon2") }
         // 3.4: what the design itself costs: sparse experts' all-to-all traffic and router imbalance, the memory plan,
         // and chips held back as hot spares.
         m *= moeEfficiency(d, accel: accel, bonuses: b) * memoryPlanSpeed(d) * (1 - clamp(d.spares, 0, 0.1))
@@ -187,7 +190,8 @@ enum Physics {
         let fan = 0.6 * log2(Double(max(4, layout.experts)) / 4) + 0.4 * log2(Double(max(1, layout.active)))
         var comm = 0.022 * fan * (d.allChips > accel.scaleUp ? 1 : 0.35)
         if b.researched.contains("dualpipe") { comm *= 0.35 }
-        let imbalance = b.researched.contains("aux_free") ? 0.01 : 0.035
+        let muonMoeSkew = (d.optimizer == .muon && !b.researched.contains("normuon") && !b.researched.contains("moe_muon_balance")) ? 0.012 : 0
+        let imbalance = (b.researched.contains("aux_free") ? 0.01 : 0.035) + muonMoeSkew
         return clamp(1 - comm - imbalance, 0.7, 1)
     }
 
@@ -442,7 +446,7 @@ enum Physics {
         var out = b
         let d = m.design
         func q(_ id: String) -> Double { b.researched.contains(id) ? b.result(id) : 0 }
-        out.kvMemory = min(0.85, max(0, rawKVMemory(b) - 0.5 * q("gqa") - 0.3 * q("mla")))
+        out.kvMemory = min(b.has(.turboQuant) ? 0.90 : 0.85, max(0, rawKVMemory(b) - 0.5 * q("gqa") - 0.3 * q("mla")))
         if d.attention == .mha { out.throughput -= 0.15 * q("gqa") + 0.2 * q("mla") }
         if d.attention == .gqa { out.throughput -= 0.2 * q("mla") }
         if !d.mtp { out.tps -= 0.15 * q("mtp") }

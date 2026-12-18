@@ -262,6 +262,20 @@ enum ChallengeCatalog {
                      grandGoal: "Double the learning gains of the control group",
                      basis: "Grounded: the Global Learning XPRIZE ($15M, 2014–2019) ran a 15-month field trial with 2,700 children in Tanzania; this is the AI-tutor sequel the field keeps calling for.",
                      reward: "a large purse, $1M milestone awards and goodwill in every government that buys education."),
+        ChallengeDef(id: "sovereign_swe", name: "Sovereign Open Agent Challenge", short: "Sovereign SWE", organiser: "the Nordic & European AI Foundry Consortium",
+                     symbol: "terminal.fill", image: "events",
+                     mix: [(.coding, 0.45), (.agents, 0.35), (.multilingual, 0.2)],
+                     knowhow: [("sandbox_rl_swe", 6), ("muon2", 4), ("swe_agent", 3), ("dapo", 3)],
+                     focus: .coding,
+                     first: 2026.85, cadence: 1, last: 2036, months: 6, purse: [3_000_000, 1_500_000, 750_000], grandPrize: 6_000_000, bar: 158,
+                     minScore: 95, openTrack: true, publishes: true, entryCost: 3_500_000,
+                     unit: "% real repos fixed", metricAtBar: 75, metricSlope: 1.5, metricMin: 0, metricMax: 98,
+                     brand: 5, researchers: 4, publicTrust: 2, political: 4, regions: ["eu": 5],
+                     outside: ["A Copenhagen foundation-model consortium", "A Paris open-weights startup", "A Munich systems lab"], outsideGap: 6,
+                     task: "Ship an open-weights coding agent under 150B total parameters that resolves live multilingual enterprise repository issues inside air-gapped containers.",
+                     grandGoal: "Solve 75% of live air-gapped enterprise issues with open weights",
+                     basis: "Grounded: Denmark's Munin 2.0 (120B/12B MoE RL-trained on Gefion in November 2026) and Europe's sovereign coding sprints showed small open-weight labs can compete head-to-head with hyperscalers.",
+                     reward: "open-weights glory, €-backed prize money, top European political capital and developer adoption."),
     ]
 
     static let byID: [String: ChallengeDef] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
@@ -297,6 +311,14 @@ enum ChallengeCatalog {
                     stars: 60_000, maintainers: 6, ecosystem: 14, researchers: 1, developers: 6, rivalC: 0.02, scrutiny: 4,
                     upside: "If it becomes the standard, every tool speaks your language: the biggest ecosystem lift there is.",
                     downside: "Rivals' agents plug into it as well, and prompt-injection incidents land on your name."),
+        OpenToolDef(id: "muon_optim", name: "{lab} Muon²", what: "An open post-AdamW second-moment orthogonal optimizer library", symbol: "function", year: 2026.6, requires: "muon2",
+                    stars: 52_000, maintainers: 4, ecosystem: 9, researchers: 6, developers: 4, rivalC: 0.03,
+                    upside: "Becomes the default PyTorch/JAX replacement for AdamW: elite researchers queue to work where it was built.",
+                    downside: "Rivals adopt your kernels too and close part of your training-efficiency lead."),
+        OpenToolDef(id: "kv_quant_lib", name: "{lab} TurboKV", what: "A 3.5-bit zero-overhead KV-cache compression engine", symbol: "memorychip.fill", year: 2026.5, requires: "turboquant",
+                    stars: 48_000, maintainers: 4, ecosystem: 11, researchers: 2, developers: 5, pricePressure: 0.025,
+                    upside: "Lets every local and cloud developer serve million-token contexts at a fraction of the VRAM.",
+                    downside: "Industry-wide inference costs fall another notch, squeezing raw API token margins."),
     ]
 
     static let toolByID: [String: OpenToolDef] = Dictionary(uniqueKeysWithValues: tools.map { ($0.id, $0) })

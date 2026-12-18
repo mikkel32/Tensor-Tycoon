@@ -1982,7 +1982,7 @@ enum AdvancedProjects {
             q.opex = q.capex * 0.02 * levelPremium[l]
             q.months = [6, 9, 14][l]
         }
-        q.months /= Campus.speedup(y)
+        q.months = max(q.months / Campus.speedup(y), q.months * 0.6)
         return q
     }
 

@@ -674,6 +674,10 @@ enum PulseBank {
             "bench|Compute-matched comparisons or it didn't happen.",
             "insider|Hearing one of the big labs is renting cluster time from a rival. Awkward meetings ahead.",
             "worried|Every new cluster is announced as a triumph. Nobody announces what the models trained on it will be able to do.",
+            "dev+|Prefill on GPUs, decode on wafer-scale SRAM. Disaggregated serving just broke the latency ceiling.",
+            "analyst|Modular pre-fab AI pods are the only reason half these 2027 clusters will plug in on time.",
+            "academic|Muon² and 3.5-bit KV compression are doing more for compute budgets than a whole process node.",
+            "finance|When an AI lab IPOs past a trillion dollars, every GPU vendor sends a bigger invoice the next morning.",
         ],
         "p.amb.joke": [
             "joker|Conference deadline in 48 hours. Cluster queue: 51 hours.",
@@ -694,6 +698,10 @@ enum PulseBank {
             "dev|Shipped an AI feature. Most-used button: 'make it shorter'.",
             "skeptic|Every lab claims state of the art. On which benchmark, at what temperature, with how many tries?",
             "booster|Pinned: things people said AI would never do, a running list. It gets longer every month.",
+            "joker|RIP AdamW. Ten years of beta1=0.9, beta2=0.999 and vibes, ended by a Newton-Schulz iteration.",
+            "dev+|A small Copenhagen team RL-trained an open coding model in days on a sovereign supercomputer. Excuses are running low.",
+            "joker|Gave my coding agent 24-hour Persistent Mode. Came back to 14 passing PRs and one passive-aggressive README edit.",
+            "finance|First biometric agent wallet transaction just cleared. Somewhere a SaaS founder heard footsteps.",
         ],
         "p.amb.safety": [
             "critic|Capabilities compound. Our ability to check them doesn't. That gap is the story nobody covers.",
@@ -705,6 +713,8 @@ enum PulseBank {
             "academic|Interpretability is ten years behind capabilities, and the gap isn't closing.",
             "skeptic|The scariest claims about AI and the most hyped ones usually come from the same press release.",
             "insider|At least one lab paused a run this month to look at something in its evals. Nobody's saying what.",
+            "worried|Models are finding zero-days across every major OS faster than maintainers can review patches.",
+            "reporter|Remote-access chip rules in Washington, state AG lawsuits in federal court — compliance is now an engineering org.",
         ],
         "p.amb.you.outage": [
             "dev-|{you's} API is down again. Third time this week.",
