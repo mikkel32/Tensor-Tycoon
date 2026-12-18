@@ -122,7 +122,7 @@ private struct SemiTeamsCard: View {
         Card {
             CardHeader("Design teams", symbol: "person.3.fill",
                        subtitle: "Architects, verification and physical-design engineers. Bigger teams finish sooner (time ∝ 1/√size, the phase under way included); every tape-out a team ships makes its next one safer and better.")
-            if !s.bonuses.has(.customSilicon) {
+            if !store.derived.bonuses.has(.customSilicon) {
                 NextStep("Research Custom Accelerator Design to start a chip programme.", action: "Research", screen: .research)
             }
             ForEach(s.semi.teams) { t in
@@ -148,7 +148,7 @@ private struct SemiTeamsCard: View {
                 Text("\(Fmt.money(Double(hire) * perEng))/yr + \(Fmt.money(Double(hire) * perEng * 0.25)) recruiting").font(.caption).foregroundStyle(.secondary)
                 Button("Hire team") { store.act("Design team hired") { $0.hireChipTeam(engineers: hire) } }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!s.bonuses.has(.customSilicon))
+                    .disabled(!store.derived.bonuses.has(.customSilicon))
             }
             Why("\(Fmt.money(perEng)) per engineer a year in \(Int(s.year)) (salary, equity, EDA seats and lab space).")
         }
@@ -1199,7 +1199,7 @@ private struct SoftwareStackCard: View {
                 Spacer()
                 Text("\(Fmt.money(Double(engineers) * Semis.engineerCost(s.year) * 0.9))/yr").font(.caption).foregroundStyle(.secondary)
                 Button(s.semi.compilerEngineers == 0 ? "Hire" : "Resize") { store.act("Compiler team updated") { $0.setCompilerTeam(engineers: engineers) } }
-                    .disabled(engineers == s.semi.compilerEngineers || !s.bonuses.has(.customSilicon))
+                    .disabled(engineers == s.semi.compilerEngineers || !store.derived.bonuses.has(.customSilicon))
             }
             Why("Now \(s.semi.compilerEngineers) engineers (\(Fmt.money(Semis.compilerCostYear(s)))/yr). 150 engineers close about 45% of the gap a year; growing it helps with diminishing returns (√ of the team).")
         }

@@ -73,7 +73,6 @@ private struct HypeGauge: View {
                 .rotationEffect(.degrees(180))
             VStack(spacing: 0) {
                 Text("\(Int(value.rounded()))").font(.system(size: 40, weight: .bold, design: .rounded)).monospacedDigit()
-                    .contentTransition(.numericText())
                 Text(Hype.mood(value).uppercased()).font(.caption.weight(.heavy)).foregroundStyle(SpotlightStyle.heat(value))
             }
             .offset(y: -8)
@@ -81,7 +80,6 @@ private struct HypeGauge: View {
         .frame(width: 200, height: 200)
         .frame(height: 120, alignment: .top)
         .clipped()
-        .animation(.smooth, value: value)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Hype")
         .accessibilityValue("\(Int(value)) of 100, \(Hype.mood(value))")

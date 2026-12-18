@@ -84,7 +84,8 @@ struct ModelLabView: View {
         let s = store.game
         let d = store.derived
         let b = d.bonuses
-        Page(title: "Model Lab", subtitle: "Design a training run. Every choice moves the forecast — and the forecast is honest about how sure it is.", screen: .lab) {
+        let proposalKey = "\(s.date.ym.year)-\(s.date.ym.month)-\(d.totalChips)-\(s.researched.count)-\(s.runs.count)-\(s.models.count)"
+        return Page(title: "Model Lab", subtitle: "Design a training run. Every choice moves the forecast — and the forecast is honest about how sure it is.", screen: .lab) {
             ScreenHint(.lab)
             if d.pools.isEmpty {
                 Card {
@@ -114,7 +115,7 @@ struct ModelLabView: View {
             }
         }
         .onAppear { if !prepared { prepare(s, d); prepared = true }; proposals = RunPlanner.proposals(store.game) }
-        .onChange(of: store.game.date) { _, _ in if !reviewing { proposals = RunPlanner.proposals(store.game) } }
+        .onChange(of: proposalKey) { _, _ in if !reviewing { proposals = RunPlanner.proposals(store.game) } }
         .sheet(isPresented: $reviewing) {
             RunReviewSheet(design: $design, lr: $lr, interval: $interval, launch: launch, ladder: startLadder)
         }
@@ -133,7 +134,7 @@ struct ModelLabView: View {
     @ViewBuilder
     private func planStrip(_ s: GameState) -> some View {
         if proposals.isEmpty {
-            let idle = Economy.pools(s).reduce(0) { $0 + $1.free }
+            let idle = store.derived.pools.reduce(0) { $0 + $1.free }
             Label(RunPlanner.shortfall(s) ?? (idle < 4 ? "No idle chips to plan a run on: free some from serving, research or leases, or buy more." : "No design on your idle chips would finish a useful run yet; use the recipes below."),
                   systemImage: "wand.and.stars").font(.callout).foregroundStyle(.secondary)
         } else {

@@ -257,6 +257,12 @@ private struct QueueCard: View {
                         ForEach(ResearchFocus.allCases) { f in Label(f.title, systemImage: f.symbol).tag(f) }
                     }
                     .frame(maxWidth: 240)
+                    Button("Re-pick", systemImage: "arrow.clockwise") {
+                        store.mutate { $0.repickDirectorQueue() }
+                        store.show("Refreshed auto-selected research")
+                    }
+                    .controlSize(.small)
+                    .help("Pick fresh auto-selected projects under this focus (keeps your own picks).")
                     Text(s.focus.blurb).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
                 if !ResearchLab.focusHasOptions(s) {
@@ -284,13 +290,31 @@ private struct QueueCard: View {
             ForEach(Array(s.researchQueue.enumerated()), id: \.element) { i, entry in
                 QueueRow(state: s, entry: entry, index: i, count: s.researchQueue.count, rate: qRate)
             }
-            HStack {
+            let hasAuto = s.researchQueue.contains { s.directorQueued.contains($0) }
+            let hasPlayer = s.researchQueue.contains { !s.directorQueued.contains($0) }
+            HStack(spacing: 8) {
                 Button("Queue all published") {
                     var n = 0
                     store.mutate { n = $0.queueAllPublished() }
                     store.show(n == 0 ? "Nothing published left to queue" : "Queued \(n) published techniques")
                 }
                 .help("Queue every published technique you can start now, cheapest first.")
+                if hasPlayer {
+                    Button("Clear my picks") {
+                        store.mutate { $0.clearPlayerResearchQueue() }
+                        store.show("Cleared your queued picks")
+                    }
+                    .controlSize(.small)
+                    .help("Remove all techniques you manually queued (keeps progress for later).")
+                }
+                if hasAuto && !s.autoResearch {
+                    Button("Clear auto") {
+                        store.mutate { $0.clearAutoResearchQueue() }
+                        store.show("Cleared auto-selected picks")
+                    }
+                    .controlSize(.small)
+                    .help("Remove remaining picks left over from the research director.")
+                }
                 Spacer()
                 if s.eurekas > 0 {
                     Label("\(s.eurekas) eureka moment\(s.eurekas == 1 ? "" : "s")", systemImage: "sparkles").font(.caption).foregroundStyle(.secondary)
@@ -313,26 +337,43 @@ private struct QueueRow: View {
         let cost = ResearchLab.entryCost(s, entry)
         let done = s.researchProgress[entry] ?? 0
         let exotic = entry.hasPrefix(Breakthroughs.refinePrefix) || (ResearchCatalog.byID[entry]?.isExotic ?? false)
+        let isAuto = s.directorQueued.contains(entry)
+        let upBlock = index == 0 ? "Already first" : s.moveResearchBlocker(entry, by: -1)
+        let downBlock = index == count - 1 ? "Already last" : s.moveResearchBlocker(entry, by: 1)
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(index == 0 ? "Now" : "\(index + 1).")
                     .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(index == 0 ? Color.accentColor : .secondary)
                     .frame(width: 30, alignment: .leading)
                 Text(ResearchLab.entryName(entry)).font(index == 0 ? Font.headline : Font.callout).lineLimit(1)
                 if exotic { Image(systemName: "atom").foregroundStyle(.purple) }
+                if isAuto {
+                    Pill(text: "Auto", color: .secondary, symbol: "wand.and.stars")
+                        .help("Auto-selected by the research director. Anything you pick jumps ahead of it.")
+                }
                 Spacer()
                 if let eta = ResearchLab.eta(s, entry: entry, rate: rate) {
                     Text(Fmt.days(eta)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
+                if index > 0 {
+                    Button {
+                        store.act("Started \(ResearchLab.entryName(entry)) now") { $0.prioritizeResearch(entry) }
+                    } label: { Image(systemName: "arrow.up.to.line") }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Research now")
+                        .help("Move to #1 and start researching now (pulls any prerequisites ahead of it).")
+                }
                 Button { store.mutate { $0.moveResearch(entry, by: -1) } } label: { Image(systemName: "chevron.up") }
                     .buttonStyle(.borderless)
-                    .disabled(index == 0)
+                    .disabled(upBlock != nil)
                     .accessibilityLabel("Move up")
+                    .help(upBlock ?? "Move up in queue")
                 Button { store.mutate { $0.moveResearch(entry, by: 1) } } label: { Image(systemName: "chevron.down") }
                     .buttonStyle(.borderless)
-                    .disabled(index == count - 1)
+                    .disabled(downBlock != nil)
                     .accessibilityLabel("Move down")
+                    .help(downBlock ?? "Move down in queue")
                 Button { store.act(s.autoResearch ? "Removed. The director won't pick it again until you change focus" : "Removed from the queue") { $0.removeResearch(entry) } } label: { Image(systemName: "xmark") }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Remove from queue")
@@ -363,16 +404,18 @@ private struct CapacityCard: View {
             Text("Compute for experiments").font(.caption.weight(.semibold)).padding(.top, 4)
             let pools = store.derived.pools
             if pools.isEmpty { Text("No accelerators.").font(.caption).foregroundStyle(.secondary) }
-            let bonuses = s.bonuses
+            let bonuses = store.derived.bonuses
             let kit = FoundingKit.researchMultiplier(s)
-            let nowRP = Sim.researchRate(s, bonuses) * kit
+            let totalPF = Sim.researchPF(s.researchChips)
+            let nowRP = Sim.researchRate(s, bonuses, computePF: totalPF) * kit
             ForEach(pools) { p in
-                ResearchChipRow(pool: p, assigned: s.researchChips[p.accel.id] ?? 0, limit: s.researchChipLimit[p.accel.id],
-                                otherPF: Sim.researchPF(s.researchChips.filter { $0.key != p.accel.id }),
+                let assigned = s.researchChips[p.accel.id] ?? 0
+                let otherPF = max(0, totalPF - Double(assigned) * p.accel.bf16 / 1000)
+                ResearchChipRow(pool: p, assigned: assigned, limit: s.researchChipLimit[p.accel.id],
+                                otherPF: otherPF,
                                 rpWith: { n in
-                                    var t = s
-                                    t.researchChips[p.accel.id] = n
-                                    return rate + (Sim.researchRate(t, bonuses) * kit - nowRP)
+                                    let pf = otherPF + Double(n) * p.accel.bf16 / 1000
+                                    return rate + (Sim.researchRate(s, bonuses, computePF: pf) * kit - nowRP)
                                 })
             }
             let capPF = Sim.researchComputeCapPF
@@ -909,6 +952,7 @@ struct ResearchCard: View, Equatable {
     let item: ResearchItem
     let done: Bool
     let queuedAt: Int?
+    let isAuto: Bool
     let missing: [String]
     let cost: Double
     /// Fraction complete, rounded to 1% so cards only redraw when it visibly changes.
@@ -919,87 +963,116 @@ struct ResearchCard: View, Equatable {
     let result: Double?
     /// 3.9: why it can't be queued (alien-gated, someone else's breakthrough, or a prerequisite that is), if it can't.
     let locked: String?
+    /// Show inline Queue / Research now / Remove buttons (hidden when embedded in TechDetailPanel which renders its own).
+    var showActions: Bool = true
 
-    static func make(_ item: ResearchItem, state s: GameState) -> ResearchCard {
+    static func make(_ item: ResearchItem, state s: GameState, showActions: Bool = true) -> ResearchCard {
         let cost = Sim.researchCost(item, year: s.year)
         let done = s.researched.contains(item.id)
         return ResearchCard(item: item, done: done, queuedAt: s.researchQueue.firstIndex(of: item.id),
+                            isAuto: s.directorQueued.contains(item.id),
                             missing: item.prereqs.filter { !s.researched.contains($0) }.compactMap { ResearchCatalog.byID[$0]?.name },
                             cost: (cost / 10).rounded() * 10, progress: ((s.researchProgress[item.id] ?? 0) / max(cost, 1) * 100).rounded() / 100,
                             published: s.year >= item.year && !item.isExotic, ahead: item.year > s.year + 0.5, result: s.researchResults[item.id],
-                            locked: done ? nil : ResearchLab.blockReason(s, item.id))
+                            locked: done ? nil : ResearchLab.blockReason(s, item.id), showActions: showActions)
     }
 
     static func == (a: ResearchCard, b: ResearchCard) -> Bool {
-        a.item.id == b.item.id && a.done == b.done && a.queuedAt == b.queuedAt && a.missing == b.missing && a.cost == b.cost
+        a.item.id == b.item.id && a.done == b.done && a.queuedAt == b.queuedAt && a.isAuto == b.isAuto && a.missing == b.missing && a.cost == b.cost
             && a.progress == b.progress && a.published == b.published && a.ahead == b.ahead && a.result == b.result && a.locked == b.locked
+            && a.showActions == b.showActions
     }
 
     private var accent: Color { item.isExotic ? .purple : .pink }
 
     var body: some View {
-        Button {
-            guard !done else { return }
-            if queuedAt != nil {
-                store.act("Removed \(item.name) from the queue") { $0.removeResearch(item.id) }
-            } else {
-                // 3.9: only say "Queued" when it was (alien-gated work used to claim it and queue nothing).
-                store.act(missing.isEmpty ? "Queued \(item.name)" : "Queued \(item.name) (prerequisites will be researched first)") { $0.queueResearch(item.id) }
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(alignment: .top) {
-                    if item.isExotic { Image(systemName: "atom").foregroundStyle(.purple) }
-                    Text(item.name).font(.headline).lineLimit(2)
-                    Spacer()
-                    if done { Image(systemName: "checkmark.seal.fill").foregroundStyle(.green) }
-                    else if let q = queuedAt { Pill(text: q == 0 ? "Researching" : "Queued #\(q + 1)", color: accent) }
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .top) {
+                if item.isExotic { Image(systemName: "atom").foregroundStyle(.purple) }
+                Text(item.name).font(.headline).lineLimit(2)
+                Spacer()
+                if done { Image(systemName: "checkmark.seal.fill").foregroundStyle(.green) }
+                else if let q = queuedAt {
+                    Pill(text: q == 0 ? (isAuto ? "Auto · Now" : "Researching") : (isAuto ? "Auto #\(q + 1)" : "Queued #\(q + 1)"),
+                         color: isAuto ? .secondary : accent)
                 }
-                HStack(spacing: 6) {
-                    Pill(text: item.year >= 2027 ? "Future" : "\(Int(item.year))", color: item.year >= 2027 ? .purple : .secondary)
-                    if let r = result {
-                        resultPill(r)
-                    } else if !done {
-                        Pill(text: "\(Fmt.count(cost)) RP", color: .blue)
-                        if item.isExotic { Pill(text: "Unique to you", color: .purple) }
-                        else if published && cost < item.cost { Pill(text: "Published −\(Int(((1 - cost / item.cost) * 100).rounded()))%", color: .green) }
-                        else if ahead { Pill(text: "Ahead of its time", color: .orange) }
+            }
+            HStack(spacing: 6) {
+                Pill(text: item.year >= 2027 ? "Future" : "\(Int(item.year))", color: item.year >= 2027 ? .purple : .secondary)
+                if let r = result {
+                    resultPill(r)
+                } else if !done {
+                    Pill(text: "\(Fmt.count(cost)) RP", color: .blue)
+                    if item.isExotic { Pill(text: "Unique to you", color: .purple) }
+                    else if published && cost < item.cost { Pill(text: "Published −\(Int(((1 - cost / item.cost) * 100).rounded()))%", color: .green) }
+                    else if ahead { Pill(text: "Ahead of its time", color: .orange) }
+                }
+            }
+            Text(item.blurb).font(.caption).foregroundStyle(.secondary).lineLimit(5).fixedSize(horizontal: false, vertical: true)
+            let r = result ?? 1
+            ForEach(item.shownEffects.map { (ResearchCatalog.describe($0, r: r), $0.isDownside) }, id: \.0) { line in
+                Label(line.0, systemImage: line.1 ? "arrow.down.right" : "arrow.up.right")
+                    .font(.caption2)
+                    .foregroundStyle(line.1 ? .orange : .green)
+            }
+            if let t = item.tradeoff {
+                Label(t, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption2).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !done {
+                Text(item.isExotic ? "Outcome uncertain: 0.4–1.8× of the promise" : (published ? "Published code helps: 0.75–1.5× of the paper" : "Typical outcome: 0.6–1.5× of the paper"))
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
+            if let locked {
+                Label(locked, systemImage: "lock.fill")
+                    .font(.caption2).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !missing.isEmpty && !done {
+                Text("Requires: \(missing.joined(separator: ", "))")
+                    .font(.caption2).foregroundStyle(.orange)
+            }
+            if progress > 0 && !done { Meter(value: progress, tint: accent, height: 5) }
+            if showActions && !done {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    if let q = queuedAt {
+                        if q > 0 || isAuto {
+                            Button {
+                                store.act("Started \(item.name) now") { $0.prioritizeResearch(item.id) }
+                            } label: { Label("Now", systemImage: "arrow.up.to.line") }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .help("Move to #1 and start researching immediately.")
+                        }
+                        Button("Remove") {
+                            store.act("Removed \(item.name) from the queue") { $0.removeResearch(item.id) }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    } else {
+                        Button(missing.isEmpty ? "Add to queue" : "Queue path") {
+                            store.act(missing.isEmpty ? "Queued \(item.name)" : "Queued \(item.name) with prerequisites") { $0.queueResearch(item.id) }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(locked != nil)
+                        Button {
+                            store.act(missing.isEmpty ? "Started \(item.name) now" : "Started \(item.name) (prerequisites first)") { $0.prioritizeResearch(item.id) }
+                        } label: { Label("Research now", systemImage: "play.fill") }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(locked != nil)
                     }
                 }
-                Text(item.blurb).font(.caption).foregroundStyle(.secondary).lineLimit(5).fixedSize(horizontal: false, vertical: true)
-                let r = result ?? 1
-                ForEach(item.shownEffects.map { (ResearchCatalog.describe($0, r: r), $0.isDownside) }, id: \.0) { line in
-                    Label(line.0, systemImage: line.1 ? "arrow.down.right" : "arrow.up.right")
-                        .font(.caption2)
-                        .foregroundStyle(line.1 ? .orange : .green)
-                }
-                if let t = item.tradeoff {
-                    Label(t, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption2).foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if !done {
-                    Text(item.isExotic ? "Outcome uncertain: 0.4–1.8× of the promise" : (published ? "Published code helps: 0.75–1.5× of the paper" : "Typical outcome: 0.6–1.5× of the paper"))
-                        .font(.caption2).foregroundStyle(.tertiary)
-                }
-                if let locked {
-                    Label(locked, systemImage: "lock.fill")
-                        .font(.caption2).foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if !missing.isEmpty && !done {
-                    Text("Requires: \(missing.joined(separator: ", "))")
-                        .font(.caption2).foregroundStyle(.orange)
-                }
-                if progress > 0 && !done { Meter(value: progress, tint: accent, height: 5) }
+                .padding(.top, 2)
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .background(done ? AnyShapeStyle(Color.green.opacity(0.07)) : AnyShapeStyle(.background.secondary), in: .rect(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(queuedAt != nil ? accent.opacity(0.7) : (item.isExotic ? Color.purple.opacity(0.4) : Color.secondary.opacity(0.2)),
-                                                                     lineWidth: queuedAt != nil ? 2 : (item.isExotic ? 1 : 0.5)))
-            .contentShape(.rect(cornerRadius: 12))
         }
-        .buttonStyle(.plain)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(done ? AnyShapeStyle(Color.green.opacity(0.07)) : AnyShapeStyle(.background.secondary), in: .rect(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(queuedAt != nil ? (isAuto ? Color.secondary.opacity(0.45) : accent.opacity(0.7)) : (item.isExotic ? Color.purple.opacity(0.4) : Color.secondary.opacity(0.2)),
+                                                                 lineWidth: queuedAt != nil ? 2 : (item.isExotic ? 1 : 0.5)))
         .opacity(done ? 0.8 : 1)
     }
 

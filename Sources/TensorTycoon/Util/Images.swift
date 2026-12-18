@@ -16,19 +16,18 @@ enum ImageLibrary {
     enum Size: Int, CaseIterable, Sendable {
         /// Credits rows, tiny list icons.
         case icon = 192
-        /// Cards and list rows (what `Photo` starts with before it has been laid out).
+        /// Cards and list rows.
         case card = 560
-        /// Wide banners, sheets and full-width cards.
+        /// Wide banners, sheets, heroes and full-width cards.
         case banner = 1200
-        /// Full-width heroes and the main-menu background. Bundled photos are at most 2400 px wide, and
-        /// photos used as heroes at least 1800 px (Scripts/check_images.sh checks both).
+        /// Full-resolution copy (2400 px) when explicitly requested.
         case full = 2400
     }
 
-    /// Byte budget for the banner/full-size cache (decoded RGBA). About 11 hero-sized (2400 × 1350) photos.
-    static let largeCacheBytes = 144 * 1024 * 1024
-    /// Byte budget for icon and card thumbnails (~120 card thumbnails or many more icons).
-    static let smallCacheBytes = 64 * 1024 * 1024
+    /// Byte budget for the banner/full-size cache (decoded RGBA).
+    static let largeCacheBytes = 256 * 1024 * 1024
+    /// Byte budget for icon and card thumbnails.
+    static let smallCacheBytes = 128 * 1024 * 1024
 
     private static let large: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
@@ -45,8 +44,10 @@ enum ImageLibrary {
     }()
 
     private static var missing: Set<String> = []
+    private static var inFlight: [String: Task<CGImage?, Never>] = [:]
 
-    private static let directories: [URL] = {
+    /// Pre-indexed file URLs (`key -> URL`), scanned once lazily off the hot render path.
+    nonisolated private static let fileIndex: [String: URL] = {
         var dirs: [URL] = []
         if let res = Bundle.main.resourceURL {
             dirs.append(res.appendingPathComponent("Images", isDirectory: true))
@@ -56,41 +57,82 @@ enum ImageLibrary {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Resources/Images", isDirectory: true)
         dirs.append(src)
-        return dirs
-    }()
-
-    private static func url(_ key: String) -> URL? {
-        for dir in directories {
-            for ext in ["jpg", "png"] {
-                let u = dir.appendingPathComponent("\(key).\(ext)")
-                if FileManager.default.fileExists(atPath: u.path) { return u }
+        var map: [String: URL] = [:]
+        let fm = FileManager.default
+        for dir in dirs {
+            guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
+            for u in items {
+                let ext = u.pathExtension.lowercased()
+                guard ext == "jpg" || ext == "png" else { continue }
+                let key = u.deletingPathExtension().lastPathComponent
+                if map[key] == nil { map[key] = u }
             }
         }
-        return nil
-    }
+        return map
+    }()
 
-    /// The photo decoded with its longest side at most `size` pixels (never upscaled).
-    static func image(_ key: String, size: Size) -> NSImage? {
-        let cacheKey = "\(key)@\(size.rawValue)" as NSString
-        let cache = size.rawValue <= Size.card.rawValue ? small : large
-        if let img = cache.object(forKey: cacheKey) { return img }
-        if missing.contains(key) { return nil }
-        guard let u = url(key), let src = CGImageSourceCreateWithURL(u as CFURL, nil) else {
-            missing.insert(key)
-            return nil
-        }
+    nonisolated private static func decodeCG(_ key: String, size: Size) -> CGImage? {
+        guard let u = fileIndex[key], let src = CGImageSourceCreateWithURL(u as CFURL, nil) else { return nil }
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: size.rawValue,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
         ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+    }
+
+    private static func cache(for size: Size) -> NSCache<NSString, NSImage> {
+        size.rawValue <= Size.card.rawValue ? small : large
+    }
+
+    /// Fast O(1) memory cache lookup — never hits disk or decodes on the main thread.
+    static func cached(_ key: String, size: Size) -> NSImage? {
+        let cacheKey = "\(key)@\(size.rawValue)" as NSString
+        return cache(for: size).object(forKey: cacheKey)
+    }
+
+    /// Asynchronous off-main-thread decode with deduplication, cached on `@MainActor`.
+    static func load(_ key: String, size: Size) async -> NSImage? {
+        let rawKey = "\(key)@\(size.rawValue)"
+        let nsKey = rawKey as NSString
+        let targetCache = cache(for: size)
+        if let img = targetCache.object(forKey: nsKey) { return img }
+        if missing.contains(key) { return nil }
+        let task: Task<CGImage?, Never>
+        if let existing = inFlight[rawKey] {
+            task = existing
+        } else {
+            let t = Task.detached(priority: .userInitiated) {
+                Self.decodeCG(key, size: size)
+            }
+            inFlight[rawKey] = t
+            task = t
+        }
+        let cg = await task.value
+        inFlight.removeValue(forKey: rawKey)
+        if let img = targetCache.object(forKey: nsKey) { return img }
+        guard let cg else {
             missing.insert(key)
             return nil
         }
         let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        cache.setObject(img, forKey: cacheKey, cost: cg.bytesPerRow * cg.height)
+        targetCache.setObject(img, forKey: nsKey, cost: cg.bytesPerRow * cg.height)
+        return img
+    }
+
+    /// Synchronous decode (kept for offscreen/CLI tools and tests; interactive views use `cached`/`load`).
+    static func image(_ key: String, size: Size) -> NSImage? {
+        let cacheKey = "\(key)@\(size.rawValue)" as NSString
+        let targetCache = cache(for: size)
+        if let img = targetCache.object(forKey: cacheKey) { return img }
+        if missing.contains(key) { return nil }
+        guard let cg = decodeCG(key, size: size) else {
+            missing.insert(key)
+            return nil
+        }
+        let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        targetCache.setObject(img, forKey: cacheKey, cost: cg.bytesPerRow * cg.height)
         return img
     }
 
@@ -101,7 +143,7 @@ enum ImageLibrary {
     static func thumbnail(_ key: String) -> NSImage? { image(key, size: .card) }
 
     /// The smallest bucket that still looks sharp when the photo's longest laid-out side is `points` long on a
-    /// Retina screen. `Photo` calls this with its measured size.
+    /// Retina screen.
     static func size(forPoints points: CGFloat) -> Size {
         let px = Int((points * 2).rounded(.up))
         return Size.allCases.first { $0.rawValue >= px } ?? .full
@@ -139,56 +181,32 @@ enum ImageLibrary {
     }
 }
 
-/// A bundled photo that fills its frame, with a tasteful placeholder if missing.
-///
-/// The photo measures the size it is laid out at and decodes the smallest bucket that is sharp there
-/// (`ImageLibrary.size(forPoints:)`): a list thumbnail gets an icon-sized copy, a full-width banner a 1200
-/// or 2400 px one. Before its first layout pass it starts from a ≈560 px card thumbnail, or from a full-size
-/// copy with `thumb: false` (heroes), so a hero is decoded once at the right size. `size` fixes the bucket
-/// instead (e.g. `.icon` for credits rows). `illustrative: true` adds the standard "Illustrative photo" pill,
-/// for real photos standing in for speculative, roadmap, custom or alien hardware and for the player's
-/// fictional facilities (see `ImagePicker.isIllustrative` and `Accelerator.photoIsIllustrative`).
+/// A bundled photo that fills its frame, with zero main-thread decoding stutter: cached copies draw synchronously on
+/// frame 0, while uncached ones decode asynchronously on a background thread and swap in smoothly.
 struct Photo: View {
     let key: String
     var contentMode: ContentMode = .fill
     var thumb = true
     var size: ImageLibrary.Size? = nil
     var illustrative = false
-    /// The longest side the picture was last laid out at, in points (0 before the first layout pass).
-    @State private var laidOut: CGFloat = 0
+    @State private var loaded: NSImage? = nil
+    @State private var loadedKey: String = ""
 
     private var bucket: ImageLibrary.Size {
-        if let size { return size }
-        if laidOut > 0 { return ImageLibrary.size(forPoints: laidOut) }
-        return thumb ? .card : .full
+        size ?? (thumb ? .card : .banner)
     }
+
+    private var cacheKey: String { "\(key)@\(bucket.rawValue)" }
 
     var body: some View {
         if illustrative || contentMode == .fill {
-            // Fill the frame the caller gives and clip to it. On its own a `.fill` photo reports the
-            // size of the scaled image, so a wide one (the San Francisco skyline) widened the card or
-            // sheet around it past its column; this also keeps the pill inside the visible area.
             Color.clear
-                .overlay { picture }
+                .overlay { decoded }
                 .clipped()
                 .illustrativePhoto(illustrative, key: key)
         } else {
-            picture
+            decoded
         }
-    }
-
-    /// The decoded photo, reporting the size it is laid out at (a `.fill` photo's overflowing size, which is what
-    /// its pixels are stretched over) so the next render can pick the right bucket. The measure only grows, so a
-    /// photo sitting exactly on a bucket boundary can't flip between two decodes.
-    private var picture: some View {
-        decoded
-            .background {
-                GeometryReader { geo in
-                    Color.clear
-                        .onAppear { measured(geo.size) }
-                        .onChange(of: geo.size) { _, size in measured(size) }
-                }
-            }
     }
 
     /// What VoiceOver reads for the photo: its credited subject, and whether it only stands in for the real thing.
@@ -197,28 +215,27 @@ struct Photo: View {
         return illustrative ? "Illustrative photo: \(subject)" : subject
     }
 
-    private func measured(_ size: CGSize) {
-        let longest = max(size.width, size.height).rounded(.up)
-        if longest > laidOut { laidOut = longest }
-    }
-
     @ViewBuilder private var decoded: some View {
-        if let img = ImageLibrary.image(key, size: bucket) {
+        let img = ImageLibrary.cached(key, size: bucket) ?? (loadedKey == cacheKey ? loaded : nil)
+        if let img {
             Image(nsImage: img)
                 .resizable()
                 .interpolation(.medium)
                 .aspectRatio(contentMode: contentMode)
                 .accessibilityLabel(accessibilityText)
         } else {
-            LinearGradient(colors: [.indigo.opacity(0.6), .cyan.opacity(0.4)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                .overlay(Image(systemName: "photo").font(.largeTitle).foregroundStyle(.white.opacity(0.6)))
+            LinearGradient(colors: [.indigo.opacity(0.28), .cyan.opacity(0.16)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                .task(id: cacheKey) {
+                    let result = await ImageLibrary.load(key, size: bucket)
+                    loaded = result
+                    loadedKey = cacheKey
+                }
         }
     }
 }
 
 /// A caption pinned to a corner of a photo (bottom-leading unless the photo already has text there) that adapts
-/// to the photo's width: the full text on banners and cards, the short text on small cards, and a bare badge on
-/// list thumbnails (the photo's tooltip still explains it). Overlay it on the photo so it is proposed the photo's frame.
+/// to the photo's width without using GeometryReader.
 struct PhotoCaptionBadge: View {
     let text: String
     let short: String
@@ -227,22 +244,17 @@ struct PhotoCaptionBadge: View {
     var alignment: Alignment = .bottomLeading
 
     var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width
-            Group {
-                if w < 96 {
-                    Image(systemName: symbol)
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(3)
-                        .background(.black.opacity(0.62), in: .circle)
-                        .padding(3)
-                } else {
-                    PhotoPill(text: w < 200 ? short : text, symbol: symbol).padding(6)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+        ViewThatFits(in: .horizontal) {
+            PhotoPill(text: text, symbol: symbol).padding(6)
+            PhotoPill(text: short, symbol: symbol).padding(6)
+            Image(systemName: symbol)
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(3)
+                .background(.black.opacity(0.62), in: .circle)
+                .padding(3)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
         .allowsHitTesting(false)
         .accessibilityElement()
         .accessibilityLabel(accessibility)

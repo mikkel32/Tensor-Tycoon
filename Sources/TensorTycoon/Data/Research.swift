@@ -1134,6 +1134,15 @@ enum ResearchCatalog {
 
     static let byID: [String: ResearchItem] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
 
+    /// Direct dependents of each technique (`id -> items whose prereqs include id`), built once for fast lookahead.
+    static let dependentsByID: [String: [ResearchItem]] = {
+        var map: [String: [ResearchItem]] = [:]
+        for item in all {
+            for pre in item.prereqs { map[pre, default: []].append(item) }
+        }
+        return map
+    }()
+
     /// Items that never appear in the tree but carry effects into the bonuses: signature levels, fusions, alien artifacts.
     static let virtual: [ResearchItem] = SignatureSecret.virtualItems + Breakthroughs.fusionItems + XenoCatalog.virtualItems
         + FrontierProgram.virtualItems + Moonshots.virtualItems   // 3.4: late game

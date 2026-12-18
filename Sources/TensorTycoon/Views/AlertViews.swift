@@ -19,8 +19,7 @@ struct AlertBanners: View {
     @Environment(GameStore.self) private var store
 
     var body: some View {
-        let s = store.game
-        let unread = s.alerts.filter { !$0.seen && ($0.critical || GameCalendar.daysBetween($0.date, s.date) <= 45) }
+        let unread = store.unreadBanners
         if !unread.isEmpty {
             VStack(alignment: .trailing, spacing: 8) {
                 ForEach(unread.prefix(3)) { a in
@@ -30,9 +29,9 @@ struct AlertBanners: View {
                 if unread.count > 1 {
                     HStack(spacing: 10) {
                         if unread.count > 3 {
-                            Text("+\(unread.count - 3) more").font(.caption).foregroundStyle(.secondary)
+                            Text("+\(max(1, store.toolbar.unreadAlerts - 3)) more").font(.caption).foregroundStyle(.secondary)
                         }
-                        Button("Dismiss all") { store.mutate { $0.markAlertsSeen() } }
+                        Button("Dismiss all") { store.mutateUI { $0.markAlertsSeen() } }
                             .buttonStyle(.link).font(.caption)
                     }
                     .padding(.horizontal, 10)
@@ -67,7 +66,7 @@ struct AlertBanner: View {
             }
             Spacer(minLength: 0)
             Button {
-                store.mutate { $0.dismissAlert(alert.id) }
+                store.mutateUI { $0.dismissAlert(alert.id) }
             } label: {
                 Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundStyle(.secondary)
             }
@@ -98,7 +97,7 @@ struct AlertsToolbarButton: View {
     @State private var open = false
 
     var body: some View {
-        let unread = store.state?.alerts.filter { !$0.seen }.count ?? 0
+        let unread = store.toolbar.unreadAlerts
         Button {
             open.toggle()
         } label: {
@@ -123,7 +122,7 @@ struct AlertHistory: View {
             HStack {
                 Text("Alerts").font(.headline)
                 Spacer()
-                Button("Mark all read") { store.mutate { $0.markAlertsSeen() } }
+                Button("Mark all read") { store.mutateUI { $0.markAlertsSeen() } }
                     .buttonStyle(.link).disabled(!alerts.contains { !$0.seen })
             }
             if alerts.isEmpty {

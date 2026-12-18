@@ -64,13 +64,17 @@ struct HelpView: View {
                     .font(.callout).foregroundStyle(.secondary)
                     .padding(.vertical, 6)
             } else if searching {
-                ForEach(found) { t in termRow(t) }
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(found) { t in termRow(t) }
+                }
             } else {
-                ForEach(GlossaryCategory.allCases.filter { c in topic == nil || topic == c }) { c in
-                    Label(c.rawValue, systemImage: c.symbol)
-                        .font(.headline)
-                        .padding(.top, 6)
-                    ForEach(found.filter { $0.category == c }) { t in termRow(t) }
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(GlossaryCategory.allCases.filter { c in topic == nil || topic == c }) { c in
+                        Label(c.rawValue, systemImage: c.symbol)
+                            .font(.headline)
+                            .padding(.top, 6)
+                        ForEach(found.filter { $0.category == c }) { t in termRow(t) }
+                    }
                 }
             }
         }

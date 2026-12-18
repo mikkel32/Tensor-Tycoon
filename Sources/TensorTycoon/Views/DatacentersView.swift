@@ -532,7 +532,7 @@ private struct UpgradeRow: View {
 
     var body: some View {
         let s = state
-        let next: Cooling? = site.cooling == .air ? .liquid : (site.cooling == .liquid && s.bonuses.has(.immersion) ? .immersion : nil)
+        let next: Cooling? = site.cooling == .air ? .liquid : (site.cooling == .liquid && store.derived.bonuses.has(.immersion) ? .immersion : nil)
         HStack(spacing: 10) {
             if let ready = site.upgradeReady {
                 Label("\(site.coolingTo.map { "\($0.rawValue) retrofit" } ?? "Re-racking") done \(ready.gameShort)", systemImage: "wrench.and.screwdriver.fill")
@@ -785,7 +785,7 @@ private struct LeaseCard: View {
                         ForEach([1, 2, 3, 5, 7, 10, 15], id: \.self) { y in Text("\(y) year\(y == 1 ? "" : "s")").tag(y) }
                     }
                     Picker("Cooling", selection: $cooling) {
-                        ForEach(Cooling.allCases) { c in Text(c.rawValue).tag(c).disabled(c == .immersion && !s.bonuses.has(.immersion)) }
+                        ForEach(Cooling.allCases) { c in Text(c.rawValue).tag(c).disabled(c == .immersion && !store.derived.bonuses.has(.immersion)) }
                     }
                     Toggle("Hand over in quarterly tranches (blocks over 100 MW)", isOn: $ramp)
                     Toggle("Lease-to-own (5+ years, +25% rent, yours at the end)", isOn: $toOwn)
@@ -1165,7 +1165,7 @@ struct BuildSiteSheet: View {
                     Text("Up to \(Fmt.watts(capMW * 1e6)) here on \(power.rawValue.lowercased()) · ≈ \(Fmt.count(kw / Economy.chipKW(HardwareCatalog.h100))) H100s or \(Fmt.count(kw / Economy.chipKW(HardwareCatalog.get("gb200")!))) GB200s")
                         .font(.caption).foregroundStyle(.secondary)
                     Picker("Cooling", selection: $cooling) {
-                        ForEach(Cooling.allCases) { c in Text(c.rawValue).tag(c).disabled(c == .immersion && !s.bonuses.has(.immersion)) }
+                        ForEach(Cooling.allCases) { c in Text(c.rawValue).tag(c).disabled(c == .immersion && !store.derived.bonuses.has(.immersion)) }
                     }
                     TextField("Site name", text: $name).textFieldStyle(.roundedBorder)
                 }

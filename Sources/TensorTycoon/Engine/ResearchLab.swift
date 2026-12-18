@@ -88,16 +88,18 @@ enum ResearchLab {
             s.researchQueue.removeFirst()
             return nil
         }
-        let missing = item.prereqs.filter { !s.researched.contains($0) }
+        let missing = missingPrereqs(s, entry)
         if !missing.isEmpty {
             // A prerequisite you can't research (a secret you don't hold, or one still locked) would be queued,
             // dropped and queued again every day, and nothing would ever move: drop this entry instead.
-            guard !missing.contains(where: { blocked(s, $0) }) else {
+            guard !blocked(s, entry) else {
                 s.researchQueue.removeFirst()
+                s.directorQueued.remove(entry)
                 return nil
             }
             s.researchQueue.removeAll { missing.contains($0) }
             s.researchQueue.insert(contentsOf: missing, at: 0)
+            for m in missing { s.directorQueued.remove(m) }
             return nil
         }
         let cost = Sim.researchCost(item, year: s.year)
@@ -308,96 +310,240 @@ enum ResearchLab {
         return added
     }
 
+    /// Removes any accidental duplicates from `researchQueue` (preserving earliest slot) and trims `directorQueued`.
+    static func deduplicateQueue(_ s: inout GameState) {
+        var seen = Set<String>()
+        s.researchQueue = s.researchQueue.filter { seen.insert($0).inserted }
+        s.directorQueued.formIntersection(seen)
+    }
+
+    /// All unresearched prerequisites of `id`, in topological dependency order (deepest first, deterministic).
+    static func missingPrereqs(_ s: GameState, _ id: String) -> [String] {
+        guard ResearchCatalog.byID[id] != nil else { return [] }
+        var out: [String] = []
+        var visited = Set<String>()
+        var visiting = Set<String>()
+        func visit(_ cur: String, isRoot: Bool) {
+            guard !visiting.contains(cur), let item = ResearchCatalog.byID[cur] else { return }
+            visiting.insert(cur)
+            let prereqs = item.prereqs.sorted {
+                let a = ResearchCatalog.byID[$0]?.year ?? 0
+                let b = ResearchCatalog.byID[$1]?.year ?? 0
+                return a != b ? a < b : $0 < $1
+            }
+            for pre in prereqs where !s.researched.contains(pre) {
+                if !visited.contains(pre) {
+                    visit(pre, isRoot: false)
+                }
+            }
+            visiting.remove(cur)
+            if !isRoot && visited.insert(cur).inserted {
+                out.append(cur)
+            }
+        }
+        visit(id, isRoot: true)
+        return out
+    }
+
+    /// Ensures no queued entry appears before one of its own queued prerequisites.
+    static func repairQueueOrder(_ s: inout GameState) {
+        deduplicateQueue(&s)
+        var changed = true
+        var guardPasses = 0
+        while changed && guardPasses < 16 {
+            changed = false
+            guardPasses += 1
+            for i in 0..<s.researchQueue.count {
+                let cur = s.researchQueue[i]
+                guard ResearchCatalog.byID[cur] != nil else { continue }
+                // If any later item in the queue is a prerequisite of `cur`, move that prerequisite right before `cur`.
+                for j in (i + 1)..<s.researchQueue.count {
+                    let later = s.researchQueue[j]
+                    if GameState.needs(cur, later) {
+                        s.researchQueue.remove(at: j)
+                        s.researchQueue.insert(later, at: i)
+                        changed = true
+                        break
+                    }
+                }
+                if changed { break }
+            }
+        }
+    }
+
     static func fillQueue(_ s: inout GameState) {
+        deduplicateQueue(&s)
         var added = 0
-        s.directorQueued.formIntersection(s.researchQueue)
-        // 3.9: re-sort every day, not only after adding: a full queue never added, so a 250 RP refine could wait
-        // weeks behind a 23k RP pick (migrated saves, or a pick that got cheaper as work moved on).
-        sortDirectorEntries(&s)
         while s.researchQueue.count < 2 && added < 3, let next = pick(s) {
             s.researchQueue.append(next)
             s.directorQueued.insert(next)
             added += 1
         }
-        if added > 0 { sortDirectorEntries(&s) }
+        sortDirectorEntries(&s)
     }
 
-    /// 3.8: the director's own entries go cheapest first (fewest days left), in the slots they already hold.
+    /// Orders director-owned slots without ever interrupting an actively-progressing #0 project.
+    /// Under `.cheapest` (Quick wins) director picks run shortest-first; under every other focus they stay in
+    /// the director's priority order so a cheap side technique never cuts ahead of the top focus pick.
     static func sortDirectorEntries(_ s: inout GameState) {
-        let slots = s.researchQueue.indices.filter { s.directorQueued.contains(s.researchQueue[$0]) }
+        guard s.focus == .cheapest else { return }
+        let lockHead = !s.researchQueue.isEmpty && (s.researchProgress[s.researchQueue[0]] ?? 0) > 0
+        let slots = s.researchQueue.indices.filter { i in
+            if lockHead && i == 0 { return false }
+            return s.directorQueued.contains(s.researchQueue[i])
+        }
         guard slots.count > 1 else { return }
         let sorted = slots.map { s.researchQueue[$0] }.enumerated()
             .sorted { (entryNeed(s, $0.element), $0.offset) < (entryNeed(s, $1.element), $1.offset) }.map(\.element)
         for (k, i) in slots.enumerated() { s.researchQueue[i] = sorted[k] }
     }
 
-    /// Queues something you picked: ahead of the director's picks, behind your own earlier ones.
+    /// Queues something you picked (plus any unresearched prerequisites in dependency order):
+    /// ahead of the director's picks, behind your own earlier ones.
     static func enqueueByPlayer(_ s: inout GameState, _ entry: String) {
-        s.researchQueue.removeAll { $0 == entry }
-        s.directorQueued.remove(entry)
-        s.directorDismissed.remove(entry)
-        let at = s.researchQueue.firstIndex { s.directorQueued.contains($0) } ?? s.researchQueue.count
-        s.researchQueue.insert(entry, at: at)
+        deduplicateQueue(&s)
+        let chain = missingPrereqs(s, entry) + [entry]
+        var insertAt = s.researchQueue.firstIndex { s.directorQueued.contains($0) } ?? s.researchQueue.count
+        for id in chain {
+            s.directorDismissed.remove(id)
+            if let existing = s.researchQueue.firstIndex(of: id) {
+                if s.directorQueued.contains(id) {
+                    s.directorQueued.remove(id)
+                    s.researchQueue.remove(at: existing)
+                    if existing < insertAt { insertAt -= 1 }
+                    s.researchQueue.insert(id, at: insertAt)
+                    insertAt += 1
+                } else if existing >= insertAt {
+                    s.researchQueue.remove(at: existing)
+                    s.researchQueue.insert(id, at: insertAt)
+                    insertAt += 1
+                }
+            } else {
+                s.directorQueued.remove(id)
+                s.researchQueue.insert(id, at: insertAt)
+                insertAt += 1
+            }
+        }
+        repairQueueOrder(&s)
     }
 
     /// Year from which the director sees the projected late-game research and the frontier programmes.
     static let lateDirectorYear = 2027.0
-    /// How the director values one more level of a frontier programme (a new technique is worth 1–3).
-    static let programValue = 0.6
+    /// How the director values one more level of a frontier programme (a new technique is worth 1–3.5).
+    static let programValue = 0.5
 
-    /// 3.9: whether anything the director could research now sits in the focus's own areas (weight above 1). False tells
-    /// the player why the queue fills with refines and other general work.
+    /// 3.9: whether anything the director could research now sits in the focus's own areas (weight above 1),
+    /// or directly unlocks one. False tells the player why the queue fills with refines and other general work.
     static func focusHasOptions(_ s: GameState) -> Bool {
         let focus = s.focus
         guard focus != .balanced && focus != .cheapest else { return true }
+        let horizon = focus == .capability ? 3.0 : 2.2
         let open = ResearchCatalog.all.contains { item in
-            !s.researched.contains(item.id) && !(item.isExotic && !s.exoticOwned.contains(item.id)) && XenoScience.researchUnlocked(item.id, s)
-                && item.prereqs.allSatisfy { s.researched.contains($0) } && item.year - s.year <= (focus == .capability ? 3 : 1.5)
-                && focus.weight(item.category) > 1
+            guard !s.researched.contains(item.id), !(item.isExotic && !s.exoticOwned.contains(item.id)),
+                  XenoScience.researchUnlocked(item.id, s),
+                  (s.year >= lateDirectorYear || !ResearchCatalog.lateGameIDs.contains(item.id)),
+                  item.prereqs.allSatisfy({ s.researched.contains($0) }),
+                  item.year - s.year <= horizon else { return false }
+            if focus.weight(item.category) > 1 { return true }
+            return lookaheadFor(item, in: s, focus: focus).weight > 1
         }
         return open || (s.year >= lateDirectorYear && FrontierProgram.all.contains { $0.isOpen(s) && focus.weight($0.category) > 1 })
     }
 
-    /// The director's next pick: the best value for money under your focus.
+    /// 1-step prerequisite lookahead: if researching `item` directly unlocks a relevant focus or feature-unlock tech,
+    /// credit `item` so the director works toward high-value locked techs instead of meandering into cheap filler.
+    private static func lookaheadFor(_ item: ResearchItem, in s: GameState, focus: ResearchFocus) -> (bonus: Double, weight: Double) {
+        guard let children = ResearchCatalog.dependentsByID[item.id], !children.isEmpty else { return (0, 0) }
+        let childHorizon = focus == .capability ? 3.5 : 2.5
+        var bonus = 0.0
+        var bestWeight = 0.0
+        for child in children {
+            guard !s.researched.contains(child.id),
+                  !(child.isExotic && !s.exoticOwned.contains(child.id)),
+                  XenoScience.researchUnlocked(child.id, s),
+                  (s.year >= lateDirectorYear || !ResearchCatalog.lateGameIDs.contains(child.id)),
+                  child.year - s.year <= childHorizon else { continue }
+            let missingCount = child.prereqs.filter { !s.researched.contains($0) }.count
+            guard missingCount <= 2 else { continue }
+            let stepFactor = missingCount == 1 ? 1.0 : 0.45
+            let cw = focus.weight(child.category)
+            let isUnlock = child.effects.contains { if case .unlock = $0 { return true } else { return false } }
+            if cw > 1 {
+                bonus += 0.75 * stepFactor * (isUnlock ? 1.35 : 1.0)
+                bestWeight = max(bestWeight, cw * (missingCount == 1 ? 0.85 : 0.65))
+            } else if isUnlock {
+                bonus += 0.45 * stepFactor
+            }
+        }
+        return (min(2.0, bonus), bestWeight)
+    }
+
+    /// Extra value for foundational capability, efficiency, inference, and product effects so high-leverage
+    /// techniques win over minor niche tweaks of similar cost.
+    private static func impactBonus(_ item: ResearchItem, focus: ResearchFocus) -> Double {
+        var score = 0.0
+        for e in item.effects {
+            switch e {
+            case .unlock: score += 0.90
+            case .product: score += focus == .product ? 0.95 : 0.45
+            case .algo(let v) where v > 0: score += min(0.55, v * 4.5)
+            case .moeAlgo(let v) where v > 0, .muonAlgo(let v) where v > 0, .shampooAlgo(let v) where v > 0: score += min(0.45, v * 4.0)
+            case .rl(let v) where v > 0: score += min(0.50, v * 3.5)
+            case .throughput(let v) where v > 0, .kvMemory(let v) where v > 0: score += min(0.45, v * 1.6)
+            case .mfu(let v) where v > 0, .scaleOut(let v) where v > 0: score += min(0.45, v * 4.0)
+            case .rp(let v) where v > 0: score += min(0.50, v * 1.4)
+            case .safety(let v) where v > 0: score += focus == .safety ? min(0.65, v * 0.10) : min(0.20, v * 0.03)
+            case .agentQuality(let v) where v > 0, .agentRL(let v) where v > 0: score += focus == .agents ? min(0.60, v * 3.0) : min(0.25, v * 1.5)
+            default: break
+            }
+        }
+        return min(1.8, score)
+    }
+
+    /// The director's next pick: the best value for money under your focus, with 1-step prerequisite lookahead.
     static func pick(_ s: GameState) -> String? {
         let focus = s.focus
         // 3.9: what you removed counts as queued, so the director doesn't put it straight back.
         let queued = Set(s.researchQueue).union(s.directorDismissed)
         var best: (String, Double)? = nil
-        // 3.8: something that would take more than ~90 days at today's rate scores lower. 3.9: a penalty, not a gate, so
-        // your focus (×2.5 on its categories) can still pick a long project in its area over a quick one outside it.
         let qRate = queueRate(s, total: s.rpToday)
         func offer(_ id: String, _ score: Double, need: Double) {
-            let long = qRate > 0 && need / qRate > 90
-            let scored = long && focus != .cheapest ? score * 0.4 : score
+            let days = qRate > 0 ? need / qRate : 0
+            // Smooth tapering beyond 90 days instead of a cliff, so major focus breakthroughs stay viable.
+            let pace = (days > 90 && focus != .cheapest) ? 1.0 / (1.0 + (days - 90.0) / 180.0) : 1.0
+            let scored = score * pace
             if best == nil || scored > best!.1 { best = (id, scored) }
         }
+        let horizon = focus == .capability ? 3.0 : (focus == .balanced ? 1.8 : 2.2)
+        var hasFocusedTreeOption = false
         for item in ResearchCatalog.all where !s.researched.contains(item.id) && !queued.contains(item.id) {
             if item.isExotic && !s.exoticOwned.contains(item.id) { continue }
             if !XenoScience.researchUnlocked(item.id, s) { continue }
             // 3.4: the projected 2028+ techniques stay out of the director's sight before 2027, so early eras play as before.
             if s.year < lateDirectorYear && ResearchCatalog.lateGameIDs.contains(item.id) { continue }
             guard item.prereqs.allSatisfy({ s.researched.contains($0) }) else { continue }
-            // Don't sink years into ideas far ahead of their time unless you're chasing capability.
             let ahead = item.year - s.year
-            if ahead > (focus == .capability ? 3 : 1.5) { continue }
+            if ahead > horizon { continue }
             let cost = max(50, Sim.researchCost(item, year: s.year))
-            var value = 1.0
-            if ahead <= 0 { value += 0.6 }
-            if item.isExotic { value += 1.2 + Double(Breakthroughs.rarity(item.id) == .legendary ? 1 : 0) }
-            if item.effects.contains(where: { if case .unlock = $0 { return true } else { return false } }) { value += 0.5 }
+            let look = focus == .cheapest ? (bonus: 0.0, weight: 0.0) : lookaheadFor(item, in: s, focus: focus)
+            var value = 1.0 + impactBonus(item, focus: focus) + look.bonus
+            if ahead <= 0 { value += 0.55 }
+            if item.isExotic { value += 1.3 + Double(Breakthroughs.rarity(item.id) == .legendary ? 1 : 0) }
             if item.category == .frontier { value += 0.8 }
             if let partner = Breakthroughs.partner(of: item.id), s.researched.contains(partner) { value += 2 }
             value *= ResearchCatalog.directorWeight(item)   // 3.4: domain-only research ranks below the core
-            let score: Double = focus == .cheapest ? 1 / cost : focus.weight(item.category) * value / pow(cost, 0.75)
+            let fw = max(focus.weight(item.category), look.weight)
+            if fw > 1 { hasFocusedTreeOption = true }
+            let score: Double = focus == .cheapest ? 1 / cost : fw * value / pow(cost, 0.48)
             offer(item.id, score, need: max(0, entryNeed(s, item.id)))
         }
         // 3.4: from 2027 the repeatable frontier programmes compete for research points, and refining unique
         // breakthroughs competes with them instead of waiting for the tree to run dry.
         if s.year >= lateDirectorYear {
+            let treePenalty = hasFocusedTreeOption ? 0.55 : 1.0
             for p in FrontierProgram.all where p.isOpen(s) && !queued.contains(p.entry) {
                 let cost = p.cost(level: s.programLevel(p.id) + 1)
-                let score = focus == .cheapest ? 1 / cost : focus.weight(p.category) * programValue / pow(cost, 0.75)
+                let score = focus == .cheapest ? 1 / cost : focus.weight(p.category) * programValue * treePenalty / pow(cost, 0.48)
                 offer(p.entry, score, need: cost)
             }
             for id in s.exoticOwned where s.researched.contains(id) && (s.exoticMastery[id] ?? 1) < Breakthroughs.maxMastery
@@ -405,10 +551,9 @@ enum ResearchLab {
                 guard let item = ResearchCatalog.byID[id] else { continue }
                 let cost = max(50, Breakthroughs.refineCost(item, toLevel: (s.exoticMastery[id] ?? 1) + 1))
                 let value = 1.2 + (Breakthroughs.rarity(id) == .legendary ? 1 : 0)
-                // 3.9: refining is general work: under a chosen focus it ranks below that focus's own research, so
-                // picking a focus visibly changes the queue (it used to lose to cheap refines every time).
-                let general = focus == .balanced ? 1.0 : 0.5
-                let score = focus == .cheapest ? 1 / cost : focus.weight(.exotic) * general * value / pow(cost, 0.75)
+                // 3.9: refining is general work: under a chosen focus it ranks below that focus's own research.
+                let general = (focus == .balanced ? 0.9 : 0.45) * treePenalty
+                let score = focus == .cheapest ? 1 / cost : focus.weight(.exotic) * general * value / pow(cost, 0.48)
                 offer(Breakthroughs.refineID(id), score, need: cost)
             }
         }
@@ -682,7 +827,7 @@ extension GameState {
     }
 
     /// Whether `id` needs `pre` somewhere down its unresearched prerequisites.
-    private static func needs(_ id: String, _ pre: String, depth: Int = 0) -> Bool {
+    static func needs(_ id: String, _ pre: String, depth: Int = 0) -> Bool {
         guard depth < 12, let item = ResearchCatalog.byID[id] else { return false }
         return item.prereqs.contains { $0 == pre || needs($0, pre, depth: depth + 1) }
     }
@@ -699,20 +844,77 @@ extension GameState {
         ResearchLab.fillQueue(&self)
     }
 
-    /// Move a queued project up (negative) or down (positive).
+    /// Re-run the research director's picks under the current focus without touching your own picks.
+    mutating func repickDirectorQueue() {
+        directorDismissed.removeAll()
+        let picks = directorQueued
+        researchQueue.removeAll { picks.contains($0) }
+        directorQueued.removeAll()
+        if autoResearch { ResearchLab.fillQueue(&self) }
+    }
+
+    /// Drop only the director's auto-queued picks (keeps every project you queued yourself).
+    mutating func clearAutoResearchQueue() {
+        let picks = directorQueued
+        researchQueue.removeAll { picks.contains($0) }
+        directorQueued.removeAll()
+    }
+
+    /// Clear all player-queued projects (leaves director picks untouched if the director is on).
+    mutating func clearPlayerResearchQueue() {
+        let picks = directorQueued
+        researchQueue.removeAll { !picks.contains($0) }
+        if autoResearch { ResearchLab.fillQueue(&self) }
+    }
+
+    /// Whether moving `entry` by `delta` (-1 up, +1 down) is allowed without violating prerequisite order.
+    func moveResearchBlocker(_ entry: String, by delta: Int) -> String? {
+        guard let i = researchQueue.firstIndex(of: entry) else { return "Not in queue." }
+        let j = i + delta
+        guard j >= 0 && j < researchQueue.count else { return nil }
+        let other = researchQueue[j]
+        if delta < 0 && Self.needs(entry, other) {
+            return "Needs \(ResearchLab.entryName(other)) first."
+        }
+        if delta > 0 && Self.needs(other, entry) {
+            return "Needed by \(ResearchLab.entryName(other))."
+        }
+        return nil
+    }
+
+    /// Move a queued project up (negative) or down (positive), respecting prerequisites.
     mutating func moveResearch(_ entry: String, by delta: Int) {
+        guard moveResearchBlocker(entry, by: delta) == nil, let i = researchQueue.firstIndex(of: entry) else { return }
         directorQueued.remove(entry)   // 3.8: once you move it, it's yours
-        guard let i = researchQueue.firstIndex(of: entry) else { return }
         let j = clamp(i + delta, 0, researchQueue.count - 1)
         guard i != j else { return }
         researchQueue.remove(at: i)
         researchQueue.insert(entry, at: j)
     }
 
+    /// Start researching `entry` immediately at #1 (pulling any missing prerequisites directly ahead of it).
     mutating func researchNext(_ entry: String) {
-        directorQueued.remove(entry)
-        researchQueue.removeAll { $0 == entry }
-        researchQueue.insert(entry, at: 0)
+        _ = prioritizeResearch(entry)
+    }
+
+    /// Start researching `entry` immediately at #1 (with missing prerequisites in order); returns an error if blocked.
+    @discardableResult
+    mutating func prioritizeResearch(_ entry: String) -> String? {
+        if let item = ResearchCatalog.byID[entry] {
+            if researched.contains(entry) { return "\(item.name) is already researched." }
+            if let why = ResearchLab.blockReason(self, entry) { return why }
+        }
+        ResearchLab.deduplicateQueue(&self)
+        let chain = ResearchLab.missingPrereqs(self, entry) + [entry]
+        let chainSet = Set(chain)
+        researchQueue.removeAll { chainSet.contains($0) }
+        for id in chain {
+            directorQueued.remove(id)
+            directorDismissed.remove(id)
+        }
+        researchQueue.insert(contentsOf: chain, at: 0)
+        ResearchLab.repairQueueOrder(&self)
+        return nil
     }
 
     /// 3.4: queue the next level of a frontier programme.

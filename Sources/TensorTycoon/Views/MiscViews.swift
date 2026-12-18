@@ -6,14 +6,16 @@ struct NewsView: View {
     @State private var importantOnly = false
     @State private var compact = false
     @State private var search = ""
+    @State private var limit = 80
 
     var body: some View {
         let s = store.game
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
-        let items = s.news.filter {
+        let filtered = s.news.filter {
             (category == nil || $0.category == category) && (!importantOnly || $0.important)
                 && (q.isEmpty || $0.title.lowercased().contains(q) || $0.body.lowercased().contains(q))
-        }.prefix(300)
+        }
+        let items = filtered.prefix(limit)
         // Month by month, newest first, each with that month's briefing headline.
         let months = Dictionary(grouping: items, by: { $0.date.ym }).sorted { $0.key > $1.key }
         Page(title: "News", subtitle: "Industry headlines, rival launches, hardware releases and your own company's milestones, month by month.", screen: .news) {
@@ -52,18 +54,28 @@ struct NewsView: View {
                     }
                     LazyVStack(spacing: compact ? 2 : 10) {
                         ForEach(list) { n in
-                            if compact { CompactNewsRow(item: n) } else { NewsRow(item: n) }
+                            if compact { CompactNewsRow(item: n).equatable() } else { NewsRow(item: n).equatable() }
                         }
                     }
                 }
             }
+            if filtered.count > limit {
+                HStack {
+                    Spacer()
+                    Button("Show \(min(80, filtered.count - limit)) more stories (\(filtered.count - limit) older)", systemImage: "chevron.down.circle") {
+                        limit += 80
+                    }
+                    .buttonStyle(.bordered)
+                    Spacer()
+                }
+            }
         }
-        .onAppear { store.mutate { $0.unreadNews = 0 } }
+        .onAppear { if store.game.unreadNews > 0 { store.mutateUI { $0.unreadNews = 0 } } }
     }
 }
 
 /// One line per story, for scanning a busy month.
-private struct CompactNewsRow: View {
+private struct CompactNewsRow: View, Equatable {
     let item: NewsItem
 
     var body: some View {
@@ -85,13 +97,13 @@ private struct CompactNewsRow: View {
     }
 }
 
-private struct NewsRow: View {
+private struct NewsRow: View, Equatable {
     let item: NewsItem
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             if let img = item.image {
-                Photo(key: img, illustrative: item.illustrative || ImagePicker.isIllustrative(img)).frame(width: 120, height: 76).clipShape(.rect(cornerRadius: 10))
+                Photo(key: img, size: .icon, illustrative: item.illustrative || ImagePicker.isIllustrative(img)).frame(width: 120, height: 76).clipShape(.rect(cornerRadius: 10))
             } else {
                 Image(systemName: item.category.symbol)
                     .font(.title2)

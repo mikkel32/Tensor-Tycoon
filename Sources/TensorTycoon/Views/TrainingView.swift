@@ -686,7 +686,6 @@ private struct CommandCentre: View {
             Spacer()
             VStack(alignment: .trailing, spacing: 3) {
                 Text(Fmt.pct(progress, decimals: 1)).font(TypeRamp.bannerMetric)
-                    .contentTransition(.numericText())
                 Meter(value: progress, tint: inPost ? .purple : .blue, height: 7).frame(width: 170)
                 Text(run.status == .paused ? "Paused — waiting for you" : (eta.isFinite ? "\(Fmt.days(eta)) left · ~\(GameCalendar.addDays(s.date, Int(eta.rounded(.up))).gameShort)" : "Not progressing"))
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -878,14 +877,14 @@ private struct InterventionsPanel: View {
                      result: latest("Diagnostic sweep"), blocker: diag, action: "Run the sweep") {
                     store.act("Diagnostic sweep done") { $0.diagnoseRun(run.id) }
                 }
-                if s.bonuses.has(.muon2) && (run.design.optimizer != .muon2 || run.muon2Swapped) {
+                if store.derived.bonuses.has(.muon2) && (run.design.optimizer != .muon2 || run.muon2Swapped) {
                     tile("Hot-swap to Muon²", symbol: "function",
                          body: "Rebuild optimizer moments onto Muon² mid-run (costs 1 day of compute): boosts remaining MFU (+3.5 pts), cuts future loss spikes, and raises final capability.",
                          result: run.muon2Swapped ? "Swapped to Muon²." : nil, blocker: muonSwap, action: "Swap to Muon²") {
                         store.act("Optimizer swapped to Muon²") { $0.swapRunToMuon2(run.id) }
                     }
                 }
-                if s.bonuses.has(.curriculum) {
+                if store.derived.bonuses.has(.curriculum) {
                     tile("High-density annealing", symbol: "sparkles.rectangle.stack",
                          body: "Inject ultra-clean curated data into the final 28% cooldown (\(Fmt.money(TrainingInterventions.annealBoostCost(s, run)))): +0.038 c, +reasoning & +coding.",
                          result: run.annealBoosted ? "High-density annealing active." : nil, blocker: annealBoost, action: "Boost annealing") {
@@ -918,7 +917,7 @@ private struct InterventionsPanel: View {
                     confirmStop = true
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    tile("Extend pre-training", symbol: "plus.forwardslash.minus", body: extendBody(extPreview, planned: planned, wsd: run.design.schedule == .wsd && s.bonuses.has(.wsd)),
+                    tile("Extend pre-training", symbol: "plus.forwardslash.minus", body: extendBody(extPreview, planned: planned, wsd: run.design.schedule == .wsd && store.derived.bonuses.has(.wsd)),
                          result: run.extendedBy > 0 ? "Extended by \(Int(run.extendedBy * 100))% so far." : nil, blocker: ext, action: "Extend") {
                         store.act("Run extended") { $0.extendRun(run.id, by: extendBy) }
                     }
@@ -1246,7 +1245,6 @@ private struct ForecastTracker: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Projected now").font(.caption).foregroundStyle(.secondary)
                 Text(last.map { Fmt.score($0.projected) } ?? "—").font(.title2.weight(.bold).monospacedDigit()).foregroundStyle(status.1)
-                    .contentTransition(.numericText())
                 Text(last.map { "\(Fmt.score($0.projectedLow))–\(Fmt.score($0.projectedHigh))" } ?? "after first checkpoint").font(.caption2).foregroundStyle(.secondary)
             }
             Divider().frame(height: 40)

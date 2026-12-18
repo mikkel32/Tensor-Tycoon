@@ -255,10 +255,14 @@ struct TechTreeView: View {
     @State private var query = ""
     @State private var zoom: CGFloat = 0.8
     @State private var pinchStart: CGFloat? = nil
-    /// A technique to bring into view (search hits and path steps; clicking a node never scrolls under the pointer).
+    /// A technique to bring into view (search hits, current era, and path steps; clicking a node never scrolls under the pointer).
     @State private var scrollTarget: String? = nil
+    @State private var didInitialScroll = false
+    /// Cached "locked by" dropdown entries (recomputed only when researched count changes, never every tick).
+    @State private var cachedResearchedCount = -1
+    @State private var cachedBlockers: [Blocker] = []
 
-    private static let zoomRange: ClosedRange<CGFloat> = 0.3...1.6
+    private static let zoomRange: ClosedRange<CGFloat> = 0.35...1.6
 
     var body: some View {
         let s = state
@@ -288,32 +292,56 @@ struct TechTreeView: View {
         let shown = visible.filter { $0 }.count
 
         VStack(alignment: .leading, spacing: Theme.Space.m) {
-            controls(s, layout: layout, statuses: statuses, shown: shown, filtering: filtering)
-            legend
-            graph(layout: layout, statuses: statuses, selected: selected, path: path, visible: visible, filtering: filtering)
+            controls(s, layout: layout, shown: shown, filtering: filtering)
+            legend(year: s.year, layout: layout)
             if let i = selected {
                 TechDetailPanel(index: i, path: path, statuses: statuses, state: s) { id in
                     select(id)
                     scrollTarget = id
                 }
             } else {
-                Text("Select a technique to see what it does, everything it needs, and research it. Pinch or use the zoom buttons; scroll to pan.")
+                Text("Click any technique to inspect its prerequisites and start or queue it (right-click for instant actions). Pinch or use zoom buttons to navigate.")
                     .font(TypeRamp.caption).foregroundStyle(.secondary)
             }
+            graph(layout: layout, statuses: statuses, selected: selected, path: path, visible: visible, filtering: filtering)
+        }
+        .onAppear {
+            refreshBlockersIfNeeded(s, layout: layout, statuses: statuses)
+            if !didInitialScroll {
+                didInitialScroll = true
+                if let colID = currentEraNodeID(year: s.year, layout: layout) {
+                    scrollTarget = colID
+                }
+            }
+        }
+        .onChange(of: s.researched.count) { _, _ in
+            refreshBlockersIfNeeded(s, layout: layout, statuses: layout.nodes.map { TechStatus.of($0.item, state) })
         }
     }
 
-    // MARK: Controls
-
-    @ViewBuilder
-    private func controls(_ s: GameState, layout: TechTreeLayout, statuses: [TechStatus], shown: Int, filtering: Bool) -> some View {
-        // The techniques holding back the most locked work, for the "locked by" filter.
-        let blockers: [Blocker] = layout.nodes.indices.compactMap { i in
+    private func refreshBlockersIfNeeded(_ s: GameState, layout: TechTreeLayout, statuses: [TechStatus]) {
+        guard s.researched.count != cachedResearchedCount else { return }
+        cachedResearchedCount = s.researched.count
+        cachedBlockers = layout.nodes.indices.compactMap { i in
             guard statuses[i] != .researched else { return nil }
             let n = layout.descendants[i].filter { statuses[$0] == .locked }.count
             return n > 0 ? Blocker(id: layout.nodes[i].item.id, name: layout.nodes[i].item.name, count: n) : nil
         }
         .sorted { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }
+    }
+
+    private func currentEraNodeID(year: Double, layout: TechTreeLayout) -> String? {
+        let targetCol = layout.columns.firstIndex { $0.label.hasPrefix("\(Int(year))") }
+            ?? layout.columns.indices.last
+        guard let col = targetCol else { return nil }
+        return layout.nodes.first { $0.column == col }?.item.id
+    }
+
+    // MARK: Controls
+
+    @ViewBuilder
+    private func controls(_ s: GameState, layout: TechTreeLayout, shown: Int, filtering: Bool) -> some View {
+        let blockers = cachedBlockers
         HStack(spacing: Theme.Space.s) {
             TextField("Search techniques", text: $query)
                 .textFieldStyle(.roundedBorder)
@@ -363,8 +391,12 @@ struct TechTreeView: View {
         let count: Int
     }
 
-    private var zoomControls: some View {
+    private func zoomControls(year: Double, layout: TechTreeLayout) -> some View {
         HStack(spacing: Theme.Space.xs) {
+            Button("Now (\(Int(year)))") {
+                if let id = currentEraNodeID(year: year, layout: layout) { scrollTarget = id }
+            }
+            .help("Jump the tree to \(Int(year)) techniques")
             Button { setZoom(zoom / 1.25) } label: { Image(systemName: "minus.magnifyingglass") }
                 .help("Zoom out")
                 .accessibilityLabel("Zoom out")
@@ -384,7 +416,7 @@ struct TechTreeView: View {
         .controlSize(.small)
     }
 
-    private var legend: some View {
+    private func legend(year: Double, layout: TechTreeLayout) -> some View {
         HStack(spacing: Theme.Space.m) {
             ForEach([TechStatus.researched, .researching, .available, .locked], id: \.word) { st in
                 Label(st == .researching ? "In progress / queued" : st.word, systemImage: st.symbol)
@@ -395,7 +427,7 @@ struct TechTreeView: View {
                 .font(TypeRamp.caption)
                 .foregroundStyle(Theme.accent)
             Spacer(minLength: 0)
-            zoomControls
+            zoomControls(year: year, layout: layout)
         }
     }
 
@@ -439,13 +471,34 @@ struct TechTreeView: View {
                     ForEach(layout.nodes.indices, id: \.self) { i in
                         let n = layout.nodes[i]
                         let id = n.item.id
-                        TechNodeView(name: n.item.name, category: n.item.category, year: n.item.year, status: statuses[i],
+                        let st = statuses[i]
+                        TechNodeView(name: n.item.name, category: n.item.category, year: n.item.year, status: st,
+                                     isAuto: state.directorQueued.contains(id),
                                      progress: progress(n.item),
                                      selected: selected == i, onPath: path.contains(i), dimmed: filtering && !visible[i] && selected != i,
-                                     missing: statuses[i] == .locked ? n.item.prereqs.filter { !state.researched.contains($0) }.count : 0) {
+                                     missing: st == .locked ? n.item.prereqs.filter { !state.researched.contains($0) }.count : 0) {
                             select(selectedID == id ? nil : id)
                         }
                         .equatable()
+                        .contextMenu {
+                            if st != .researched {
+                                if !ResearchLab.blocked(state, id) {
+                                    Button("Research now", systemImage: "play.fill") {
+                                        store.act("Started \(n.item.name) now") { $0.prioritizeResearch(id) }
+                                    }
+                                    if st == .available || st == .locked || state.directorQueued.contains(id) {
+                                        Button("Add to queue", systemImage: "text.badge.plus") {
+                                            store.act("Queued \(n.item.name)") { $0.queueResearch(id) }
+                                        }
+                                    }
+                                }
+                                if st == .researching || (st != .available && st != .locked) {
+                                    Button("Remove from queue", systemImage: "xmark") {
+                                        store.act("Removed \(n.item.name) from the queue") { $0.removeResearch(id) }
+                                    }
+                                }
+                            }
+                        }
                         .frame(width: TechTreeLayout.nodeWidth, height: TechTreeLayout.nodeHeight)
                         .scaleEffect(z)
                         .position(x: n.center.x * z, y: n.center.y * z)
@@ -470,7 +523,7 @@ struct TechTreeView: View {
                 guard let c else { return }
                 scroll(proxy, to: "lane-\(c.rawValue)", anchor: .topLeading)
             }
-            .onChange(of: scrollTarget) { _, id in
+            .onChange(of: scrollTarget, initial: true) { _, id in
                 guard let id else { return }
                 scroll(proxy, to: id, anchor: .center)
                 scrollTarget = nil
@@ -577,6 +630,7 @@ private struct TechNodeView: View, Equatable {
     let category: ResearchCategory
     let year: Double
     let status: TechStatus
+    let isAuto: Bool
     let progress: Double
     let selected: Bool
     let onPath: Bool
@@ -585,7 +639,7 @@ private struct TechNodeView: View, Equatable {
     let action: () -> Void
 
     static func == (a: TechNodeView, b: TechNodeView) -> Bool {
-        a.name == b.name && a.status == b.status && a.progress == b.progress && a.selected == b.selected
+        a.name == b.name && a.status == b.status && a.isAuto == b.isAuto && a.progress == b.progress && a.selected == b.selected
             && a.onPath == b.onPath && a.dimmed == b.dimmed && a.missing == b.missing
     }
 
@@ -617,14 +671,14 @@ private struct TechNodeView: View, Equatable {
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(fill, in: .rect(cornerRadius: Theme.Radius.control))
-            .overlay(alignment: .bottom) {
+            .overlay(alignment: .bottomLeading) {
                 if progress > 0 && status != .researched {
-                    GeometryReader { geo in
-                        Capsule().fill(Color.pink).frame(width: max(3, geo.size.width * progress), height: 3)
-                    }
-                    .frame(height: 3)
-                    .padding(.horizontal, 6)
-                    .padding(.bottom, 3)
+                    Capsule()
+                        .fill(Color.pink)
+                        .frame(height: 3)
+                        .scaleEffect(x: max(0.03, progress), y: 1, anchor: .leading)
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 3)
                 }
             }
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control)
@@ -634,7 +688,7 @@ private struct TechNodeView: View, Equatable {
         .buttonStyle(.plain)
         .opacity(dimmed ? 0.22 : 1)
         .help(help)
-        .accessibilityLabel("\(name), \(category.rawValue), \(status.word)\(missing > 0 ? ", needs \(missing) more" : "")")
+        .accessibilityLabel("\(name), \(category.rawValue), \(status.word)\(isAuto ? ", auto-selected" : "")\(missing > 0 ? ", needs \(missing) more" : "")")
         .accessibilityHint("Shows the technique and the path to it")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -642,7 +696,7 @@ private struct TechNodeView: View, Equatable {
     private var fill: Color {
         switch status {
         case .researched: Theme.good.opacity(0.14)
-        case .researching, .queued: Color.pink.opacity(0.12)
+        case .researching, .queued: isAuto ? Color.secondary.opacity(0.12) : Color.pink.opacity(0.12)
         case .available: Color.teal.opacity(0.10)
         case .locked: Color.primary.opacity(0.04)
         }
@@ -652,7 +706,8 @@ private struct TechNodeView: View, Equatable {
         let era = year >= 2027 ? "Future" : "\(Int(year))"
         switch status {
         case .locked: return missing > 0 ? "\(era) · needs \(missing)" : "\(era) · locked"
-        case .researching: return "\(era) · \(Int((progress * 100).rounded()))%"
+        case .researching: return "\(era) · \(isAuto ? "Auto " : "")\(Int((progress * 100).rounded()))%"
+        case .queued(let n): return "\(era) · \(isAuto ? "Auto" : "Queued") #\(n + 1)"
         default: return "\(era) · \(status.word)"
         }
     }
@@ -690,7 +745,7 @@ private struct TechDetailPanel: View {
         }()
         let unlocks = layout.children[index].map { layout.nodes[$0].item }
         HStack(alignment: .top, spacing: Theme.gap) {
-            ResearchCard.make(item, state: s).equatable()
+            ResearchCard.make(item, state: s, showActions: false).equatable()
                 .frame(maxWidth: 380)
             Card {
                 CardHeader(title: "Path to here", symbol: "point.topleft.down.to.point.bottomright.curvepath.fill",
@@ -746,20 +801,45 @@ private struct TechDetailPanel: View {
 
     @ViewBuilder
     private func researchButton(_ item: ResearchItem, status: TechStatus, missing: Int) -> some View {
+        let isAuto = state.directorQueued.contains(item.id)
         switch status {
         case .researched:
             Label("Researched", systemImage: "checkmark.seal.fill").font(TypeRamp.body).foregroundStyle(Theme.good)
-        case .researching, .queued:
-            Button("Remove from queue") {
-                store.act("Removed \(item.name) from the queue") { $0.removeResearch(item.id) }
+        case .researching:
+            HStack(spacing: 8) {
+                if isAuto {
+                    Button("Claim as my pick") {
+                        store.act("Kept \(item.name) as your pick") { $0.queueResearch(item.id) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                Button("Remove from queue") {
+                    store.act("Removed \(item.name) from the queue") { $0.removeResearch(item.id) }
+                }
+            }
+        case .queued:
+            HStack(spacing: 8) {
+                Button("Remove from queue") {
+                    store.act("Removed \(item.name) from the queue") { $0.removeResearch(item.id) }
+                }
+                Button("Research now", systemImage: "arrow.up.to.line") {
+                    store.act("Started \(item.name) now") { $0.prioritizeResearch(item.id) }
+                }
+                .buttonStyle(.borderedProminent)
             }
         case .available, .locked:
-            // The same action as the grid's card: queue it; missing prerequisites are researched first.
-            Button(missing > 0 ? "Research (\(missing) prerequisite\(missing == 1 ? "" : "s") first)" : "Research") {
-                store.act(missing == 0 ? "Queued \(item.name)" : "Queued \(item.name) (prerequisites will be researched first)") { $0.queueResearch(item.id) }
+            HStack(spacing: 8) {
+                Button(missing > 0 ? "Queue path (\(missing) prereq\(missing == 1 ? "" : "s"))" : "Add to queue") {
+                    store.act(missing == 0 ? "Queued \(item.name)" : "Queued \(item.name) and its prerequisites") { $0.queueResearch(item.id) }
+                }
+                .buttonStyle(.bordered)
+                .disabled(lockedOut(item))
+                Button(missing > 0 ? "Research now (prereqs first)" : "Research now", systemImage: "play.fill") {
+                    store.act(missing == 0 ? "Started \(item.name) now" : "Started \(item.name) (prerequisites first)") { $0.prioritizeResearch(item.id) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(lockedOut(item))
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(lockedOut(item))
         }
     }
 

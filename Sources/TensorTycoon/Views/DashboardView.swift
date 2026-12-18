@@ -10,7 +10,7 @@ struct DashboardView: View {
     var body: some View {
         let s = store.game
         let d = store.derived
-        let labs = Leaderboard.labs(d.board, state: s)
+        let labs = d.labs
         let race = Agenda.race(labs)
         let needs = Agenda.needs(s, advice: d.advice)
         let upcoming = Agenda.upcoming(s, watch: d.watch, bonuses: d.bonuses)
@@ -252,7 +252,6 @@ private struct HeadlineTile: View {
                     .font(TypeRamp.metric)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
-                    .contentTransition(.numericText())
                 if let trend {
                     Image(systemName: trend >= 0 ? "arrow.up.right" : "arrow.down.right")
                         .font(.caption.weight(.bold))

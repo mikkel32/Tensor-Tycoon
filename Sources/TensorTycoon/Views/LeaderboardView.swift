@@ -17,8 +17,8 @@ struct LeaderboardView: View {
         let d = store.derived
         let set = d.indexSet
         let filter = Leaderboard.Filter(weights: weights, reasoningOnly: reasoningOnly, band: band, year: s.year)
-        let labs = Leaderboard.labs(d.board, state: s)
-        let gone = Leaderboard.goneLabs(s)
+        let labs = d.labs
+        let gone = d.gone
         let standing = Leaderboard.standing(labs, board: d.board, gone: gone)
         let leader = labs.filter { $0.rank == 1 }.max { $0.flagship.capability < $1.flagship.capability }
         let race = Leaderboard.race(labs, today: s.date)

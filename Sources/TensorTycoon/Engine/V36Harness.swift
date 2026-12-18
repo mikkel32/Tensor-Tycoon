@@ -162,6 +162,93 @@ enum V36Harness {
         md.optimizer = .muon2
         check(Training.spikeChance(md, lr: .aggressive, state: sm, bonuses: sm.bonuses) == 0, "Stiefel Manifold L3 eliminates loss spikes on Muon² runs")
 
+        // 10. Research director & queue fixes (3.6.1)
+        for era in ["2017", "2020", "2022", "2026"] {
+            var set = NewGameSettings()
+            set.eraID = era
+            let rs = NewGame.create(set, seed: 901)
+            check(rs.researchQueue.count == 2, "NewGame(\(era)) starts with 2 queued techniques")
+            check(Set(rs.researchQueue) == rs.directorQueued, "NewGame(\(era)) marks initial picks as directorQueued")
+            check(Set(rs.researchQueue).count == rs.researchQueue.count, "NewGame(\(era)) has zero duplicate queue entries")
+            for q in rs.researchQueue {
+                check(!rs.researched.contains(q), "NewGame(\(era)) initial pick \(q) is not already researched")
+                if let item = ResearchCatalog.byID[q] {
+                    check(item.prereqs.allSatisfy { rs.researched.contains($0) }, "NewGame(\(era)) initial pick \(q) has all prereqs satisfied")
+                }
+            }
+        }
+
+        // 10b. Player pick jumps ahead of day-1 director picks, and focus change replaces day-1 picks immediately
+        var rq = NewGame.create(NewGameSettings(eraID: "2022"), seed: 902)
+        let initQueue = rq.researchQueue
+        rq.setResearchFocus(.safety)
+        check(rq.researchQueue != initQueue, "Changing focus on day 1 immediately replaces director picks")
+        check(Set(rq.researchQueue) == rq.directorQueued, "Replaced focus picks remain marked directorQueued")
+        let manualTarget = "auto_research"   // multi-hop locked tech in 2022 (tool_use -> agents -> continual_learning -> auto_research)
+        let baseline2022 = NewGame.create(NewGameSettings(eraID: "2022"), seed: 902)
+        let chain = ResearchLab.missingPrereqs(baseline2022, manualTarget) + [manualTarget]
+        let qErr = rq.queueResearch(manualTarget)
+        check(qErr == nil, "Queueing multi-hop locked tech (\(manualTarget)) succeeds")
+        check(chain.count >= 3, "\(manualTarget) in 2022 expands multi-hop prerequisites (got \(chain.count) total)")
+        check(Array(rq.researchQueue.prefix(chain.count)) == chain, "Player pick + prereqs jump to front ahead of director picks in dependency order")
+        check(chain.allSatisfy { !rq.directorQueued.contains($0) }, "Player pick + expanded prereqs are player-owned")
+        check(Set(rq.researchQueue).count == rq.researchQueue.count, "Queue has zero duplicates after topological expansion")
+
+        // 10c. Moving a dependent above its prerequisite is blocked
+        if chain.count >= 2 {
+            let parent = chain[chain.count - 1]
+            let pre = chain[chain.count - 2]
+            check(rq.moveResearchBlocker(parent, by: -1) != nil, "Cannot move \(parent) ahead of prerequisite \(pre)")
+            check(rq.moveResearchBlocker(pre, by: 1) != nil, "Cannot move prerequisite \(pre) behind dependent \(parent)")
+        }
+
+        // 10d. prioritizeResearch pulls any tech + prereqs directly to #1
+        var rp = NewGame.create(NewGameSettings(eraID: "2022"), seed: 903)
+        _ = rp.queueResearch("gqa")
+        let pErr = rp.prioritizeResearch("reasoning_rl")
+        check(pErr == nil, "prioritizeResearch succeeds")
+        check(rp.researchQueue.first == "reasoning_rl" || GameState.needs("reasoning_rl", rp.researchQueue.first ?? ""),
+              "prioritizeResearch places target or its earliest prereq at #1")
+
+        // 10e. Director never hijacks actively-progressing slot #0 mid-progress (even under .cheapest)
+        var lockState = NewGame.create(NewGameSettings(eraID: "2022"), seed: 904)
+        lockState.setResearchFocus(.cheapest)
+        let activeHead = lockState.researchQueue[0]
+        lockState.researchProgress[activeHead] = 5.0
+        // Inject a much cheaper director entry at slot 1 and verify slot 0 stays locked
+        lockState.researched.remove("activation_ckpt")
+        lockState.researchQueue.append("activation_ckpt")
+        lockState.directorQueued.insert("activation_ckpt")
+        ResearchLab.sortDirectorEntries(&lockState)
+        check(lockState.researchQueue.first == activeHead, "sortDirectorEntries never displaces actively-progressing slot #0")
+
+        // 10f. Priority order preserved for focused modes (director doesn't invert #1 pick behind cheaper #2)
+        var emptyPrio = NewGame.create(NewGameSettings(eraID: "2026"), seed: 905)
+        emptyPrio.setResearchFocus(.capability)
+        emptyPrio.researchQueue = []
+        emptyPrio.directorQueued = []
+        let top1 = ResearchLab.pick(emptyPrio)
+        ResearchLab.fillQueue(&emptyPrio)
+        check(emptyPrio.researchQueue.first == top1, "fillQueue keeps top-scored focus pick at #0 instead of re-sorting by cheapest")
+
+        // 10g. Clear player / auto queue actions
+        var cq = NewGame.create(NewGameSettings(eraID: "2022"), seed: 906)
+        _ = cq.queueResearch("reasoning_rl")
+        cq.clearPlayerResearchQueue()
+        check(!cq.researchQueue.contains("reasoning_rl") && !cq.directorQueued.isEmpty, "clearPlayerResearchQueue drops player picks and keeps director picks")
+        cq.autoResearch = false
+        cq.clearAutoResearchQueue()
+        check(cq.researchQueue.isEmpty && cq.directorQueued.isEmpty, "clearAutoResearchQueue removes remaining director picks cleanly")
+
+        // 11. Late-game simulation & derived performance check (3.6.1)
+        var perfState = NewGame.create(NewGameSettings(eraID: "2026"), seed: 907)
+        for _ in 0..<180 { Sim.advanceDay(&perfState); perfState.decisions.removeAll() }
+        let t0 = Date()
+        for _ in 0..<60 { Sim.advanceDay(&perfState); perfState.decisions.removeAll() }
+        let simMs = Date().timeIntervalSince(t0) * 1000.0 / 60.0
+        print(String(format: "  PERF: late-game Sim.advanceDay avg = %.2f ms/day", simMs))
+        check(simMs < 25.0, "Late-game daily simulation stays fast (<25 ms/day, got \(String(format: "%.2f", simMs)) ms)")
+
         print(failures == 0 ? "=== ALL v3.6 CHECKS PASSED ===" : "=== v3.6 CHECKS FAILED: \(failures) ===")
         return failures == 0 ? 0 : 1
     }

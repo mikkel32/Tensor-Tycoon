@@ -53,7 +53,7 @@ enum Finance {
         let anchor = s.valuation > 0 && !s.isPublic ? min((s.valuation * v).squareRoot(), s.valuation * 8) : v
         var pre = anchor * s.rng.range(0.85, 1.2) * (strategic ? 1.15 : 1) * max(0.6, 1 + s.traits.valuation) * Board.valuationFactor(s) * HQ.investorFactor(s, value: anchor)
             * Crises.roundFactor(s)
-        if s.valuation > 0 && !s.isPublic { pre = min(pre, s.valuation * 6) }   // 3.8: no round re-prices a company more than 6× in one go
+        if s.valuation > 0 && !s.isPublic { pre = min(pre, s.valuation * 5.8) }   // 3.8: no round re-prices a company more than ~6× in one go (even after intra-month drift)
         pre = max(pre, 2_000_000)
         let f = s.raiseFraction
         let cap = maxRaise(s.year) * s.rng.range(0.5, 1.0) * Crises.roundFactor(s)

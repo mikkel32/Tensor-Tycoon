@@ -14,7 +14,7 @@ struct DataView: View {
 
     var body: some View {
         let s = store.game
-        let b = s.bonuses
+        let b = store.derived.bonuses
         let active = s.dataSources.compactMap { DataCatalog.byID[$0] }
         let tokens = Physics.availableTokensT(s.dataSources.sorted(), y: s.year, bonuses: b) + DataEconomy.extraUniqueT(s)
         let risk = active.reduce(0) { $0 + $1.legalRisk } + Double(s.dataEco.holdings.filter { $0.active && $0.quality.provenance < 0.5 }.count) * 0.2
@@ -407,7 +407,7 @@ private struct SyntheticCard: View {
         let models = s.models.filter { !$0.preview }.sorted { $0.c > $1.c }
         Card {
             CardHeader("Generate validated synthetic data", symbol: "wand.and.stars", subtitle: "Your own models write training data. Its quality is capped by how good the model is in that domain, it can't teach a design more than its generator knows, its value in a domain approaches but never passes half of your real data's, and the more you generate the more it repeats itself. Past ~40% of the corpus (counting the Model Lab's synthetic slider), model collapse sets in.")
-            if !s.bonuses.has(.syntheticData) {
+            if !store.derived.bonuses.has(.syntheticData) {
                 Text("Research Synthetic Data Pipelines to generate data with your models.").font(.callout).foregroundStyle(.secondary)
             } else if models.isEmpty {
                 Text("Train a model first.").font(.callout).foregroundStyle(.secondary)
@@ -447,7 +447,7 @@ private struct SyntheticCard: View {
             ForEach(s.dataEco.synth) { j in
                 Text("\(j.modelName): \(Fmt.tokens(j.tokensT)) of \(j.focus.label.lowercased()), ready \(j.done.gameShort)").font(.caption).foregroundStyle(.secondary)
             }
-            let held = Self.heldSynthetic(s)
+            let held = Self.heldSynthetic(s, bonuses: store.derived.bonuses)
             if held.tokensT > 0 {
                 Text(Self.heldLine(held)).font(.caption)
                     .foregroundStyle(held.share > DataEconomy.collapseStart ? Tone.warning.color : Color.secondary)
@@ -470,11 +470,11 @@ private struct SyntheticCard: View {
     }
 
     /// Synthetic data held (unique tokens) and its share of the corpus before the Model Lab's slider.
-    static func heldSynthetic(_ s: GameState) -> (tokensT: Double, share: Double) {
+    static func heldSynthetic(_ s: GameState, bonuses: ResearchBonuses? = nil) -> (tokensT: Double, share: Double) {
         let active = s.dataEco.holdings.filter(\.active)
         let syn = active.filter(\.synthetic).reduce(0) { $0 + $1.tokensT * (1 - $1.quality.duplication) }
         let heldReal = active.filter { !$0.synthetic && $0.kind.isText }.reduce(0) { $0 + $1.tokensT * (1 - $1.quality.duplication) }
-        let real = max(1e-9, Physics.availableTokensT(s.dataSources.sorted(), y: s.year, bonuses: s.bonuses) + heldReal)
+        let real = max(1e-9, Physics.availableTokensT(s.dataSources.sorted(), y: s.year, bonuses: bonuses ?? s.bonuses) + heldReal)
         return (syn, syn / (real + syn))
     }
 

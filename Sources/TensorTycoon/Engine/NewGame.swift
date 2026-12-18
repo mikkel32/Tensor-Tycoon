@@ -80,10 +80,6 @@ enum NewGame {
             s.researched.insert(r.id)
         }
         Competitors.assignExotics(&s)
-        // Sensible first research picks
-        let firstPicks = ResearchCatalog.core.filter { !s.researched.contains($0.id) && $0.category != .frontier }
-            .sorted { $0.year < $1.year }.prefix(2).map(\.id)
-        s.researchQueue = Array(firstPicks)
 
         // Historic events already in the past are not replayed (but recent ones show as news).
         for e in EventCatalog.historical where e.date < start {
@@ -191,8 +187,10 @@ enum NewGame {
         if settings.doctrine == .open { s.publication = .open }
         if settings.doctrine == .hardware {
             s.researched.insert("custom_silicon")
-            s.researchQueue.removeAll { $0 == "custom_silicon" }
         }
+        // Sensible first research picks — chosen after core, capabilityTech and doctrine research are populated,
+        // and marked director-owned so player picks always jump ahead of them and changing focus works on day one.
+        ResearchLab.fillQueue(&s)
         if publicStart {
             PublicProgram.found(&s, mandate: settings.publicMandate)
             // The first candidate pool is drawn before the programme is activated; public appointments never carry equity.

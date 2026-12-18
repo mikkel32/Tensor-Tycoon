@@ -23,9 +23,11 @@ struct ModelsView: View {
                                    actionTitle: "Open Model Lab") { store.open(.lab) }
                 }
             }
-            ForEach(models) { m in
-                ModelCard(model: m, state: s)
-                    .overlay(RoundedRectangle(cornerRadius: Theme.corner).strokeBorder(Color.accentColor, lineWidth: m.id == focus ? 2 : 0))
+            LazyVStack(spacing: Theme.gap) {
+                ForEach(models) { m in
+                    ModelCard(model: m, state: s)
+                        .overlay(RoundedRectangle(cornerRadius: Theme.corner).strokeBorder(Color.accentColor, lineWidth: m.id == focus ? 2 : 0))
+                }
             }
         }
         .onDisappear { store.focusModelID = nil }
@@ -227,7 +229,7 @@ private struct ModelCard: View {
 
     @ViewBuilder
     private func servingPanel(_ m: AIModel, _ s: GameState) -> some View {
-        let b = s.bonuses
+        let b = store.derived.bonuses
         let pools = store.derived.pools
         let load = m.capacityTokensDay > 0 ? m.demandTokensDay / m.capacityTokensDay : 0
         let dailyCost = m.deployments.reduce(0.0) { acc, d in acc + (HardwareCatalog.get(d.accelID).map { Economy.chipDailyCost($0, count: d.chips, state: s) } ?? 0) }
@@ -514,7 +516,7 @@ private struct DeploymentRow: View {
     @State private var confirmStop = false
 
     var body: some View {
-        let b = state.bonuses
+        let b = store.derived.bonuses
         let k = Physics.chipsPerReplica(model, accel: accel, precision: model.servingPrecision, bonuses: b)
         let tps = Physics.tps(model, accel: accel, precision: model.servingPrecision, bonuses: b)
         let cap = Physics.capacity(model, deployment: dep, bonuses: b)
@@ -522,7 +524,7 @@ private struct DeploymentRow: View {
         let maxReplicas = (dep.chips + free + leased) / k
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Photo(key: accel.image).frame(width: 46, height: 32).clipShape(.rect(cornerRadius: 6)).acceleratorPhotoLabel(accel)
+                Photo(key: accel.image, size: .icon).frame(width: 46, height: 32).clipShape(.rect(cornerRadius: 6)).acceleratorPhotoLabel(accel)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("\(Fmt.int(dep.chips))× \(accel.name)").font(.callout.weight(.semibold))
                     Text("\(k) chip\(k == 1 ? "" : "s") per replica · \(dep.chips / k) replicas · \(Int(tps)) tok/s · \(Fmt.count(cap))/day")
@@ -566,7 +568,7 @@ private struct DeploymentRow: View {
 
     /// Removing these chips leaves the model with no working replica somewhere it matters.
     private var goesDark: Bool {
-        let others = model.deployments.filter { $0.accelID != accel.id }.contains { Physics.capacity(model, deployment: $0, bonuses: state.bonuses) > 0 }
+        let others = model.deployments.filter { $0.accelID != accel.id }.contains { Physics.capacity(model, deployment: $0, bonuses: store.derived.bonuses) > 0 }
         return !others && (model.api || state.chatModelID == model.id || state.agentModelID == model.id || state.deals.contains { $0.active && $0.modelID == model.id })
     }
 

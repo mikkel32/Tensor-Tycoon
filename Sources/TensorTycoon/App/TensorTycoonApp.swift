@@ -58,32 +58,32 @@ struct TensorTycoonApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Main Menu") { store.quitToMenu() }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
-                    .disabled(store.state == nil)
+                    .disabled(!store.hasGame)
             }
             CommandMenu("Game") {
                 Button("Go to…") { store.showPalette = true }
                     .keyboardShortcut("k")
-                    .disabled(store.state == nil)
+                    .disabled(!store.hasGame)
                 Button("Save Game") { store.save(force: true); store.show("Game saved") }
                     .keyboardShortcut("s")
-                    .disabled(store.state == nil)
+                    .disabled(!store.hasGame)
                 Divider()
                 Button(store.speed == 0 ? "Play" : "Pause") { store.togglePause() }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
-                    .disabled(store.state == nil)
+                    .disabled(!store.hasGame)
                 ForEach(1..<GameStore.speeds.count, id: \.self) { i in
                     Button("Speed \(GameStore.speeds[i].label)") { store.setSpeed(i) }
                         .keyboardShortcut(KeyEquivalent(Character("\(i)")), modifiers: .command)
-                        .disabled(store.state == nil)
+                        .disabled(!store.hasGame)
                 }
                 Button("Advance One Day") { store.step() }
                     .keyboardShortcut(.rightArrow, modifiers: .command)
-                    .disabled(store.state == nil)
+                    .disabled(!store.hasGame)
             }
             CommandGroup(replacing: .help) {
                 Button("Tensor Tycoon Help & Glossary") { store.open(.help) }
                     .keyboardShortcut("?", modifiers: .command)
-                    .disabled(store.state == nil)
+                    .disabled(!store.hasGame)
                 // Works without a game: the licences travel with the app, not with a save.
                 Button("Photo Credits") { store.openPhotoCredits() }
             }

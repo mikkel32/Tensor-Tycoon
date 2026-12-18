@@ -122,7 +122,7 @@ struct BriefingSheet: View {
             .padding(16)
         }
         .frame(width: 680, height: 640)
-        .onAppear { store.mutate { $0.markBriefingSeen(b.id) } }
+        .onAppear { if !b.seen { store.mutateUI { $0.markBriefingSeen(b.id) } } }
     }
 
     @ViewBuilder

@@ -8,7 +8,7 @@ struct RootView: View {
         @Bindable var updater = updater
         @Bindable var store = store
         ZStack(alignment: .bottom) {
-            if store.state != nil {
+            if store.hasGame {
                 GameShell()
             } else {
                 MainMenuView()
@@ -38,9 +38,9 @@ struct RootView: View {
 // MARK: - Game shell
 
 /// The one sheet the shell shows, most important first: a decision that can't wait, an inbox offer you opened,
-/// a finished run's report, a briefing.
-enum ShellSheet: Identifiable {
-    case decision(Decision)
+/// a finished run's report, a briefing. Stores only IDs so `GameShell` never observes `store.state` on normal ticks.
+enum ShellSheet: Identifiable, Equatable {
+    case decision(UUID)
     case palette
     case era
     case report(UUID)
@@ -49,7 +49,7 @@ enum ShellSheet: Identifiable {
 
     var id: String {
         switch self {
-        case .decision(let d): "decision-\(d.id)"
+        case .decision(let id): "decision-\(id)"
         case .palette: "palette"
         case .era: "era"
         case .report(let id): "report-\(id)"
@@ -63,12 +63,11 @@ struct GameShell: View {
     @Environment(GameStore.self) private var store
 
     var body: some View {
-        @Bindable var store = store
         NavigationSplitView {
             Sidebar()
                 .navigationSplitViewColumnWidth(min: 210, ideal: 230, max: 280)
         } detail: {
-            if store.state != nil {
+            if store.hasGame {
                 ScreenRouter(screen: store.screen)
                     .id(store.screen)
                     .overlay(alignment: .topTrailing) {
@@ -80,9 +79,11 @@ struct GameShell: View {
         .toolbar(removing: .title)
         .sheet(item: Binding(get: { sheet }, set: { new in if new == nil { dismissed() } })) { item in
             switch item {
-            case .decision(let d):
-                DecisionSheet(decision: d)
-                    .interactiveDismissDisabled(Alerts.isUrgent(d))
+            case .decision(let id):
+                if let d = store.state?.decisions.first(where: { $0.id == id }) {
+                    DecisionSheet(decision: d)
+                        .interactiveDismissDisabled(Alerts.isUrgent(d))
+                }
             case .palette:
                 CommandPalette()
             case .era:
@@ -95,13 +96,13 @@ struct GameShell: View {
                 LaunchReportSheet(recordID: id)   // 3.7
             }
         }
-        .sheet(isPresented: Binding(get: { store.state?.gameOver != nil }, set: { _ in })) {
+        .sheet(isPresented: Binding(get: { store.isGameOver }, set: { _ in })) {
             EpilogueSheet()   // 3.9: the epilogue replaces the plain game-over card
                 .interactiveDismissDisabled()
         }
         .overlay {
             // 3.4: a landmark first's moment, oldest first.
-            if let id = store.state?.ceremonies.first, let first = store.state?.trainingFirsts.first(where: { $0.id == id }) {
+            if let id = store.activeCeremonyID, let first = store.state?.trainingFirsts.first(where: { $0.id == id }) {
                 FirstCeremony(first: first) { store.mutate { $0.ceremonies.removeAll { $0 == id } } }
                     .transition(.opacity)
             }
@@ -109,10 +110,10 @@ struct GameShell: View {
     }
 
     private var sheet: ShellSheet? {
-        guard let s = store.state, s.gameOver == nil else { return nil }
-        if let d = s.decisions.first(where: Alerts.isUrgent) { return .decision(d) }
+        guard store.hasGame, !store.isGameOver else { return nil }
+        if let urgentID = store.urgentDecisionID { return .decision(urgentID) }
         if store.showPalette { return .palette }
-        if let id = store.openDecisionID, let d = s.decisions.first(where: { $0.id == id }) { return .decision(d) }
+        if let id = store.openDecisionID { return .decision(id) }
         if store.showEraIntro { return .era }
         if let r = store.reportRunID { return .report(r) }
         if let b = store.briefingID { return .briefing(b) }
@@ -123,7 +124,8 @@ struct GameShell: View {
     /// The player closed the sheet (Escape or a Close button): forget what it showed.
     private func dismissed() {
         switch sheet {
-        case .decision(let d): if !Alerts.isUrgent(d) { store.openDecisionID = nil }
+        case .decision(let id):
+            if store.urgentDecisionID != id { store.openDecisionID = nil }
         case .palette: store.showPalette = false
         case .era: store.showEraIntro = false
         case .report: store.reportRunID = nil
@@ -201,17 +203,19 @@ struct Sidebar: View {
     @Environment(GameStore.self) private var store
 
     var body: some View {
-        if let s = store.state { list(s) }
+        if store.hasGame {
+            list(store.sidebar)
+        }
     }
 
-    private func list(_ s: GameState) -> some View {
+    private func list(_ sb: SidebarSnapshot) -> some View {
         @Bindable var store = store
         return List(selection: $store.screen) {
             HStack(spacing: 10) {
-                CompanyLogo(symbol: s.logoSymbol, color: Theme.logoColor(s.logoColor), size: 34)
+                CompanyLogo(symbol: sb.logoSymbol, color: Theme.logoColor(sb.logoColor), size: 34)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(s.companyName).font(.headline).lineLimit(1)
-                    Text("CEO \(s.founderName)").font(.caption).foregroundStyle(.secondary)
+                    Text(sb.companyName).font(.headline).lineLimit(1)
+                    Text("CEO \(sb.founderName)").font(.caption).foregroundStyle(.secondary)
                 }
             }
             .padding(.vertical, 6)
@@ -219,18 +223,19 @@ struct Sidebar: View {
 
             ForEach(Screen.sections, id: \.0) { section in
                 Section(section.0) {
-                    ForEach(section.1.filter { $0.shown(in: s) }) { screen in
+                    ForEach(section.1.filter { shown($0, isPublic: sb.isPublicProgram) }) { screen in
+                        let count = sb.badges[screen] ?? 0
                         if screen == .publicFunding {
                             // 3.10: the government's money tab is lit in purple.
                             Label(screen.title, systemImage: screen.symbol)
                                 .foregroundStyle(.purple).fontWeight(.semibold)
                                 .listItemTint(.purple)
                                 .listRowBackground(RoundedRectangle(cornerRadius: 6).fill(Color.purple.opacity(0.16)).padding(.horizontal, 6))
-                                .badge(badge(for: screen, s))
+                                .badge(count)
                                 .tag(screen)
                         } else {
                             Label(screen.title, systemImage: screen.symbol)
-                                .badge(badge(for: screen, s))
+                                .badge(count)
                                 .tag(screen)
                         }
                     }
@@ -240,34 +245,11 @@ struct Sidebar: View {
         .listStyle(.sidebar)
     }
 
-    private func badge(for screen: Screen, _ s: GameState) -> Int {
+    private func shown(_ screen: Screen, isPublic: Bool) -> Bool {
         switch screen {
-        case .news: s.unreadNews
-        case .dashboard: s.decisions.filter { !Alerts.isUrgent($0) }.count + s.briefings.prefix(1).filter { !$0.seen }.count
-        case .publicProgram: s.publicProgram.probation ? 1 : s.decisions.filter { $0.kind == "public_review" }.count
-        case .publicFunding: Commissions.open(s).count + GovRequests.open(s).filter { GameCalendar.daysBetween(s.date, $0.due) < 30 }.count
-        case .rivals: s.rumors.prefix(30).filter { $0.kind == "imminent" && GameCalendar.daysBetween($0.date, s.date) <= 10 }.count
-        case .training: s.runs.filter { $0.status == .running || $0.status == .postTraining }.count
-        case .models: s.models.filter { !$0.released && !$0.retired }.count
-        case .market: s.deals.filter { !$0.active }.count
-        case .funding: s.raiseOffers.count
-        case .research: (s.researchQueue.isEmpty && !s.autoResearch) || s.signatureLevel == 0 ? 1 : 0
-        case .rsi: s.rsiRuns.filter { $0.status == .running }.count
-        case .swarms: s.swarms.filter { !$0.paused }.count
-        case .strategy: s.culturePoints
-        case .security: s.bills.filter { $0.stance == 0 }.count
-        case .xeno: s.alienArchs.reduce(0) { $0 + $1.offers.count } + s.decisions.filter { $0.kind == "xeno_anomaly" || $0.kind == "alien_errata" }.count
-        case .silicon: s.chipProjects.filter { !$0.done }.count
-        case .partners: s.partnerships.count
-        case .advancedProjects: s.advanced.programmes.filter { $0.status == .active && $0.stage == .award }.count   // 3.5: waiting for a team
-        case .corporate: s.decisions.filter { $0.kind.hasPrefix("corp_") }.count   // 3.5
-        case .semiconductors: s.decisions.filter { Semis.kinds.contains($0.kind) }.count   // 3.5
-        case .science: Science.pending(s).count   // 3.6
-        case .families: s.families.jobs.filter(\.paused).count   // 3.5: model families
-        case .govContracts: GovMarket.badge(s)   // 3.9
-        case .government: s.decisions.filter { $0.kind.hasPrefix(GovRelations.prefix) }.count   // 3.9
-        case .challenges: s.challenges.editions.filter { $0.status == .open }.count   // 3.9: entries open
-        default: 0
+        case .publicProgram, .publicFunding: isPublic
+        case .funding: !isPublic
+        default: true
         }
     }
 }
@@ -277,17 +259,13 @@ struct GameToolbar: ToolbarContent {
     @Environment(Updater.self) private var updater
 
     var body: some ToolbarContent {
-        // Optional reads: the toolbar can be re-evaluated while the window tears down after quitting to the menu.
-        let s = store.state
-        let cash = s?.cash ?? 0
-        let credits = s?.cloudCredits ?? 0
+        let tb = store.toolbar
         ToolbarItem(placement: .navigation) {
             HStack(spacing: 8) {
                 Image(systemName: "calendar")
                     .foregroundStyle(.secondary)
-                Text(s?.date.gameLong ?? "")
+                Text(tb.dateText)
                     .font(.headline.monospacedDigit())
-                    .contentTransition(.numericText())
             }
             .padding(.horizontal, 8)
         }
@@ -332,12 +310,12 @@ struct GameToolbar: ToolbarContent {
         ToolbarItem(placement: .primaryAction) { AlertsToolbarButton() }
         ToolbarItem(placement: .primaryAction) {
             HStack(spacing: 14) {
-                ToolbarStat(label: "Cash", value: Fmt.money(cash), tint: cash < 0 ? .red : .primary)
-                if credits > 0 {
-                    ToolbarStat(label: "Credits", value: Fmt.money(credits), tint: .teal)
+                ToolbarStat(label: "Cash", value: tb.cashText, tint: tb.cashNegative ? .red : .primary)
+                if let credits = tb.creditsText {
+                    ToolbarStat(label: "Credits", value: credits, tint: .teal)
                 }
-                ToolbarStat(label: "Run-rate", value: Fmt.money(store.derived.runRate), tint: .primary)
-                ToolbarStat(label: "Valuation", value: Fmt.money(s?.valuation ?? 0), tint: .primary)
+                ToolbarStat(label: "Run-rate", value: tb.runRateText, tint: .primary)
+                ToolbarStat(label: "Valuation", value: tb.valuationText, tint: .primary)
             }
             .padding(.horizontal, 8)
         }
@@ -364,7 +342,6 @@ struct ToolbarStat: View {
         VStack(alignment: .trailing, spacing: 0) {
             Text(label).font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).textCase(.uppercase)
             Text(value).font(.callout.weight(.semibold).monospacedDigit()).foregroundStyle(tint)
-                .contentTransition(.numericText())
         }
     }
 }

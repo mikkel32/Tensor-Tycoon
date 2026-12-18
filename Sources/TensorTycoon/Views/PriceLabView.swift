@@ -66,7 +66,7 @@ struct PriceLabCard: View {
 
     private func refresh() {
         let s = state
-        let snap = Market.snapshot(s)
+        let snap = store.derived.snapshot
         reach = Commercial.reachValue(s, snap)
         if s.chatModelID != nil {
             let wtp = Market.chatWTP(s)

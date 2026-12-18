@@ -164,7 +164,9 @@ struct Page<Content: View>: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
+            // Non-lazy top-level stack prevents macOS SwiftUI variable-height scroll-thumb jumps and nested-Lazy thrashing;
+            // long repeating lists inside screens (Hardware Store, News, Research grid, Models, Benchmarks) manage their own LazyVGrid/LazyVStack.
+            VStack(alignment: .leading, spacing: 18) {
                 PageHeader(title: title, subtitle: subtitle, screen: screen)
                 content
             }
@@ -294,7 +296,7 @@ struct HeroBanner<Overlay: View>: View {
     private var credit: String { ImageLibrary.tooltip(image, illustrative: illustrative) }
 
     var body: some View {
-        Photo(key: image, thumb: false)
+        Photo(key: image, thumb: false, size: .banner)
             .frame(maxWidth: .infinity)
             .frame(height: height)
             .overlay {
@@ -333,16 +335,28 @@ struct EqualColumns: Layout {
     var spacing: CGFloat = Theme.gap
     var maxColumns: Int = 6
 
+    struct Cache {
+        var width: CGFloat = -1
+        var count: Int = -1
+        var cols: Int = 1
+        var colWidth: CGFloat = 0
+        var rows: [CGFloat] = []
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
     private func columns(_ width: CGFloat, _ count: Int) -> Int {
         guard count > 0 else { return 1 }
         let fit = Int(((width + spacing) / (minWidth + spacing)).rounded(.down))
         return max(1, min(fit, maxColumns, count))
     }
 
-    private func layout(_ width: CGFloat, _ subviews: Subviews) -> (cols: Int, colWidth: CGFloat, rows: [CGFloat]) {
+    private func compute(_ width: CGFloat, _ subviews: Subviews, cache: inout Cache) {
+        if abs(cache.width - width) < 0.5 && cache.count == subviews.count { return }
         let cols = columns(width, subviews.count)
         let colWidth = max(0, (width - spacing * CGFloat(cols - 1)) / CGFloat(cols))
         var rows: [CGFloat] = []
+        rows.reserveCapacity((subviews.count + cols - 1) / cols)
         var i = 0
         while i < subviews.count {
             var h: CGFloat = 0
@@ -352,27 +366,27 @@ struct EqualColumns: Layout {
             rows.append(h)
             i += cols
         }
-        return (cols, colWidth, rows)
+        cache = Cache(width: width, count: subviews.count, cols: cols, colWidth: colWidth, rows: rows)
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let ideal = max(0, CGFloat(min(subviews.count, maxColumns)) * (minWidth + spacing) - spacing)
         let proposed = proposal.width ?? ideal
         let width = proposed.isFinite ? proposed : ideal
-        let l = layout(width, subviews)
-        let height = l.rows.reduce(0, +) + spacing * CGFloat(max(0, l.rows.count - 1))
+        compute(width, subviews, cache: &cache)
+        let height = cache.rows.reduce(0, +) + spacing * CGFloat(max(0, cache.rows.count - 1))
         return CGSize(width: width, height: height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let l = layout(bounds.width, subviews)
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        compute(bounds.width, subviews, cache: &cache)
         var y = bounds.minY
-        for (r, h) in l.rows.enumerated() {
-            for c in 0..<l.cols {
-                let i = r * l.cols + c
+        for (r, h) in cache.rows.enumerated() {
+            for c in 0..<cache.cols {
+                let i = r * cache.cols + c
                 guard i < subviews.count else { break }
-                subviews[i].place(at: CGPoint(x: bounds.minX + CGFloat(c) * (l.colWidth + spacing), y: y), anchor: .topLeading,
-                                  proposal: ProposedViewSize(width: l.colWidth, height: h))
+                subviews[i].place(at: CGPoint(x: bounds.minX + CGFloat(c) * (cache.colWidth + spacing), y: y), anchor: .topLeading,
+                                  proposal: ProposedViewSize(width: cache.colWidth, height: h))
             }
             y += h + spacing
         }
@@ -435,7 +449,6 @@ struct StatTile: View {
                 .font(TypeRamp.metric)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-                .contentTransition(.numericText())
             if let detail {
                 Text(detail).font(TypeRamp.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -470,7 +483,6 @@ struct MetricTile: View {
                         Text(label).font(TypeRamp.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Text(value).font(TypeRamp.metricSmall).foregroundStyle(tint).lineLimit(1).minimumScaleFactor(0.6)
-                        .contentTransition(.numericText())
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -479,7 +491,6 @@ struct MetricTile: View {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     if let symbol { Image(systemName: symbol).font(.caption).foregroundStyle(tint).accessibilityHidden(true) }
                     Text(value).font(TypeRamp.metricSmall).lineLimit(1).minimumScaleFactor(0.6)
-                        .contentTransition(.numericText())
                     Text(label).font(TypeRamp.micro).foregroundStyle(.secondary).lineLimit(1)
                 }
                 .padding(10)
@@ -600,16 +611,18 @@ struct Meter: View {
     var height: CGFloat = 8
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(.quaternary)
-                Capsule().fill(tint.gradient)
-                    .frame(width: max(height, geo.size.width * clamp(value, 0, 1)))
-                    .opacity(value > 0 ? 1 : 0)
+        let frac = clamp(value, 0, 1)
+        Canvas { ctx, size in
+            let r = size.height / 2
+            let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: r)
+            ctx.fill(track, with: .color(Color.primary.opacity(0.10)))
+            if frac > 0 {
+                let w = min(size.width, max(size.height, size.width * frac))
+                let fill = Path(roundedRect: CGRect(x: 0, y: 0, width: w, height: size.height), cornerRadius: r)
+                ctx.fill(fill, with: .color(tint))
             }
         }
         .frame(height: height)
-        .animation(.smooth, value: value)
         .accessibilityElement(children: .ignore)
         .accessibilityValue(Fmt.odds(value))
     }

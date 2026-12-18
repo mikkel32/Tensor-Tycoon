@@ -8,28 +8,23 @@ import SwiftUI
 /// from `WorldMap.snapshot`.
 struct WorldMapView: View {
     @Environment(GameStore.self) private var store
-    @State private var layers: Set<MapLayer>? = nil
-    @State private var flows = true
-    @State private var zones = WorldMapRender.zones
-    @State private var camera = WorldMapRender.camera ?? MapCamera.world
-    @State private var selected: String? = nil
     @State private var lastLook: Date? = nil
     @State private var looked = false
-    @State private var replayStart: Date? = nil
 
     static let replaySeconds = 12.0
 
     var body: some View {
         let s = store.game
         let snap = WorldMap.snapshot(s)
-        let shown = layers ?? Self.defaultLayers(s)
         Group {
             if WorldMapRender.offscreen {
                 // ImageRenderer doesn't draw scroll views: the render check lays the page out flat.
-                VStack(alignment: .leading, spacing: 18) { content(s, snap, shown) }.padding(Theme.pagePadding)
+                VStack(alignment: .leading, spacing: 18) {
+                    WorldMapContent(state: s, snap: snap, lastLook: lastLook)
+                }.padding(Theme.pagePadding)
             } else {
                 Page(title: "World Map", subtitle: "Where your lab lives and works, who you're racing and where the chips come from. Tap any pin for details; drag and pinch to explore.", screen: .worldMap) {
-                    content(s, snap, shown)
+                    WorldMapContent(state: s, snap: snap, lastLook: lastLook)
                 }
             }
         }
@@ -39,34 +34,11 @@ struct WorldMapView: View {
             lastLook = s.worldMap.lastLook
         }
         .onDisappear {
-            // Pins newer than this lose their "New" tag next time.
-            store.mutate { $0.worldMap.lastLook = $0.date }
+            // Pins newer than this lose their "New" tag next time; use mutateUI so leaving the map never stalls.
+            if store.game.worldMap.lastLook != store.game.date {
+                store.mutateUI { $0.worldMap.lastLook = $0.date }
+            }
         }
-    }
-
-    @ViewBuilder
-    private func content(_ s: GameState, _ snap: MapSnapshot, _ shown: Set<MapLayer>) -> some View {
-            MapKPIs(snap: snap)
-            Card(padding: Theme.Space.m) {
-                MapToolbar(layers: Binding(get: { shown }, set: { layers = $0 }), flows: $flows, zones: $zones, camera: $camera,
-                           replaying: replayStart != nil, counts: Self.counts(snap), fit: { fit(snap, shown) }, replay: startReplay)
-                MapStageHost(snap: snap, layers: shown, flows: flows, zones: zones, camera: $camera, selected: $selected,
-                             lastLook: lastLook, replayStart: replayStart, start: s.startDate, now: s.date,
-                             company: Theme.logoColor(s.logoColor))
-                MapLegend(snap: snap, layers: shown, flows: flows, zones: zones)
-            }
-            CardGrid(minWidth: 360, maxColumns: 2) {
-                MapExposureCard(snap: snap)
-                MapZonesCard(snap: snap, home: HQ.region(s), focus: { r in focus(WorldMapGeo.anchor(r), zoom: 2.2); zones = true })
-            }
-            CardGrid(minWidth: 360, maxColumns: 2) {
-                MapExpansionCard(state: s, hq: snap.hq, focus: { p in focus(p, zoom: 3) })
-                MapPlacesCard(snap: snap, select: { pin in
-                    layers = shown.union([pin.layer])
-                    focus(pin.point, zoom: 3)
-                    selected = pin.id
-                })
-            }
     }
 
     /// Government shows once you've worked with an agency; the rest from the start.
@@ -76,6 +48,47 @@ struct WorldMapView: View {
 
     static func counts(_ snap: MapSnapshot) -> [MapLayer: Int] {
         Dictionary(grouping: snap.pins, by: \.layer).mapValues { $0.filter(\.active).count }
+    }
+}
+
+/// Interactive map state lives below `WorldMapView` so panning, zooming, toggling layers, and selecting pins
+/// never re-evaluate `WorldMap.snapshot(s)`.
+private struct WorldMapContent: View {
+    @Environment(GameStore.self) private var store
+    let state: GameState
+    let snap: MapSnapshot
+    let lastLook: Date?
+    @State private var layers: Set<MapLayer>? = nil
+    @State private var flows = true
+    @State private var zones = WorldMapRender.zones
+    @State private var camera = WorldMapRender.camera ?? MapCamera.world
+    @State private var selected: String? = nil
+    @State private var replayStart: Date? = nil
+
+    var body: some View {
+        let s = state
+        let shown = layers ?? WorldMapView.defaultLayers(s)
+        MapKPIs(snap: snap)
+        Card(padding: Theme.Space.m) {
+            MapToolbar(layers: Binding(get: { shown }, set: { layers = $0 }), flows: $flows, zones: $zones, camera: $camera,
+                       replaying: replayStart != nil, counts: WorldMapView.counts(snap), fit: { fit(snap, shown) }, replay: startReplay)
+            MapStageHost(snap: snap, layers: shown, flows: flows, zones: zones, camera: $camera, selected: $selected,
+                         lastLook: lastLook, replayStart: replayStart, start: s.startDate, now: s.date,
+                         company: Theme.logoColor(s.logoColor))
+            MapLegend(snap: snap, layers: shown, flows: flows, zones: zones)
+        }
+        CardGrid(minWidth: 360, maxColumns: 2) {
+            MapExposureCard(snap: snap)
+            MapZonesCard(snap: snap, home: HQ.region(s), focus: { r in focus(WorldMapGeo.anchor(r), zoom: 2.2); zones = true })
+        }
+        CardGrid(minWidth: 360, maxColumns: 2) {
+            MapExpansionCard(state: s, hq: snap.hq, focus: { p in focus(p, zoom: 3) })
+            MapPlacesCard(snap: snap, select: { pin in
+                layers = shown.union([pin.layer])
+                focus(pin.point, zoom: 3)
+                selected = pin.id
+            })
+        }
     }
 
     private func focus(_ p: GeoPoint, zoom: Double) {
@@ -98,7 +111,7 @@ struct WorldMapView: View {
         replayStart = .now
         camera = .world
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(Self.replaySeconds + 1.5))
+            try? await Task.sleep(for: .seconds(WorldMapView.replaySeconds + 1.5))
             replayStart = nil
         }
     }
@@ -393,7 +406,8 @@ private struct MapStage: View, Animatable {
                     .lineLimit(1)
                     .fixedSize()
                     .padding(.horizontal, 5).padding(.vertical, 1.5)
-                    .background(.ultraThinMaterial, in: .capsule)
+                    .background(dark ? Color.black.opacity(0.76) : Color.white.opacity(0.88), in: .capsule)
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
                     .position(x: item.at.x, y: item.at.y + item.radius + 11)
                     .allowsHitTesting(false)
             }
@@ -543,8 +557,10 @@ private struct MapMotionLayer: View {
 
     var body: some View {
         let pulsing = placed.filter { $0.pin.building || $0.pin.kind == .rivalRun || $0.pin.kind == .alienFab || $0.pin.kind == .hq }
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: calm)) { tl in
-            let t = calm ? 0.35 : tl.date.timeIntervalSinceReferenceDate
+        let hasZones = zones.contains { !$0.targets.isEmpty }
+        let idle = calm || (flows.isEmpty && !hasZones && pulsing.isEmpty)
+        TimelineView(.animation(minimumInterval: 1 / 20, paused: idle)) { tl in
+            let t = idle ? 0.35 : tl.date.timeIntervalSinceReferenceDate
             Canvas { ctx, _ in
                 for f in flows { drawFlow(&ctx, f, t) }
                 for z in zones where !z.targets.isEmpty { for target in z.targets { drawArrow(&ctx, from: WorldMapGeo.anchor(z.region), to: WorldMapGeo.anchor(target), hits: z.hitsYou, t) } }
@@ -861,7 +877,8 @@ private struct MapZoneLabels: View {
             .font(.system(size: 10, weight: .bold))
             .foregroundStyle(z.hitsYou ? Color.red : (z.targets.isEmpty ? Color.secondary : Color.orange))
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(.ultraThinMaterial, in: .capsule)
+            .background(Color(nsColor: .windowBackgroundColor).opacity(0.84), in: .capsule)
+            .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.5))
             .position(proj.point(WorldMapGeo.anchor(z.region).offset(0, 4)))
             .allowsHitTesting(false)
         }
@@ -877,7 +894,8 @@ private struct MapReplayBadge: View {
             Text(date.gameMonth).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: .rect(cornerRadius: Theme.Radius.tile))
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.86), in: .rect(cornerRadius: Theme.Radius.tile))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile).strokeBorder(Theme.hairline, lineWidth: 0.5))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
         .padding(14)
         .allowsHitTesting(false)
@@ -895,7 +913,7 @@ private struct MapZoomControls: View {
             Divider().frame(width: 26)
             button("globe") { camera = .world }
         }
-        .background(.ultraThinMaterial, in: .rect(cornerRadius: Theme.Radius.control))
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.88), in: .rect(cornerRadius: Theme.Radius.control))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(Theme.hairline, lineWidth: 0.5))
     }
 

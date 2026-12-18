@@ -98,12 +98,22 @@ struct HallOfFame: Codable {
 
     // MARK: Storage (the app only; harnesses never touch it)
 
+    nonisolated(unsafe) private static var cachedStandard: HallOfFame? = nil
+
     static func load(_ defaults: UserDefaults = .standard) -> HallOfFame {
-        guard let data = defaults.data(forKey: key), let h = try? JSONDecoder().decode(HallOfFame.self, from: data) else { return HallOfFame() }
+        if defaults === UserDefaults.standard, let cached = cachedStandard { return cached }
+        let h: HallOfFame
+        if let data = defaults.data(forKey: key), let decoded = try? JSONDecoder().decode(HallOfFame.self, from: data) {
+            h = decoded
+        } else {
+            h = HallOfFame()
+        }
+        if defaults === UserDefaults.standard { cachedStandard = h }
         return h
     }
 
     func save(_ defaults: UserDefaults = .standard) {
+        if defaults === UserDefaults.standard { Self.cachedStandard = self }
         if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
     }
 

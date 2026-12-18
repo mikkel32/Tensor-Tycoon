@@ -16,6 +16,7 @@ struct Derived {
     var benchmarks: [Benchmark] = []
     var indexSet: [Benchmark] = []
     var board: [Leaderboard.Entry] = []
+    var labs: [Leaderboard.LabRow] = []
     var entryByID: [String: Leaderboard.Entry] = [:]
     var rankByID: [String: Int] = [:]
     /// Labs out of the race (acquired or bankrupt): they don't rank.
@@ -49,6 +50,7 @@ struct Derived {
         leases = s.leases.filter { $0.value > 0 }
         if let previous {
             board = previous.board
+            labs = previous.labs
             entryByID = previous.entryByID
             rankByID = previous.rankByID
             gone = previous.gone
@@ -61,6 +63,7 @@ struct Derived {
 
     mutating func rebuildIntelligence(_ s: GameState) {
         board = Leaderboard.entries(s, set: indexSet)
+        labs = Leaderboard.labs(board, state: s)
         gone = Leaderboard.goneLabs(s)
         entryByID.removeAll(keepingCapacity: true)
         rankByID.removeAll(keepingCapacity: true)
@@ -87,10 +90,105 @@ struct Derived {
     func entry(_ id: UUID) -> Leaderboard.Entry? { entryByID[id.uuidString] }
 }
 
+/// Equatable snapshot for the sidebar so ticks that don't change badges never redraw the sidebar list.
+struct SidebarSnapshot: Equatable {
+    var companyName = ""
+    var founderName = ""
+    var logoSymbol = "brain.head.profile"
+    var logoColor = 0
+    var isPublicProgram = false
+    var badges: [Screen: Int] = [:]
+
+    static func make(_ s: GameState) -> SidebarSnapshot {
+        var b: [Screen: Int] = [:]
+        if s.unreadNews > 0 { b[.news] = s.unreadNews }
+        let dash = s.decisions.filter { !Alerts.isUrgent($0) }.count + s.briefings.prefix(1).filter { !$0.seen }.count
+        if dash > 0 { b[.dashboard] = dash }
+        if s.isPublicProgram {
+            let pp = s.publicProgram.probation ? 1 : s.decisions.filter { $0.kind == "public_review" }.count
+            if pp > 0 { b[.publicProgram] = pp }
+            let pf = Commissions.open(s).count + GovRequests.open(s).filter { GameCalendar.daysBetween(s.date, $0.due) < 30 }.count
+            if pf > 0 { b[.publicFunding] = pf }
+        } else {
+            if !s.raiseOffers.isEmpty { b[.funding] = s.raiseOffers.count }
+        }
+        let rivals = s.rumors.prefix(30).filter { $0.kind == "imminent" && GameCalendar.daysBetween($0.date, s.date) <= 10 }.count
+        if rivals > 0 { b[.rivals] = rivals }
+        let train = s.runs.filter { $0.status == .running || $0.status == .postTraining }.count
+        if train > 0 { b[.training] = train }
+        let models = s.models.filter { !$0.released && !$0.retired }.count
+        if models > 0 { b[.models] = models }
+        let deals = s.deals.filter { !$0.active }.count
+        if deals > 0 { b[.market] = deals }
+        if (s.researchQueue.isEmpty && !s.autoResearch) || s.signatureLevel == 0 { b[.research] = 1 }
+        let rsi = s.rsiRuns.filter { $0.status == .running }.count
+        if rsi > 0 { b[.rsi] = rsi }
+        let sw = s.swarms.filter { !$0.paused }.count
+        if sw > 0 { b[.swarms] = sw }
+        if s.culturePoints > 0 { b[.strategy] = s.culturePoints }
+        let bills = s.bills.filter { $0.stance == 0 }.count
+        if bills > 0 { b[.security] = bills }
+        let xeno = s.alienArchs.reduce(0) { $0 + $1.offers.count } + s.decisions.filter { $0.kind == "xeno_anomaly" || $0.kind == "alien_errata" }.count
+        if xeno > 0 { b[.xeno] = xeno }
+        let sil = s.chipProjects.filter { !$0.done }.count
+        if sil > 0 { b[.silicon] = sil }
+        if !s.partnerships.isEmpty { b[.partners] = s.partnerships.count }
+        let adv = s.advanced.programmes.filter { $0.status == .active && $0.stage == .award }.count
+        if adv > 0 { b[.advancedProjects] = adv }
+        let corp = s.decisions.filter { $0.kind.hasPrefix("corp_") }.count
+        if corp > 0 { b[.corporate] = corp }
+        let semi = s.decisions.filter { Semis.kinds.contains($0.kind) }.count
+        if semi > 0 { b[.semiconductors] = semi }
+        let sci = Science.pending(s).count
+        if sci > 0 { b[.science] = sci }
+        let fam = s.families.jobs.filter(\.paused).count
+        if fam > 0 { b[.families] = fam }
+        let govM = GovMarket.badge(s)
+        if govM > 0 { b[.govContracts] = govM }
+        let govR = s.decisions.filter { $0.kind.hasPrefix(GovRelations.prefix) }.count
+        if govR > 0 { b[.government] = govR }
+        let chal = s.challenges.editions.filter { $0.status == .open }.count
+        if chal > 0 { b[.challenges] = chal }
+        return SidebarSnapshot(companyName: s.companyName, founderName: s.founderName,
+                               logoSymbol: s.logoSymbol, logoColor: s.logoColor,
+                               isPublicProgram: s.isPublicProgram, badges: b)
+    }
+}
+
+/// Equatable snapshot for the toolbar so toolbar items don't observe the entire `GameState`.
+struct ToolbarSnapshot: Equatable {
+    var dateText = ""
+    var cashText = "$0"
+    var cashNegative = false
+    var creditsText: String? = nil
+    var runRateText = "$0"
+    var valuationText = "$0"
+    var unreadAlerts = 0
+
+    static func make(_ s: GameState, runRate: Double) -> ToolbarSnapshot {
+        ToolbarSnapshot(dateText: s.date.gameLong,
+                        cashText: Fmt.money(s.cash),
+                        cashNegative: s.cash < 0,
+                        creditsText: s.cloudCredits > 0 ? Fmt.money(s.cloudCredits) : nil,
+                        runRateText: Fmt.money(runRate),
+                        valuationText: Fmt.money(s.valuation),
+                        unreadAlerts: s.alerts.reduce(0) { $0 + ($1.seen ? 0 : 1) })
+    }
+}
+
 @MainActor
 @Observable
 final class GameStore {
     var state: GameState?
+    /// Fine-grained chrome state: changes only when the relevant UI surface actually changes, so normal ticks
+    /// never invalidate `RootView`, `GameShell`, `Sidebar`, or `AlertBanners`.
+    private(set) var hasGame = false
+    private(set) var isGameOver = false
+    private(set) var activeCeremonyID: String? = nil
+    private(set) var urgentDecisionID: UUID? = nil
+    private(set) var sidebar = SidebarSnapshot()
+    private(set) var toolbar = ToolbarSnapshot()
+    private(set) var unreadBanners: [GameAlert] = []
     var speed = 0
     var screen: Screen = .dashboard
     var toast: Toast?
@@ -146,16 +244,52 @@ final class GameStore {
     ]
     static let frameInterval = 0.1
 
-    /// How often the UI gets a new state. At Fast and Turbo several days pass per frame anyway, so publishing
-    /// 4–5 times a second instead of 10 halves the rendering work without slowing the game.
-    static func publishInterval(_ speed: Int) -> Double { speed >= 5 ? 0.25 : (speed == 4 ? 0.2 : frameInterval) }
+    /// How often the UI gets a new state. Keeps exact simulated days/second while avoiding redundant 10 Hz
+    /// SwiftUI commits that stall scrolling and tab switches.
+    static func publishInterval(_ speed: Int) -> Double {
+        switch speed {
+        case 1: return 0.2
+        case 2: return 0.25
+        case 3, 4: return 0.2
+        default: return 0.25
+        }
+    }
 
     // MARK: Derived data
+
+    private func refreshChrome(_ s: GameState?) {
+        let nowHasGame = s != nil
+        if hasGame != nowHasGame { hasGame = nowHasGame }
+        guard let s else {
+            if isGameOver { isGameOver = false }
+            if activeCeremonyID != nil { activeCeremonyID = nil }
+            if urgentDecisionID != nil { urgentDecisionID = nil }
+            let emptySidebar = SidebarSnapshot()
+            if sidebar != emptySidebar { sidebar = emptySidebar }
+            let emptyToolbar = ToolbarSnapshot()
+            if toolbar != emptyToolbar { toolbar = emptyToolbar }
+            if !unreadBanners.isEmpty { unreadBanners = [] }
+            return
+        }
+        let nowOver = s.gameOver != nil
+        if isGameOver != nowOver { isGameOver = nowOver }
+        let nowCeremony = s.ceremonies.first
+        if activeCeremonyID != nowCeremony { activeCeremonyID = nowCeremony }
+        let nowUrgent = nowOver ? nil : s.decisions.first(where: Alerts.isUrgent)?.id
+        if urgentDecisionID != nowUrgent { urgentDecisionID = nowUrgent }
+        let newSidebar = SidebarSnapshot.make(s)
+        if sidebar != newSidebar { sidebar = newSidebar }
+        let newToolbar = ToolbarSnapshot.make(s, runRate: derived.runRate)
+        if toolbar != newToolbar { toolbar = newToolbar }
+        let newBanners = Array(s.alerts.filter { !$0.seen && ($0.critical || GameCalendar.daysBetween($0.date, s.date) <= 45) }.prefix(4))
+        if unreadBanners != newBanners { unreadBanners = newBanners }
+    }
 
     func refreshDerived(intelligence: Bool = true) {
         guard let s = state else {
             derived = Derived()
             lastIntelligenceRefresh = .distantPast
+            refreshChrome(nil)
             return
         }
         lastState = s
@@ -165,6 +299,7 @@ final class GameStore {
         }
         derived = Derived(s, preservingIntelligence: intelligence ? nil : derived)
         if intelligence { lastIntelligenceRefresh = Date() }
+        refreshChrome(s)
     }
 
     // MARK: Lifecycle
@@ -270,7 +405,7 @@ final class GameStore {
 
     /// Follow an alert's link.
     func follow(_ alert: GameAlert) {
-        mutate { $0.dismissAlert(alert.id) }
+        mutateUI { $0.dismissAlert(alert.id) }
         if alert.alertKind == .briefing, let b = state?.briefings.first {
             briefingID = b.id
         } else if alert.alertKind == .inbox, let d = state?.decisions.first(where: { !Alerts.isUrgent($0) && alert.title == $0.title }) {
@@ -301,6 +436,15 @@ final class GameStore {
         guard state != nil else { return }
         StableID.drawing { action(&state!) }
         refreshDerived()
+    }
+
+    /// Lightweight mutation for pure UI/read-tracking flags (`unreadNews`, `dismissAlert`, `lastLook`, `markBriefingSeen`).
+    /// Updates chrome snapshots without rebuilding the leaderboard, rival watch or advisor.
+    func mutateUI(_ action: (inout GameState) -> Void) {
+        guard state != nil else { return }
+        StableID.drawing { action(&state!) }
+        lastState = state
+        refreshChrome(state)
     }
 
     func show(_ message: String, error: Bool = false) {
@@ -341,7 +485,7 @@ final class GameStore {
 
     func openBriefing(_ id: UUID) {
         briefingID = id
-        mutate { $0.markBriefingSeen(id) }
+        mutateUI { $0.markBriefingSeen(id) }
     }
 
     // MARK: Persistence

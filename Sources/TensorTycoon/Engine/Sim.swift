@@ -363,11 +363,14 @@ enum Sim {
     }
 
     static func researchRate(_ s: GameState, _ b: ResearchBonuses) -> Double {
+        researchRate(s, b, computePF: researchPF(s.researchChips))
+    }
+
+    static func researchRate(_ s: GameState, _ b: ResearchBonuses, computePF: Double) -> Double {
         let people = s.staff(.researcher).reduce(0.0) { $0 + pow($1.skill / 50, 1.3) * $1.traitMultiplier * (0.6 + $1.morale / 250) }
         let t = s.traits
         let founder = 0.8 * (1 + t.founderRP)
-        let computePF = researchPF(s.researchChips)
-        let computeRP = 4 * pow(computePF, 0.45)
+        let computeRP = 4 * pow(max(0, computePF), 0.45)
         // Compute is a multiplier on people, plus a little on its own.
         let community = s.publication == .open ? 1.1 : 1.0
         return ((founder + people) * (1 + min(3, computeRP / 10)) * (1 + b.rp) + computeRP * 0.2) * community * max(0.5, 1 + t.rp)

@@ -194,12 +194,22 @@ struct LegacyVault: Codable {
         return LegacyPerk.allCases.filter { unlocked.contains($0) && !before.contains($0) }
     }
 
+    nonisolated(unsafe) private static var cachedStandard: LegacyVault? = nil
+
     static func load(_ defaults: UserDefaults = .standard) -> LegacyVault {
-        guard let data = defaults.data(forKey: key), let v = try? JSONDecoder().decode(LegacyVault.self, from: data) else { return LegacyVault() }
+        if defaults === UserDefaults.standard, let cached = cachedStandard { return cached }
+        let v: LegacyVault
+        if let data = defaults.data(forKey: key), let decoded = try? JSONDecoder().decode(LegacyVault.self, from: data) {
+            v = decoded
+        } else {
+            v = LegacyVault()
+        }
+        if defaults === UserDefaults.standard { cachedStandard = v }
         return v
     }
 
     func save(_ defaults: UserDefaults = .standard) {
+        if defaults === UserDefaults.standard { Self.cachedStandard = self }
         if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
     }
 

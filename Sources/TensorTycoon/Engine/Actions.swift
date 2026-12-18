@@ -698,12 +698,14 @@ extension GameState {
 
     // MARK: Research & data
 
-    /// Queue a technique. 3.9: returns why it can't be (it failed silently, and the card said "Queued" anyway).
+    /// Queue a technique (and any missing prerequisites in dependency order).
+    /// 3.9: returns why it can't be (it failed silently, and the card said "Queued" anyway).
+    /// 3.6.1: clicking an already director-queued item promotes it to player-owned ahead of auto picks.
     @discardableResult
     mutating func queueResearch(_ id: String) -> String? {
         guard let item = ResearchCatalog.byID[id] else { return "Unknown technique." }
         if researched.contains(id) { return "\(item.name) is already researched." }
-        if researchQueue.contains(id) { return nil }
+        if researchQueue.contains(id) && !directorQueued.contains(id) { return nil }
         if let why = ResearchLab.blockReason(self, id) { return why }
         ResearchLab.enqueueByPlayer(&self, id)
         return nil

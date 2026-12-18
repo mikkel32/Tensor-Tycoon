@@ -884,7 +884,7 @@ private struct FacilitiesSection: View {
                     ForEach(s.advanced.facilities) { f in
                         let kw = AdvancedProjects.facilityKW(f)
                         HStack(alignment: .top) {
-                            Photo(key: f.kind.image, illustrative: true).frame(width: 64, height: 44).clipShape(.rect(cornerRadius: 6))
+                            Photo(key: f.kind.image, size: .icon, illustrative: true).frame(width: 64, height: 44).clipShape(.rect(cornerRadius: 6))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(f.name).font(.callout.weight(.semibold))
                                 Text(facilityLine(f, kw: kw)).font(.caption).foregroundStyle(.secondary)
