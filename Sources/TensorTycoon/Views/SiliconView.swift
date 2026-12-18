@@ -126,15 +126,13 @@ private struct ChipProjectCard: View {
             HStack(spacing: 4) {
                 ForEach(Array(ChipProject.phases.enumerated()), id: \.offset) { i, name in
                     VStack(alignment: .leading, spacing: 5) {
-                        Capsule()
-                            .fill(i < p.phase ? Color.green : (i == p.phase ? Color.accentColor : Color.secondary.opacity(0.2)))
-                            .frame(height: 8)
-                            .overlay(alignment: .leading) {
-                                if i == p.phase {
-                                    GeometryReader { g in Capsule().fill(Color.accentColor).frame(width: g.size.width * phaseFrac) }
-                                }
-                            }
-                            .opacity(i == p.phase ? 1 : 0.9)
+                        if i == p.phase {
+                            Meter(value: phaseFrac, tint: .accentColor, height: 8)
+                        } else {
+                            Capsule()
+                                .fill(i < p.phase ? Color.green : Color.secondary.opacity(0.2))
+                                .frame(height: 8)
+                        }
                         HStack(spacing: 4) {
                             Image(systemName: i < p.phase ? "checkmark.circle.fill" : (i == p.phase ? "circle.dotted.circle" : "circle"))
                                 .foregroundStyle(i < p.phase ? .green : (i == p.phase ? Color.accentColor : .secondary))

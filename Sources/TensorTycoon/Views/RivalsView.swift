@@ -372,6 +372,26 @@ private struct TrajPoint: Identifiable {
     let index: Double
 }
 
+private struct RivalsMomentumChart: View, Equatable {
+    let points: [TrajPoint]
+    let names: [String]
+    let colors: [Color]
+
+    static func == (a: RivalsMomentumChart, b: RivalsMomentumChart) -> Bool {
+        a.points.count == b.points.count && a.points.last?.date == b.points.last?.date && a.names == b.names && a.colors == b.colors
+    }
+
+    var body: some View {
+        Chart(points) { p in
+            LineMark(x: .value("Date", p.date), y: .value("Index", p.index))
+                .foregroundStyle(by: .value("Lab", p.lab))
+                .interpolationMethod(.stepEnd)
+        }
+        .chartForegroundStyleScale(domain: names, range: colors)
+        .chartLegend(position: .bottom, alignment: .leading)
+    }
+}
+
 private struct FieldMomentumCard: View {
     let field: [RivalStanding]
     let state: GameState
@@ -389,14 +409,9 @@ private struct FieldMomentumCard: View {
                 Text("No models yet.").font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 200)
             } else {
-                Chart(points) { p in
-                    LineMark(x: .value("Date", p.date), y: .value("Index", p.index))
-                        .foregroundStyle(by: .value("Lab", p.lab))
-                        .interpolationMethod(.stepEnd)
-                }
-                .chartForegroundStyleScale(domain: scale.names, range: scale.colors)
-                .chartLegend(position: .bottom, alignment: .leading)
-                .frame(height: 240)
+                RivalsMomentumChart(points: points, names: scale.names, colors: scale.colors)
+                    .equatable()
+                    .frame(height: 240)
             }
         }
     }

@@ -136,6 +136,7 @@ private struct LabModelsCard: View {
             flagship
             if comp.models.count > 1 {
                 LabIndexChart(comp: comp, mine: state.releasedModels.map(\.index).max() ?? 0)
+                    .equatable()
             }
             ForEach(models.prefix(8)) { m in
                 HStack {
@@ -170,9 +171,13 @@ private struct LabModelsCard: View {
     }
 }
 
-private struct LabIndexChart: View {
+private struct LabIndexChart: View, Equatable {
     let comp: CompetitorState
     let mine: Double
+
+    static func == (a: LabIndexChart, b: LabIndexChart) -> Bool {
+        a.comp.id == b.comp.id && a.comp.models.count == b.comp.models.count && a.mine == b.mine
+    }
 
     var body: some View {
         let color = Theme.competitorColor(comp.def.color)
@@ -289,6 +294,7 @@ private struct LabBusinessCard: View {
             }
             if c.revenueHistory.count > 2 {
                 LabRevenueChart(history: c.revenueHistory, today: state.date, color: Theme.competitorColor(c.def.color))
+                    .equatable()
             }
             LabRounds(comp: c)
         }
@@ -350,10 +356,14 @@ private struct RevenuePoint: Identifiable {
     let value: Double
 }
 
-private struct LabRevenueChart: View {
+private struct LabRevenueChart: View, Equatable {
     let history: [Double]
     let today: Date
     let color: Color
+
+    static func == (a: LabRevenueChart, b: LabRevenueChart) -> Bool {
+        a.history.count == b.history.count && a.history.last == b.history.last && a.today.ym == b.today.ym && a.color == b.color
+    }
 
     var body: some View {
         let n = history.count

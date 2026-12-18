@@ -129,17 +129,22 @@ private struct PoolRow: View, Equatable {
                     Spacer()
                     Text("\(Fmt.int(p.free)) idle").font(.caption.monospacedDigit()).foregroundStyle(p.free > 0 ? .orange : .secondary)
                 }
-                GeometryReader { geo in
-                    HStack(spacing: 1) {
-                        Rectangle().fill(.blue).frame(width: geo.size.width * Double(p.training) / total)
-                        Rectangle().fill(.green).frame(width: geo.size.width * Double(p.inference) / total)
-                        Rectangle().fill(.purple).frame(width: geo.size.width * Double(p.research) / total)
-                        Rectangle().fill(.pink).frame(width: geo.size.width * Double(p.rsi) / total)
-                        Rectangle().fill(.indigo).frame(width: geo.size.width * Double(p.swarm) / total)
-                        Rectangle().fill(.orange).frame(width: geo.size.width * Double(p.leased) / total)
-                        Rectangle().fill(.gray.opacity(0.25))
+                Canvas { ctx, size in
+                    let parts: [(Int, Color)] = [
+                        (p.training, .blue), (p.inference, .green), (p.research, .purple),
+                        (p.rsi, .pink), (p.swarm, .indigo), (p.leased, .orange)
+                    ]
+                    let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
+                    ctx.clip(to: track)
+                    ctx.fill(track, with: .color(.gray.opacity(0.25)))
+                    var x: CGFloat = 0
+                    for (count, color) in parts where count > 0 {
+                        let w = size.width * CGFloat(count) / CGFloat(total)
+                        if w > 0.5 {
+                            ctx.fill(Path(CGRect(x: x, y: 0, width: max(0, w - 1), height: size.height)), with: .color(color))
+                        }
+                        x += w
                     }
-                    .clipShape(.capsule)
                 }
                 .frame(height: 10)
             }

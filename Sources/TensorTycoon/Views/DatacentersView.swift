@@ -86,17 +86,18 @@ private struct GWBar: View {
     var body: some View {
         let total = max(1, segments.reduce(0) { $0 + $1.0 })
         VStack(alignment: .leading, spacing: 8) {
-            GeometryReader { geo in
-                HStack(spacing: 1) {
-                    ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
-                        if seg.0 > 0 {
-                            Rectangle().fill(seg.1.gradient).frame(width: max(2, geo.size.width * seg.0 / total))
-                        }
-                    }
+            Canvas { ctx, size in
+                let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
+                ctx.clip(to: track)
+                ctx.fill(track, with: .color(Color.primary.opacity(0.08)))
+                var x: CGFloat = 0
+                for seg in segments where seg.0 > 0 {
+                    let w = max(2, size.width * CGFloat(seg.0 / total))
+                    ctx.fill(Path(CGRect(x: x, y: 0, width: max(1, w - 1), height: size.height)), with: .color(seg.1))
+                    x += w
                 }
             }
             .frame(height: 14)
-            .clipShape(.capsule)
             // The legend wraps on narrow windows instead of running off the card.
             LazyVGrid(columns: Theme.columns(min: 200, spacing: 10), alignment: .leading, spacing: 4) {
                 ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in

@@ -41,7 +41,7 @@ struct DashboardView: View {
 
             DashboardSection(title: "The race", symbol: "flag.checkered",
                              subtitle: race.rank.map { "#\($0) of \(race.labs) · \(race.gap)" } ?? "Release a model to enter the rankings") {
-                RaceCard(labs: labs, state: s)
+                RaceCard(labs: labs, race: d.race36, state: s)
                 TopLabsCard(labs: labs)
                 BenchmarkRaceCard(set: d.indexSet, board: d.board, saturated: s.benchSaturated)
             } right: {
@@ -758,10 +758,10 @@ private struct BusinessCard: View {
 private struct RaceCard: View {
     @Environment(GameStore.self) private var store
     let labs: [Leaderboard.LabRow]
+    let race: (points: [Leaderboard.RacePoint], series: [Leaderboard.RaceSeries])
     let state: GameState
 
     var body: some View {
-        let race = Leaderboard.race(labs, today: state.date, months: 36, top: 4)
         let colors = Self.colors(labs, state)
         Card {
             CardHeader(title: "The race", symbol: "flag.checkered", subtitle: "Best capability of the leading labs and you, over three years") {

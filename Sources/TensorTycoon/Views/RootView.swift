@@ -209,8 +209,8 @@ struct Sidebar: View {
     }
 
     private func list(_ sb: SidebarSnapshot) -> some View {
-        @Bindable var store = store
-        return List(selection: $store.screen) {
+        let selection = Binding(get: { store.screen }, set: { store.open($0) })
+        return List(selection: selection) {
             HStack(spacing: 10) {
                 CompanyLogo(symbol: sb.logoSymbol, color: Theme.logoColor(sb.logoColor), size: 34)
                 VStack(alignment: .leading, spacing: 1) {
@@ -262,6 +262,19 @@ struct GameToolbar: ToolbarContent {
         let tb = store.toolbar
         ToolbarItem(placement: .navigation) {
             HStack(spacing: 8) {
+                HStack(spacing: 2) {
+                    Button { store.goBack() } label: {
+                        Label("Back", systemImage: "chevron.left").labelStyle(.iconOnly)
+                    }
+                    .disabled(!store.canGoBack)
+                    .help("Back (⌘[)")
+                    Button { store.goForward() } label: {
+                        Label("Forward", systemImage: "chevron.right").labelStyle(.iconOnly)
+                    }
+                    .disabled(!store.canGoForward)
+                    .help("Forward (⌘])")
+                }
+                .controlSize(.small)
                 Image(systemName: "calendar")
                     .foregroundStyle(.secondary)
                 Text(tb.dateText)

@@ -749,7 +749,6 @@ private struct MapPinView: View {
                     Image(systemName: pin.symbol)
                         .font(.system(size: max(6, radius * 0.95), weight: .bold))
                         .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.35), radius: 0.5)
                 }
                 if isNew {
                     Text("NEW").font(.system(size: 7, weight: .heavy)).foregroundStyle(.white)
@@ -782,23 +781,23 @@ private struct MapPinView: View {
                 .overlay(RoundedRectangle(cornerRadius: d * 0.22).strokeBorder(stroke, lineWidth: 1.2))
                 .frame(width: d * 0.86, height: d * 0.86)
                 .rotationEffect(.degrees(pin.kind == .rivalRun ? 45 : 0))
-                .shadow(color: color.opacity(0.6), radius: 4)
+                .overlay(RoundedRectangle(cornerRadius: d * 0.26).strokeBorder(color.opacity(0.32), lineWidth: 1.5).frame(width: d * 0.98, height: d * 0.98).rotationEffect(.degrees(pin.kind == .rivalRun ? 45 : 0)))
         case .foundry, .packaging, .memory, .fab:
             RoundedRectangle(cornerRadius: d * 0.18)
                 .fill(color.gradient)
                 .overlay(RoundedRectangle(cornerRadius: d * 0.18).strokeBorder(stroke, lineWidth: 1))
                 .frame(width: d * 0.9, height: d * 0.9)
-                .shadow(color: color.opacity(0.5), radius: 3)
+                .overlay(RoundedRectangle(cornerRadius: d * 0.24).strokeBorder(color.opacity(0.28), lineWidth: 1.2).frame(width: d * 1.02, height: d * 1.02))
         case .hq:
             Circle().fill(color.gradient)
                 .overlay(Circle().strokeBorder(stroke, lineWidth: 2))
                 .frame(width: d, height: d)
-                .shadow(color: color.opacity(0.8), radius: 6)
+                .overlay(Circle().strokeBorder(color.opacity(0.35), lineWidth: 2.5).frame(width: d + 5, height: d + 5))
         default:
             Circle().fill(color.gradient)
                 .overlay(Circle().strokeBorder(stroke, style: StrokeStyle(lineWidth: 1.2, dash: pin.building ? [2.5, 2] : [])))
                 .frame(width: d, height: d)
-                .shadow(color: color.opacity(0.6), radius: pin.kind == .campus ? 5 : 3)
+                .overlay(Circle().strokeBorder(color.opacity(pin.kind == .campus ? 0.30 : 0.22), lineWidth: 1.5).frame(width: d + 3, height: d + 3))
         }
     }
 }

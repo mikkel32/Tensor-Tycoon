@@ -240,7 +240,7 @@ enum V36Harness {
         cq.clearAutoResearchQueue()
         check(cq.researchQueue.isEmpty && cq.directorQueued.isEmpty, "clearAutoResearchQueue removes remaining director picks cleanly")
 
-        // 11. Late-game simulation & derived performance check (3.6.1)
+        // 11. Late-game simulation & derived performance check (3.6.1 / 3.7)
         var perfState = NewGame.create(NewGameSettings(eraID: "2026"), seed: 907)
         for _ in 0..<180 { Sim.advanceDay(&perfState); perfState.decisions.removeAll() }
         let t0 = Date()
@@ -248,6 +248,53 @@ enum V36Harness {
         let simMs = Date().timeIntervalSince(t0) * 1000.0 / 60.0
         print(String(format: "  PERF: late-game Sim.advanceDay avg = %.2f ms/day", simMs))
         check(simMs < 25.0, "Late-game daily simulation stays fast (<25 ms/day, got \(String(format: "%.2f", simMs)) ms)")
+
+        // 12. Explainable recommendations parity & queue ETA (3.7)
+        for era in ["2017", "2020", "2022", "2026"] {
+            for focus in ResearchFocus.allCases {
+                var rs = NewGame.create(NewGameSettings(eraID: era), seed: 920)
+                rs.setResearchFocus(focus)
+                rs.researchQueue = []
+                rs.directorQueued = []
+                rs.directorDismissed = []
+                rs.rpToday = 100
+                let recs = ResearchLab.recommendations(rs, limit: 4)
+                let picked = ResearchLab.pick(rs)
+                check(recs.first?.id == picked, "recommendations(\(era), \(focus.rawValue)).first matches pick()")
+                if !recs.isEmpty {
+                    check(Set(recs.map(\.id)).count == recs.count, "recommendations(\(era), \(focus.rawValue)) has unique IDs")
+                    check(recs.allSatisfy { !$0.reason.isEmpty }, "recommendations(\(era), \(focus.rawValue)) has non-empty reasons")
+                    check(recs.allSatisfy { !rs.researched.contains($0.id) }, "recommendations(\(era), \(focus.rawValue)) excludes researched items")
+                    for rec in recs where ResearchCatalog.byID[rec.id] != nil {
+                        check(!ResearchLab.blocked(rs, rec.id), "recommendations(\(era), \(focus.rawValue)) item \(rec.id) is not blocked")
+                        let prereqsOK = ResearchCatalog.byID[rec.id]?.prereqs.allSatisfy { rs.researched.contains($0) } ?? true
+                        check(prereqsOK, "recommendations(\(era), \(focus.rawValue)) item \(rec.id) has prereqs satisfied")
+                    }
+                }
+            }
+        }
+        var etaState = NewGame.create(NewGameSettings(eraID: "2022"), seed: 921)
+        _ = etaState.queueResearch("reasoning_rl")
+        let totalETA = ResearchLab.totalQueueETA(etaState, rate: 100)
+        var manualSum = 0.0
+        var counted = Set<String>()
+        for e in etaState.researchQueue { manualSum += ResearchLab.entryNeed(etaState, e, counted: &counted) }
+        check(totalETA != nil && totalETA! > 0 && abs(totalETA! - manualSum / 100.0) < 0.001,
+              "totalQueueETA matches sum of remaining RP / rate")
+
+        // 13. Late-game snapshot budgets (WorldMap & Leaderboard)
+        let wmStart = Date()
+        _ = WorldMap.snapshot(perfState)
+        let wmMs = Date().timeIntervalSince(wmStart) * 1000.0
+        print(String(format: "  PERF: late-game WorldMap.snapshot = %.2f ms", wmMs))
+        check(wmMs < 50.0, "WorldMap.snapshot stays under 50 ms (got \(String(format: "%.2f", wmMs)) ms)")
+
+        let lbStart = Date()
+        let idxSet = BenchmarkCatalog.indexSet(perfState.benchmarks, date: perfState.date, saturated: perfState.benchSaturated)
+        _ = Leaderboard.entries(perfState, set: idxSet)
+        let lbMs = Date().timeIntervalSince(lbStart) * 1000.0
+        print(String(format: "  PERF: late-game Leaderboard.entries = %.2f ms", lbMs))
+        check(lbMs < 50.0, "Leaderboard.entries stays under 50 ms (got \(String(format: "%.2f", lbMs)) ms)")
 
         print(failures == 0 ? "=== ALL v3.6 CHECKS PASSED ===" : "=== v3.6 CHECKS FAILED: \(failures) ===")
         return failures == 0 ? 0 : 1

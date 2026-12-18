@@ -452,11 +452,13 @@ enum ResearchLab {
 
     /// 1-step prerequisite lookahead: if researching `item` directly unlocks a relevant focus or feature-unlock tech,
     /// credit `item` so the director works toward high-value locked techs instead of meandering into cheap filler.
-    private static func lookaheadFor(_ item: ResearchItem, in s: GameState, focus: ResearchFocus) -> (bonus: Double, weight: Double) {
-        guard let children = ResearchCatalog.dependentsByID[item.id], !children.isEmpty else { return (0, 0) }
+    private static func lookaheadFor(_ item: ResearchItem, in s: GameState, focus: ResearchFocus) -> (bonus: Double, weight: Double, childName: String?) {
+        guard let children = ResearchCatalog.dependentsByID[item.id], !children.isEmpty else { return (0, 0, nil) }
         let childHorizon = focus == .capability ? 3.5 : 2.5
         var bonus = 0.0
         var bestWeight = 0.0
+        var bestChildScore = 0.0
+        var bestChildName: String? = nil
         for child in children {
             guard !s.researched.contains(child.id),
                   !(child.isExotic && !s.exoticOwned.contains(child.id)),
@@ -468,14 +470,33 @@ enum ResearchLab {
             let stepFactor = missingCount == 1 ? 1.0 : 0.45
             let cw = focus.weight(child.category)
             let isUnlock = child.effects.contains { if case .unlock = $0 { return true } else { return false } }
+            var contribution = 0.0
             if cw > 1 {
-                bonus += 0.75 * stepFactor * (isUnlock ? 1.35 : 1.0)
+                contribution = 0.75 * stepFactor * (isUnlock ? 1.35 : 1.0)
                 bestWeight = max(bestWeight, cw * (missingCount == 1 ? 0.85 : 0.65))
             } else if isUnlock {
-                bonus += 0.45 * stepFactor
+                contribution = 0.45 * stepFactor
+            }
+            if contribution > 0 {
+                bonus += contribution
+                if contribution > bestChildScore {
+                    bestChildScore = contribution
+                    bestChildName = child.name
+                }
             }
         }
-        return (min(2.0, bonus), bestWeight)
+        return (min(2.0, bonus), bestWeight, bestChildName)
+    }
+
+    /// Explainable recommendation returned by the research director scorer.
+    struct Recommendation: Identifiable, Equatable {
+        let id: String
+        let name: String
+        let category: ResearchCategory?
+        let reason: String
+        let cost: Double
+        let days: Double?
+        let isFocusMatch: Bool
     }
 
     /// Extra value for foundational capability, efficiency, inference, and product effects so high-leverage
@@ -500,19 +521,21 @@ enum ResearchLab {
         return min(1.8, score)
     }
 
-    /// The director's next pick: the best value for money under your focus, with 1-step prerequisite lookahead.
-    static func pick(_ s: GameState) -> String? {
+    /// Shared ranking engine used by both `pick(_:)` and `recommendations(_:limit:)` so UI suggestions and
+    /// auto-selection always agree 1:1.
+    private static func rankedCandidates(_ s: GameState, limit: Int) -> [Recommendation] {
+        guard limit > 0 else { return [] }
         let focus = s.focus
         // 3.9: what you removed counts as queued, so the director doesn't put it straight back.
         let queued = Set(s.researchQueue).union(s.directorDismissed)
-        var best: (String, Double)? = nil
         let qRate = queueRate(s, total: s.rpToday)
-        func offer(_ id: String, _ score: Double, need: Double) {
-            let days = qRate > 0 ? need / qRate : 0
+        var scoredList: [(rec: Recommendation, score: Double)] = []
+        func offer(_ id: String, name: String, category: ResearchCategory?, reason: String, score: Double, need: Double, isFocusMatch: Bool) {
+            let days = qRate > 0 ? need / qRate : nil
             // Smooth tapering beyond 90 days instead of a cliff, so major focus breakthroughs stay viable.
-            let pace = (days > 90 && focus != .cheapest) ? 1.0 / (1.0 + (days - 90.0) / 180.0) : 1.0
+            let pace = ((days ?? 0) > 90 && focus != .cheapest) ? 1.0 / (1.0 + ((days ?? 0) - 90.0) / 180.0) : 1.0
             let scored = score * pace
-            if best == nil || scored > best!.1 { best = (id, scored) }
+            scoredList.append((Recommendation(id: id, name: name, category: category, reason: reason, cost: need, days: days, isFocusMatch: isFocusMatch), scored))
         }
         let horizon = focus == .capability ? 3.0 : (focus == .balanced ? 1.8 : 2.2)
         var hasFocusedTreeOption = false
@@ -525,17 +548,29 @@ enum ResearchLab {
             let ahead = item.year - s.year
             if ahead > horizon { continue }
             let cost = max(50, Sim.researchCost(item, year: s.year))
-            let look = focus == .cheapest ? (bonus: 0.0, weight: 0.0) : lookaheadFor(item, in: s, focus: focus)
+            let look = focus == .cheapest ? (bonus: 0.0, weight: 0.0, childName: String?.none) : lookaheadFor(item, in: s, focus: focus)
             var value = 1.0 + impactBonus(item, focus: focus) + look.bonus
             if ahead <= 0 { value += 0.55 }
             if item.isExotic { value += 1.3 + Double(Breakthroughs.rarity(item.id) == .legendary ? 1 : 0) }
             if item.category == .frontier { value += 0.8 }
-            if let partner = Breakthroughs.partner(of: item.id), s.researched.contains(partner) { value += 2 }
+            let completesFusion = Breakthroughs.partner(of: item.id).map { s.researched.contains($0) } ?? false
+            if completesFusion { value += 2 }
             value *= ResearchCatalog.directorWeight(item)   // 3.4: domain-only research ranks below the core
             let fw = max(focus.weight(item.category), look.weight)
             if fw > 1 { hasFocusedTreeOption = true }
+            let hasUnlock = item.effects.contains { if case .unlock = $0 { return true } else { return false } }
+            let hasProduct = item.effects.contains { if case .product = $0 { return true } else { return false } }
+            let reason: String
+            if completesFusion { reason = "Completes fusion" }
+            else if item.isExotic { reason = "Unique breakthrough" }
+            else if hasUnlock { reason = "Unlocks new capability" }
+            else if hasProduct { reason = "Opens product line" }
+            else if let child = look.childName { reason = "Unlocks \(child)" }
+            else if focus != .balanced && focus != .cheapest && fw > 1 { reason = "Top \(focus.title.lowercased()) pick" }
+            else if ahead <= 0 { reason = "Published catch-up" }
+            else { reason = "Strong value pick" }
             let score: Double = focus == .cheapest ? 1 / cost : fw * value / pow(cost, 0.48)
-            offer(item.id, score, need: max(0, entryNeed(s, item.id)))
+            offer(item.id, name: item.name, category: item.category, reason: reason, score: score, need: max(0, entryNeed(s, item.id)), isFocusMatch: fw > 1)
         }
         // 3.4: from 2027 the repeatable frontier programmes compete for research points, and refining unique
         // breakthroughs competes with them instead of waiting for the tree to run dry.
@@ -544,7 +579,7 @@ enum ResearchLab {
             for p in FrontierProgram.all where p.isOpen(s) && !queued.contains(p.entry) {
                 let cost = p.cost(level: s.programLevel(p.id) + 1)
                 let score = focus == .cheapest ? 1 / cost : focus.weight(p.category) * programValue * treePenalty / pow(cost, 0.48)
-                offer(p.entry, score, need: cost)
+                offer(p.entry, name: p.name, category: p.category, reason: "Frontier programme", score: score, need: cost, isFocusMatch: focus.weight(p.category) > 1)
             }
             for id in s.exoticOwned where s.researched.contains(id) && (s.exoticMastery[id] ?? 1) < Breakthroughs.maxMastery
                 && !queued.contains(Breakthroughs.refineID(id)) {
@@ -554,18 +589,45 @@ enum ResearchLab {
                 // 3.9: refining is general work: under a chosen focus it ranks below that focus's own research.
                 let general = (focus == .balanced ? 0.9 : 0.45) * treePenalty
                 let score = focus == .cheapest ? 1 / cost : focus.weight(.exotic) * general * value / pow(cost, 0.48)
-                offer(Breakthroughs.refineID(id), score, need: cost)
+                offer(Breakthroughs.refineID(id), name: "Refine \(item.name)", category: .exotic, reason: "Refines breakthrough", score: score, need: cost, isFocusMatch: false)
             }
         }
         // Nothing left to learn: refine your best unique breakthrough.
-        if best == nil {
+        if scoredList.isEmpty {
             let refinable = s.exoticOwned.filter { s.researched.contains($0) && (s.exoticMastery[$0] ?? 1) < Breakthroughs.maxMastery }
                 .filter { !queued.contains(Breakthroughs.refineID($0)) }
-            if let id = refinable.max(by: { Breakthroughs.rarity($0).licenseBase < Breakthroughs.rarity($1).licenseBase }) {
-                return Breakthroughs.refineID(id)
+            if let id = refinable.max(by: { Breakthroughs.rarity($0).licenseBase < Breakthroughs.rarity($1).licenseBase }),
+               let item = ResearchCatalog.byID[id] {
+                let cost = max(50, Breakthroughs.refineCost(item, toLevel: (s.exoticMastery[id] ?? 1) + 1))
+                return [Recommendation(id: Breakthroughs.refineID(id), name: "Refine \(item.name)", category: .exotic,
+                                       reason: "Refines breakthrough", cost: cost, days: qRate > 0 ? cost / qRate : nil, isFocusMatch: false)]
             }
+            return []
         }
-        return best?.0
+        scoredList.sort { a, b in
+            if a.score != b.score { return a.score > b.score }
+            return a.rec.id < b.rec.id
+        }
+        return scoredList.prefix(limit).map(\.rec)
+    }
+
+    /// The director's next pick: the best value for money under your focus, with 1-step prerequisite lookahead.
+    static func pick(_ s: GameState) -> String? {
+        rankedCandidates(s, limit: 1).first?.id
+    }
+
+    /// Top unqueued recommendations with plain-English rationale, guaranteed to match `pick(_:)` at index 0.
+    static func recommendations(_ s: GameState, limit: Int = 3) -> [Recommendation] {
+        rankedCandidates(s, limit: limit)
+    }
+
+    /// Days required to finish the entire current research queue at today's rate.
+    static func totalQueueETA(_ s: GameState, rate: Double) -> Double? {
+        guard rate > 0, !s.researchQueue.isEmpty else { return nil }
+        var total = 0.0
+        var counted = Set<String>()
+        for e in s.researchQueue { total += entryNeed(s, e, counted: &counted) }
+        return max(0, total) / rate
     }
 
     /// Research points of work an entry still needs at today's speed (the multiplier is folded in, like `remaining`),

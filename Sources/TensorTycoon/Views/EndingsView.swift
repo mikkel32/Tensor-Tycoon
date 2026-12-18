@@ -162,13 +162,10 @@ struct EpilogueContent: View {
         }
         if s.history.count >= 3 {
             ChartCard("Valuation over the years", symbol: "chart.xyaxis.line", height: 180, caption: "Month-end valuation (market cap once public), on a log scale.") {
-                Chart(s.history.filter { $0.valuation > 0 }, id: \.month) { m in
-                    // No area fill: an area starts at zero, which a log scale can't draw (Charts traps on it).
-                    LineMark(x: .value("Month", m.month, unit: .month), y: .value("Valuation", m.valuation))
-                        .foregroundStyle(.green)
-                }
-                .chartYScale(type: .log)
-                .chartYAxis { AxisMarks { v in AxisGridLine(); AxisValueLabel { if let d = v.as(Double.self) { Text(Fmt.money(d, decimals: 0)) } } } }
+                EndingValuationChart(history: s.history.filter { $0.valuation > 0 })
+                    .equatable()
+                    .chartYScale(type: .log)
+                    .chartYAxis { AxisMarks { v in AxisGridLine(); AxisValueLabel { if let d = v.as(Double.self) { Text(Fmt.money(d, decimals: 0)) } } } }
             }
         }
     }
@@ -254,6 +251,22 @@ struct EpilogueTimeline: View {
         case "record", "rank", "victory": return .yellow
         case "ending": return .purple
         default: return .gray
+        }
+    }
+}
+
+private struct EndingValuationChart: View, Equatable {
+    let history: [MonthRecord]
+
+    static func == (a: EndingValuationChart, b: EndingValuationChart) -> Bool {
+        a.history.count == b.history.count && a.history.last?.month == b.history.last?.month && a.history.last?.valuation == b.history.last?.valuation
+    }
+
+    var body: some View {
+        Chart(history, id: \.month) { m in
+            // No area fill: an area starts at zero, which a log scale can't draw (Charts traps on it).
+            LineMark(x: .value("Month", m.month, unit: .month), y: .value("Valuation", m.valuation))
+                .foregroundStyle(.green)
         }
     }
 }

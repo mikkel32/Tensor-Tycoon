@@ -251,6 +251,7 @@ struct TechTreeView: View {
     @State private var selectedID: String? = nil
     @State private var category: ResearchCategory? = nil
     @State private var statusFilter: StatusFilter = .all
+    @State private var hideResearched = false
     @State private var blocker: String? = nil
     @State private var query = ""
     @State private var zoom: CGFloat = 0.8
@@ -264,17 +265,44 @@ struct TechTreeView: View {
 
     private static let zoomRange: ClosedRange<CGFloat> = 0.35...1.6
 
+    /// Lightweight Equatable snapshot so unrelated daily ticks don't re-layout 165 nodes.
+    private struct Snapshot: Equatable {
+        let researched: Set<String>
+        let researchQueue: [String]
+        let directorQueued: Set<String>
+        let exoticOwned: [String]
+        let yearBucket: Int
+        let progressSteps: [String: Int]
+        let xenoKey: String
+
+        static func make(_ s: GameState) -> Snapshot {
+            var steps: [String: Int] = [:]
+            for (k, v) in s.researchProgress where v > 0 {
+                guard let item = ResearchCatalog.byID[k] else { continue }
+                let cost = Sim.researchCost(item, year: s.year)
+                steps[k] = Int((min(1, v / max(cost, 1)) * 50).rounded())
+            }
+            let xenoKey = s.xenoArtifacts.map { $0.kind.rawValue }.sorted().joined(separator: ",")
+                + "|" + s.alienArchs.map(\.id.uuidString).sorted().joined(separator: ",")
+            return Snapshot(researched: s.researched, researchQueue: s.researchQueue,
+                            directorQueued: s.directorQueued, exoticOwned: s.exoticOwned,
+                            yearBucket: Int(s.year * 10), progressSteps: steps, xenoKey: xenoKey)
+        }
+    }
+
     var body: some View {
         let s = state
         let layout = TechTreeLayout.shared
         let statuses = layout.nodes.map { TechStatus.of($0.item, s) }
         let selected = selectedID.flatMap { layout.index[$0] }
         let path = selected.map { layout.ancestors(of: $0) } ?? []
+        let childSet = selected.map { Set(layout.children[$0]) } ?? []
         let blockerIndex = blocker.flatMap { layout.index[$0] }
         let blocked: Set<Int> = blockerIndex.map { Set(layout.descendants[$0]) } ?? []
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         let visible: [Bool] = layout.nodes.indices.map { i in
             let it = layout.nodes[i].item
+            if hideResearched && statuses[i] == .researched { return false }
             if let category, it.category != category { return false }
             switch statusFilter {
             case .all: break
@@ -288,11 +316,12 @@ struct TechTreeView: View {
             if !q.isEmpty && !it.name.lowercased().contains(q) && !it.blurb.lowercased().contains(q) { return false }
             return true
         }
-        let filtering = category != nil || statusFilter != .all || blockerIndex != nil || !q.isEmpty
+        let filtering = hideResearched || category != nil || statusFilter != .all || blockerIndex != nil || !q.isEmpty
         let shown = visible.filter { $0 }.count
 
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             controls(s, layout: layout, shown: shown, filtering: filtering)
+            eraJumpBar(layout: layout, currentYear: Int(s.year))
             legend(year: s.year, layout: layout)
             if let i = selected {
                 TechDetailPanel(index: i, path: path, statuses: statuses, state: s) { id in
@@ -300,23 +329,35 @@ struct TechTreeView: View {
                     scrollTarget = id
                 }
             } else {
-                Text("Click any technique to inspect its prerequisites and start or queue it (right-click for instant actions). Pinch or use zoom buttons to navigate.")
+                Text("Click any technique to see prerequisites and downstream unlocks. Double-click an available technique to queue it, or right-click for instant actions.")
                     .font(TypeRamp.caption).foregroundStyle(.secondary)
             }
-            graph(layout: layout, statuses: statuses, selected: selected, path: path, visible: visible, filtering: filtering)
+            graph(layout: layout, statuses: statuses, selected: selected, path: path, childSet: childSet, visible: visible, filtering: filtering)
         }
         .onAppear {
             refreshBlockersIfNeeded(s, layout: layout, statuses: statuses)
-            if !didInitialScroll {
+            if let jumpID = store.focusTechID {
+                consumeFocusTech(jumpID)
+            } else if !didInitialScroll {
                 didInitialScroll = true
                 if let colID = currentEraNodeID(year: s.year, layout: layout) {
                     scrollTarget = colID
                 }
             }
         }
-        .onChange(of: s.researched.count) { _, _ in
-            refreshBlockersIfNeeded(s, layout: layout, statuses: layout.nodes.map { TechStatus.of($0.item, state) })
+        .onChange(of: store.focusTechID) { _, newID in
+            if let newID { consumeFocusTech(newID) }
         }
+        .onChange(of: Snapshot.make(s)) { _, _ in
+            refreshBlockersIfNeeded(state, layout: layout, statuses: layout.nodes.map { TechStatus.of($0.item, state) })
+        }
+    }
+
+    private func consumeFocusTech(_ id: String) {
+        didInitialScroll = true
+        select(id)
+        scrollTarget = id
+        store.focusTechID = nil
     }
 
     private func refreshBlockersIfNeeded(_ s: GameState, layout: TechTreeLayout, statuses: [TechStatus]) {
@@ -371,8 +412,12 @@ struct TechTreeView: View {
             .labelsHidden()
             .frame(width: 210)
             .help("Show only what a technique you haven't researched yet is holding back.")
+            Toggle("Hide researched", isOn: $hideResearched)
+                .toggleStyle(.switch)
+                .controlSize(.small)
             if filtering {
                 Button("Clear") {
+                    hideResearched = false
                     category = nil
                     statusFilter = .all
                     blocker = nil
@@ -380,6 +425,28 @@ struct TechTreeView: View {
                 }
                 .buttonStyle(.borderless)
                 Text("\(shown) shown").font(TypeRamp.captionNumber).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func eraJumpBar(layout: TechTreeLayout, currentYear: Int) -> some View {
+        let targets: [(label: String, year: Int)] = [
+            ("2017", 2017), ("2020", 2020), ("2022", 2022), ("2024", 2024), ("2026", 2026), ("Future", 2028)
+        ]
+        return HStack(spacing: 6) {
+            Text("Jump to era").font(TypeRamp.caption).foregroundStyle(.secondary)
+            ForEach(targets, id: \.label) { t in
+                let active = (t.year < 2028 && currentYear == t.year) || (t.year >= 2028 && currentYear >= 2028)
+                Button(t.label) {
+                    if let col = layout.columns.firstIndex(where: { $0.label.hasPrefix("\(t.year)") }) ?? layout.columns.indices.last,
+                       let nodeID = layout.nodes.first(where: { $0.column == col })?.item.id {
+                        scrollTarget = nodeID
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(active ? Theme.accent : nil)
             }
             Spacer(minLength: 0)
         }
@@ -426,6 +493,9 @@ struct TechTreeView: View {
             Label("Path to selection", systemImage: "point.topleft.down.to.point.bottomright.curvepath.fill")
                 .font(TypeRamp.caption)
                 .foregroundStyle(Theme.accent)
+            Label("Unlocks next", systemImage: "arrow.turn.down.right")
+                .font(TypeRamp.caption)
+                .foregroundStyle(.purple)
             Spacer(minLength: 0)
             zoomControls(year: year, layout: layout)
         }
@@ -433,11 +503,12 @@ struct TechTreeView: View {
 
     // MARK: Graph
 
-    private func graph(layout: TechTreeLayout, statuses: [TechStatus], selected: Int?, path: Set<Int>, visible: [Bool], filtering: Bool) -> some View {
+    private func graph(layout: TechTreeLayout, statuses: [TechStatus], selected: Int?, path: Set<Int>, childSet: Set<Int>, visible: [Bool], filtering: Bool) -> some View {
         let z = zoom
         let onPath: Set<Int> = selected.map { path.union([$0]) } ?? []
         let edgeState: [TechEdgeLayer.EdgeStyle] = layout.edges.map { e in
             if onPath.contains(e.to) && onPath.contains(e.from) { return .path }
+            if let selected, e.from == selected && childSet.contains(e.to) { return .unlockPath }
             if filtering && !(visible[e.from] && visible[e.to]) { return .faded }
             if statuses[e.from] == .researched && statuses[e.to] == .researched { return .done }
             return .normal
@@ -475,11 +546,19 @@ struct TechTreeView: View {
                         TechNodeView(name: n.item.name, category: n.item.category, year: n.item.year, status: st,
                                      isAuto: state.directorQueued.contains(id),
                                      progress: progress(n.item),
-                                     selected: selected == i, onPath: path.contains(i), dimmed: filtering && !visible[i] && selected != i,
+                                     selected: selected == i, onPath: path.contains(i),
+                                     isChild: childSet.contains(i),
+                                     dimmed: filtering && !visible[i] && selected != i && !path.contains(i) && !childSet.contains(i),
                                      missing: st == .locked ? n.item.prereqs.filter { !state.researched.contains($0) }.count : 0) {
                             select(selectedID == id ? nil : id)
                         }
                         .equatable()
+                        .simultaneousGesture(TapGesture(count: 2).onEnded {
+                            guard st != .researched, !ResearchLab.blocked(state, id) else { return }
+                            if st == .available || st == .locked || state.directorQueued.contains(id) {
+                                store.act("Queued \(n.item.name)") { $0.queueResearch(id) }
+                            }
+                        })
                         .contextMenu {
                             if st != .researched {
                                 if !ResearchLab.blocked(state, id) {
@@ -570,7 +649,7 @@ struct TechTreeView: View {
 // MARK: - Edges (one Canvas for all of them)
 
 private struct TechEdgeLayer: View, Equatable {
-    enum EdgeStyle: Equatable { case normal, done, path, faded }
+    enum EdgeStyle: Equatable { case normal, done, path, unlockPath, faded }
 
     let zoom: CGFloat
     let styles: [EdgeStyle]
@@ -591,8 +670,8 @@ private struct TechEdgeLayer: View, Equatable {
                 rule.addLine(to: CGPoint(x: x, y: layout.height * z))
                 ctx.stroke(rule, with: .color(Color.primary.opacity(0.06)), lineWidth: 1)
             }
-            // Batch edges by style: four strokes for the whole tree.
-            var paths: [EdgeStyle: Path] = [.normal: Path(), .done: Path(), .path: Path(), .faded: Path()]
+            // Batch edges by style: five strokes for the whole tree.
+            var paths: [EdgeStyle: Path] = [.normal: Path(), .done: Path(), .path: Path(), .unlockPath: Path(), .faded: Path()]
             let hw = TechTreeLayout.nodeWidth / 2
             let hh = TechTreeLayout.nodeHeight / 2
             for (k, e) in layout.edges.enumerated() where k < styles.count {
@@ -618,6 +697,7 @@ private struct TechEdgeLayer: View, Equatable {
             if let p = paths[.faded] { ctx.stroke(p, with: .color(Color.secondary.opacity(0.08)), lineWidth: 1) }
             if let p = paths[.normal] { ctx.stroke(p, with: .color(Color.secondary.opacity(0.3)), lineWidth: 1) }
             if let p = paths[.done] { ctx.stroke(p, with: .color(Theme.good.opacity(0.4)), lineWidth: 1.2) }
+            if let p = paths[.unlockPath] { ctx.stroke(p, with: .color(Color.purple.opacity(0.85)), lineWidth: max(1.4, 2.2 * z)) }
             if let p = paths[.path] { ctx.stroke(p, with: .color(Theme.accent), lineWidth: max(1.5, 2.5 * z)) }
         }
     }
@@ -634,18 +714,19 @@ private struct TechNodeView: View, Equatable {
     let progress: Double
     let selected: Bool
     let onPath: Bool
+    var isChild: Bool = false
     let dimmed: Bool
     let missing: Int
     let action: () -> Void
 
     static func == (a: TechNodeView, b: TechNodeView) -> Bool {
         a.name == b.name && a.status == b.status && a.isAuto == b.isAuto && a.progress == b.progress && a.selected == b.selected
-            && a.onPath == b.onPath && a.dimmed == b.dimmed && a.missing == b.missing
+            && a.onPath == b.onPath && a.isChild == b.isChild && a.dimmed == b.dimmed && a.missing == b.missing
     }
 
     var body: some View {
         let tint = status.color
-        let border: Color = selected ? Theme.accent : (onPath ? Theme.accent.opacity(0.7) : tint.opacity(status == .locked ? 0.35 : 0.8))
+        let border: Color = selected ? Theme.accent : (onPath ? Theme.accent.opacity(0.7) : (isChild ? Color.purple.opacity(0.8) : tint.opacity(status == .locked ? 0.35 : 0.8)))
         Button(action: action) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .top, spacing: 5) {
@@ -682,7 +763,7 @@ private struct TechNodeView: View, Equatable {
                 }
             }
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control)
-                .strokeBorder(border, lineWidth: selected ? 3 : (onPath ? 2 : 1)))
+                .strokeBorder(border, lineWidth: selected ? 3 : ((onPath || isChild) ? 2 : 1)))
             .contentShape(.rect(cornerRadius: Theme.Radius.control))
         }
         .buttonStyle(.plain)
@@ -787,9 +868,19 @@ private struct TechDetailPanel: View {
                         .font(TypeRamp.micro).foregroundStyle(.secondary)
                 }
                 if !unlocks.isEmpty {
-                    Text("Leads to: " + unlocks.map(\.name).joined(separator: ", "))
-                        .font(TypeRamp.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Unlocks next").font(TypeRamp.caption.weight(.semibold)).foregroundStyle(.purple)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(unlocks) { u in
+                                    Button { onSelect(u.id) } label: {
+                                        Pill(text: u.name, color: .purple, symbol: "arrow.turn.down.right")
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
                 }
                 HStack {
                     Spacer()

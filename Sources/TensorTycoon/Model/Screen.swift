@@ -165,3 +165,12 @@ enum Screen: String, CaseIterable, Identifiable, Hashable {
         ("More", [.help, .achievements, .credits]),
     ]
 }
+
+enum ResearchTab: String, CaseIterable, Identifiable {
+    case tree = "Queue & Tree"
+    case signatureRL = "Signature & RL Lab"
+    case breakthroughs = "Breakthroughs & Frontier"
+    case rivals = "Rival Intel"
+
+    var id: String { rawValue }
+}

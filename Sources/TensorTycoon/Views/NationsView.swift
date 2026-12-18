@@ -223,6 +223,7 @@ private struct NationDetailCard: View {
             CardHeader("\(region.title): \(st.stance)", symbol: "flag.fill",
                        subtitle: "AI investment \(Fmt.money(e.aiInvestment))/yr · GDP growth \(Fmt.trim(e.gdpGrowth, 1))% · AI \(Fmt.trim(e.aiShare, 1))% of GDP")
             NationLeversChart(rows: n.years.filter { $0.region == region.rawValue })
+                .equatable()
                 .frame(height: 200)
             if st.reasons.isEmpty {
                 Text("No big moves at the last review: the strategy kept its course.").font(.caption).foregroundStyle(.secondary)
@@ -294,7 +295,7 @@ private struct NationsTimelineCard: View {
 }
 
 /// A region's dials over the years.
-struct NationLeversChart: View {
+struct NationLeversChart: View, Equatable {
     struct Point: Identifiable {
         let id: Int
         let year: Int
@@ -303,6 +304,10 @@ struct NationLeversChart: View {
     }
 
     let rows: [NationYear]
+
+    static func == (a: NationLeversChart, b: NationLeversChart) -> Bool {
+        a.rows.count == b.rows.count && a.rows.last?.year == b.rows.last?.year && a.rows.last?.levels == b.rows.last?.levels
+    }
 
     var body: some View {
         let pts = points()

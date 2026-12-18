@@ -9,75 +9,108 @@ struct ResearchView: View {
     @AppStorage("researchTreeMode") private var treeMode = "graph"
 
     var body: some View {
+        @Bindable var store = store
         let s = store.game
         let rate = Sim.researchRate(s, store.derived.bonuses) * FoundingKit.researchMultiplier(s) + s.rsiRPToday + s.swarmRPToday
         let core = ResearchCatalog.core + ResearchCatalog.lateGame + ResearchCatalog.capabilityTech
         let doneCount = core.filter { s.researched.contains($0.id) }.count
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        Page(title: "Research", subtitle: "Researchers generate research points (RP); compute multiplies their output. Every technique is an experiment: in your lab it can land better or worse than the paper. Leftover points roll into the next project. With nothing queued they feed your signature programme, or once it's mastered they wait for the next project you queue, so nothing is wasted.", screen: .research) {
+        let exoticOwned = s.exoticOwned.count
+        let exoticDone = s.exoticOwned.filter { s.researched.contains($0) }.count
+        let gymsCount = s.rlGyms.levels.count
+        Page(title: "Research", subtitle: "Researchers generate research points (RP); compute multiplies their output. Every technique is an experiment that can land better or worse than the paper. Leftover points roll directly into the next project.", screen: .research) {
             ScreenHint(.research)
-            SignatureCard(state: s)
-            RLLabCard(state: s)   // 3.5
-            HStack(alignment: .top, spacing: Theme.gap) {
-                QueueCard(state: s, rate: rate)
-                CapacityCard(state: s, rate: rate)
-                    .frame(width: 400)
-            }
-
-            UniqueTechSection(state: s)
-            if s.year >= ResearchLab.lateDirectorYear || s.programLevelsTotal > 0 || !s.moonshots.isEmpty {
-                FrontierProgramsSection(state: s)
-            }
-            RivalIntelSection(state: s)
-
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Research tree").font(.title2.weight(.bold))
-                    Text("\(doneCount) of \(core.count) techniques researched").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if treeMode == "grid" {
-                    TextField("Search techniques", text: $query)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 220)
-                    Picker("Category", selection: $filter) {
-                        Text("All categories").tag(ResearchCategory?.none)
-                        Divider()
-                        ForEach(ResearchCategory.allCases.filter { $0 != .exotic }) { c in
-                            Label(c.rawValue, systemImage: c.symbol).tag(Optional(c))
+            SectionTabs(selection: $store.researchTab, options: ResearchTab.allCases)
+            switch store.researchTab {
+            case .tree:
+                HStack(spacing: 8) {
+                    if let sig = s.signature {
+                        Button { store.researchTab = .signatureRL } label: {
+                            Pill(text: "Project \(sig.codename) · L\(s.signatureLevel)", color: .purple, symbol: "crown.fill")
                         }
+                        .buttonStyle(.plain)
                     }
-                    .labelsHidden()
-                    .frame(width: 250)
-                    Toggle("Hide completed", isOn: $hideDone).toggleStyle(.switch)
+                    Button { store.researchTab = .signatureRL } label: {
+                        Pill(text: gymsCount > 0 ? "RL Gyms: \(gymsCount)" : "RL Lab", color: .indigo, symbol: "square.grid.3x2.fill")
+                    }
+                    .buttonStyle(.plain)
+                    Button { store.researchTab = .breakthroughs } label: {
+                        Pill(text: "Breakthroughs: \(exoticDone)/\(exoticOwned)", color: .teal, symbol: "atom")
+                    }
+                    .buttonStyle(.plain)
+                    Pill(text: "\(Fmt.trim(rate, 1)) RP/day", color: .blue, symbol: "bolt.fill")
+                    Spacer()
                 }
-                Picker("View", selection: $treeMode) {
-                    Label("Graph", systemImage: "point.3.connected.trianglepath.dotted").tag("graph")
-                    Label("Grid", systemImage: "square.grid.2x2").tag("grid")
+                HStack(alignment: .top, spacing: Theme.gap) {
+                    QueueCard(state: s, rate: rate)
+                    CapacityCard(state: s, rate: rate)
+                        .frame(width: 400)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 170)
-                .help("Show the research tree as a dependency graph or as cards by category.")
-            }
 
-            if treeMode != "grid" {
-                TechTreeView(state: s)
-            } else {
-                ForEach(ResearchCategory.allCases.filter { $0 != .exotic && (filter == nil || filter == $0) }) { cat in
-                    let items = core.filter { item in
-                        item.category == cat && (!hideDone || !s.researched.contains(item.id))
-                            && (q.isEmpty || item.name.lowercased().contains(q) || item.blurb.lowercased().contains(q))
-                    }.sorted { $0.year < $1.year }
-                    if !items.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Label(cat.rawValue, systemImage: cat.symbol).font(.title3.weight(.semibold))
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 290), spacing: 12, alignment: .top)], spacing: 12) {
-                                ForEach(items) { item in ResearchCard.make(item, state: s).equatable() }
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Research tree").font(.title2.weight(.bold))
+                        Text("\(doneCount) of \(core.count) techniques researched").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if treeMode == "grid" {
+                        TextField("Search techniques", text: $query)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 220)
+                        Picker("Category", selection: $filter) {
+                            Text("All categories").tag(ResearchCategory?.none)
+                            Divider()
+                            ForEach(ResearchCategory.allCases.filter { $0 != .exotic }) { c in
+                                Label(c.rawValue, systemImage: c.symbol).tag(Optional(c))
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 250)
+                        Toggle("Hide completed", isOn: $hideDone).toggleStyle(.switch)
+                    }
+                    Picker("View", selection: $treeMode) {
+                        Label("Graph", systemImage: "point.3.connected.trianglepath.dotted").tag("graph")
+                        Label("Grid", systemImage: "square.grid.2x2").tag("grid")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 170)
+                    .help("Show the research tree as a dependency graph or as cards by category.")
+                }
+
+                if treeMode != "grid" {
+                    TechTreeView(state: s)
+                } else {
+                    ForEach(ResearchCategory.allCases.filter { $0 != .exotic && (filter == nil || filter == $0) }) { cat in
+                        let items = core.filter { item in
+                            item.category == cat && (!hideDone || !s.researched.contains(item.id))
+                                && (q.isEmpty || item.name.lowercased().contains(q) || item.blurb.lowercased().contains(q))
+                        }.sorted { $0.year < $1.year }
+                        if !items.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Label(cat.rawValue, systemImage: cat.symbol).font(.title3.weight(.semibold))
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 290), spacing: 12, alignment: .top)], spacing: 12) {
+                                    ForEach(items) { item in ResearchCard.make(item, state: s).equatable() }
+                                }
                             }
                         }
                     }
                 }
+            case .signatureRL:
+                SignatureCard(state: s)
+                RLLabCard(state: s)   // 3.5
+            case .breakthroughs:
+                UniqueTechSection(state: s)
+                if s.year >= ResearchLab.lateDirectorYear || s.programLevelsTotal > 0 || !s.moonshots.isEmpty {
+                    FrontierProgramsSection(state: s)
+                } else {
+                    Card {
+                        EmptyStateView(symbol: "sparkles", title: "Frontier programmes open in 2027",
+                                       message: "Once the core tree reaches the frontier, open-ended repeatable research programmes and moonshots appear here.", compact: true)
+                    }
+                }
+            case .rivals:
+                RivalIntelSection(state: s)
             }
         }
     }
@@ -243,6 +276,10 @@ private struct QueueCard: View {
         var flow = "\(Fmt.trim(rate, 1)) RP/day"
         if s.signatureRPToday > 0 { flow += " · \(Fmt.trim(s.signatureRPToday, 1)) to your signature" }
         if s.studyRPToday > 0 { flow += " · \(Fmt.trim(s.studyRPToday, 1)) to alien study" }
+        if s.researchQueue.count > 1, let totalETA = ResearchLab.totalQueueETA(s, rate: qRate) {
+            flow += " · Queue total: \(Fmt.days(totalETA))"
+        }
+        let recs = ResearchLab.recommendations(s, limit: 3)
         return Card {
             CardHeader(title: "Research queue", symbol: "lightbulb.fill", subtitle: flow) {
                 HelpButton(term: .researchPoints)
@@ -289,6 +326,47 @@ private struct QueueCard: View {
             }
             ForEach(Array(s.researchQueue.enumerated()), id: \.element) { i, entry in
                 QueueRow(state: s, entry: entry, index: i, count: s.researchQueue.count, rate: qRate)
+            }
+            if !recs.isEmpty {
+                Divider().padding(.vertical, 2)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Recommended next").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(recs) { rec in
+                        HStack(spacing: 8) {
+                            Image(systemName: rec.category?.symbol ?? "sparkles")
+                                .font(.caption)
+                                .foregroundStyle(rec.isFocusMatch ? Color.accentColor : .secondary)
+                                .frame(width: 14)
+                            Text(rec.name).font(.caption.weight(.medium)).lineLimit(1)
+                            Pill(text: rec.reason, color: rec.isFocusMatch ? .accentColor : .secondary)
+                            Spacer(minLength: 4)
+                            if let d = rec.days {
+                                Text(Fmt.days(d)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                            } else {
+                                Text("\(Fmt.count(rec.cost)) RP").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                            Button {
+                                store.act("Queued \(rec.name)") { st in
+                                    if rec.id.hasPrefix(Breakthroughs.refinePrefix) {
+                                        return st.queueRefine(String(rec.id.dropFirst(Breakthroughs.refinePrefix.count)))
+                                    } else if let p = FrontierProgram.get(entry: rec.id) {
+                                        return st.queueProgram(p.id)
+                                    }
+                                    return st.queueResearch(rec.id)
+                                }
+                            } label: { Image(systemName: "plus.circle") }
+                                .buttonStyle(.borderless)
+                                .help("Add \(rec.name) to queue")
+                                .accessibilityLabel("Add \(rec.name) to queue")
+                            Button {
+                                store.act("Started \(rec.name) now") { $0.prioritizeResearch(rec.id) }
+                            } label: { Image(systemName: "play.fill") }
+                                .buttonStyle(.borderless)
+                                .help("Research \(rec.name) immediately at #1")
+                                .accessibilityLabel("Research \(rec.name) now")
+                        }
+                    }
+                }
             }
             let hasAuto = s.researchQueue.contains { s.directorQueued.contains($0) }
             let hasPlayer = s.researchQueue.contains { !s.directorQueued.contains($0) }
@@ -346,7 +424,17 @@ private struct QueueRow: View {
                     .font(.caption.monospacedDigit().weight(.semibold))
                     .foregroundStyle(index == 0 ? Color.accentColor : .secondary)
                     .frame(width: 30, alignment: .leading)
-                Text(ResearchLab.entryName(entry)).font(index == 0 ? Font.headline : Font.callout).lineLimit(1)
+                Button {
+                    if ResearchCatalog.byID[entry] != nil {
+                        store.focusTechID = entry
+                    }
+                } label: {
+                    Text(ResearchLab.entryName(entry))
+                        .font(index == 0 ? Font.headline : Font.callout)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .help(ResearchCatalog.byID[entry] != nil ? "Jump to \(ResearchLab.entryName(entry)) in the research tree" : ResearchLab.entryName(entry))
                 if exotic { Image(systemName: "atom").foregroundStyle(.purple) }
                 if isAuto {
                     Pill(text: "Auto", color: .secondary, symbol: "wand.and.stars")

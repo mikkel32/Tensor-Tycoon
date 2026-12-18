@@ -404,6 +404,7 @@ private struct LadderCard: View {
                 }
                 Spacer()
                 LadderChart(points: run.loss)
+                    .equatable()
                     .frame(width: 260, height: 90)
                 Button("Cancel", role: .destructive) { store.act("Ladder cancelled") { $0.setRunStatus(run.id, .cancelled) } }
             }
@@ -414,8 +415,12 @@ private struct LadderCard: View {
 /// Five small loss curves fanning out — what a scaling ladder looks like.
 /// 3.4: the ladder's measured loss against the scaling-law prediction it is fitting, on log tokens (what the proxy
 /// runs actually recorded, not an illustration).
-private struct LadderChart: View {
+private struct LadderChart: View, Equatable {
     let points: [LossPoint]
+
+    static func == (a: LadderChart, b: LadderChart) -> Bool {
+        a.points.count == b.points.count && a.points.last?.tokensT == b.points.last?.tokensT
+    }
 
     var body: some View {
         if points.count < 2 {
@@ -549,6 +554,7 @@ private struct CommandCentre: View {
                     Text(heatmapLegend(mfu: mfu, lambda: lambda)).font(.caption2).foregroundStyle(.secondary).lineLimit(3)
                     Text("Gradient norm").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     GradNormChart(points: run.loss)
+                        .equatable()
                         .frame(height: 30)
                 }
                 .frame(width: 260)
@@ -1303,8 +1309,12 @@ struct ProjectionChart: View, Equatable {
     }
 }
 
-private struct GradNormChart: View {
+private struct GradNormChart: View, Equatable {
     let points: [LossPoint]
+
+    static func == (a: GradNormChart, b: GradNormChart) -> Bool {
+        a.points.count == b.points.count && a.points.last?.tokensT == b.points.last?.tokensT
+    }
     var body: some View {
         Chart(Array(points.suffix(120).enumerated()), id: \.offset) { _, p in
             LineMark(x: .value("t", p.tokensT), y: .value("‖g‖", min(p.gnorm, 4)))

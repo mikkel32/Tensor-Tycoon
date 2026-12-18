@@ -179,6 +179,20 @@ enum ImageLibrary {
         large.removeAllObjects()
         small.removeAllObjects()
     }
+
+    private static var prewarmTask: Task<Void, Never>? = nil
+
+    /// Pre-decodes core hero banners at low priority so switching to major tabs hits warm cache on frame 0.
+    static func prewarm(_ keys: [(String, Size)]) {
+        prewarmTask?.cancel()
+        prewarmTask = Task(priority: .utility) {
+            for (key, size) in keys {
+                if Task.isCancelled { break }
+                if cached(key, size: size) != nil { continue }
+                _ = await load(key, size: size)
+            }
+        }
+    }
 }
 
 /// A bundled photo that fills its frame, with zero main-thread decoding stutter: cached copies draw synchronously on

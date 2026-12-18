@@ -97,8 +97,37 @@ struct CommandPalette: View {
                         keywords: "era intro start help guide") { $0.showEraIntro = true })
         out.append(Item(id: "shortcuts", title: "Keyboard shortcuts", detail: "Help & Glossary", symbol: "keyboard",
                         keywords: "keys shortcuts hotkeys help") { $0.open(.help) })
-        out.append(Item(id: "quick-gyms", title: "Verifiable RL Gyms", detail: "Research → RL Lab & domain verifier sandboxes", symbol: "square.grid.3x2.fill",
-                        keywords: "rl gym verifier sandbox lean swe math cyber") { $0.open(.research) })
+        out.append(Item(id: "quick-gyms", title: "Verifiable RL Gyms", detail: "Research → Signature & RL Lab", symbol: "square.grid.3x2.fill",
+                        keywords: "rl gym verifier sandbox lean swe math cyber") {
+            $0.researchTab = .signatureRL
+            $0.open(.research)
+        })
+        out.append(Item(id: "quick-research-tree", title: "Research: Queue & Tech Tree", detail: "Manage research queue, recommendations & dependency graph", symbol: "point.3.connected.trianglepath.dotted",
+                        keywords: "research queue tech tree graph recommendations") {
+            $0.researchTab = .tree
+            $0.open(.research)
+        })
+        out.append(Item(id: "quick-research-breakthroughs", title: "Research: Breakthroughs & Frontier", detail: "Unique breakthroughs, fusions & frontier programmes", symbol: "atom",
+                        keywords: "research breakthrough unique exotic fusion frontier program") {
+            $0.researchTab = .breakthroughs
+            $0.open(.research)
+        })
+        if let s {
+            out.append(Item(id: "quick-toggle-director", title: s.autoResearch ? "Pause Research Director" : "Enable Research Director",
+                            detail: s.autoResearch ? "Stops auto-queueing new techniques" : "Automatically picks the best research under your focus",
+                            symbol: "wand.and.stars", keywords: "research director auto queue toggle") { st in
+                let next = !st.game.autoResearch
+                st.mutate { $0.setAutoResearch(next) }
+                st.show(next ? "Research director enabled" : "Research director paused")
+            })
+            if s.autoResearch {
+                out.append(Item(id: "quick-repick-research", title: "Re-pick auto research", detail: "Refreshes director picks under your current focus",
+                                symbol: "arrow.clockwise", keywords: "research repick refresh auto director") { st in
+                    st.mutate { $0.repickDirectorQueue() }
+                    st.show("Refreshed auto-selected research")
+                })
+            }
+        }
         out.append(Item(id: "quick-serving", title: "Serving architecture (KV quant · Speculative · Disaggregated)", detail: "Models & Serving", symbol: "cpu.fill",
                         keywords: "serving kv quant turboquant speculative draft disaggregated prefix cache") { $0.open(.models) })
         out.append(Item(id: "quick-spot", title: "Spot Cloud Compute", detail: "Hardware Store — interruptible GPUs (~55% off)", symbol: "bolt.badge.clock.fill",
@@ -126,8 +155,26 @@ struct CommandPalette: View {
             out.append(Item(id: "lab-\(c.id)", title: c.def.name, detail: "Lab profile", symbol: "building.2",
                             keywords: "lab rival profile \(c.id)") { $0.openLab(c.id) })
         }
-        // Glossary terms, once something is typed (they would bury the screens in the full list).
-        if !query.trimmingCharacters(in: .whitespaces).isEmpty {
+        // Matching unresearched, unblocked techniques + glossary terms once something is typed.
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        if trimmed.count >= 2, let s {
+            let ql = trimmed.lowercased()
+            let techMatches = ResearchCatalog.all.filter { item in
+                !s.researched.contains(item.id)
+                    && !ResearchLab.blocked(s, item.id)
+                    && (item.name.lowercased().contains(ql) || item.id.lowercased().contains(ql))
+            }.prefix(6)
+            for item in techMatches {
+                out.append(Item(id: "tech-\(item.id)", title: "Research: \(item.name)",
+                                detail: "\(item.category.rawValue) · \(Fmt.count(Sim.researchCost(item, year: s.year))) RP",
+                                symbol: item.category.symbol, keywords: "research tech tree queue \(item.name) \(item.id)") { st in
+                    st.researchTab = .tree
+                    st.focusTechID = item.id
+                    st.open(.research)
+                })
+            }
+        }
+        if !trimmed.isEmpty {
             for t in Glossary.search(query).prefix(8) {
                 out.append(Item(id: "term-\(t.rawValue)", title: t.title, detail: "Glossary · " + Self.short(t.definition), symbol: "book.closed",
                                 keywords: "glossary define definition meaning what is help \(t.entry.aliases.joined(separator: " "))") {

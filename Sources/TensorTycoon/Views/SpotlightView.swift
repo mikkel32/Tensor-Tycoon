@@ -59,6 +59,23 @@ enum SpotlightStyle {
 
 // MARK: - The meter
 
+private struct HypeHistoryChart: View, Equatable {
+    let history: [Double]
+
+    var body: some View {
+        Chart(Array(history.enumerated()), id: \.offset) { p in
+            AreaMark(x: .value("Week", p.offset), y: .value("Hype", p.element))
+                .foregroundStyle(LinearGradient(colors: [.orange.opacity(0.35), .orange.opacity(0.02)], startPoint: .top, endPoint: .bottom))
+            LineMark(x: .value("Week", p.offset), y: .value("Hype", p.element))
+                .foregroundStyle(.orange)
+                .interpolationMethod(.monotone)
+        }
+        .chartYScale(domain: 0...100)
+        .chartXAxis(.hidden)
+        .chartYAxis { AxisMarks(values: [0, 50, 100]) }
+    }
+}
+
 private struct HypeGauge: View {
     let value: Double
 
@@ -99,17 +116,9 @@ private struct HypeMeterCard: View {
                 HypeGauge(value: s.hype.meter)
                 VStack(alignment: .leading, spacing: 6) {
                     if s.hype.history.count >= 3 {
-                        Chart(Array(s.hype.history.enumerated()), id: \.offset) { p in
-                            AreaMark(x: .value("Week", p.offset), y: .value("Hype", p.element))
-                                .foregroundStyle(LinearGradient(colors: [.orange.opacity(0.35), .orange.opacity(0.02)], startPoint: .top, endPoint: .bottom))
-                            LineMark(x: .value("Week", p.offset), y: .value("Hype", p.element))
-                                .foregroundStyle(.orange)
-                                .interpolationMethod(.monotone)
-                        }
-                        .chartYScale(domain: 0...100)
-                        .chartXAxis(.hidden)
-                        .chartYAxis { AxisMarks(values: [0, 50, 100]) }
-                        .frame(height: 80)
+                        HypeHistoryChart(history: s.hype.history)
+                            .equatable()
+                            .frame(height: 80)
                         Text("Last \(s.hype.history.count) weeks").font(.caption2).foregroundStyle(.secondary)
                     } else {
                         Text("The chart fills in week by week.").font(.caption).foregroundStyle(.secondary)

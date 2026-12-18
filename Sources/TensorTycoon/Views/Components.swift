@@ -864,7 +864,7 @@ struct CompanyLogo: View {
                 LinearGradient(colors: [color, color.opacity(0.65)], startPoint: .topLeading, endPoint: .bottomTrailing),
                 in: .rect(cornerRadius: size * 0.28)
             )
-            .shadow(color: color.opacity(0.35), radius: size * 0.15, y: size * 0.05)
+            .overlay(RoundedRectangle(cornerRadius: size * 0.28).strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
     }
 }
 
@@ -1017,14 +1017,16 @@ struct LogBarRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Text(label).font(.caption).frame(width: 120, alignment: .leading)
-            GeometryReader { geo in
-                let pos = { (v: Double) in clamp((log10(max(v, 0.001)) + 1) / 3, 0, 1) * geo.size.width }
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.quaternary)
-                    Capsule().fill(ratio >= 1 ? Color.green.gradient : Color.orange.gradient)
-                        .frame(width: max(6, pos(ratio)))
-                    Rectangle().fill(.secondary).frame(width: 1.5, height: 16).offset(x: pos(1))
-                }
+            Canvas { ctx, size in
+                func pos(_ v: Double) -> CGFloat { clamp((log10(max(v, 0.001)) + 1) / 3, 0, 1) * size.width }
+                let h = size.height
+                let track = Path(roundedRect: CGRect(x: 0, y: 0, width: size.width, height: h), cornerRadius: h / 2)
+                ctx.fill(track, with: .color(Color.primary.opacity(0.10)))
+                let w = min(size.width, max(6, pos(ratio)))
+                let bar = Path(roundedRect: CGRect(x: 0, y: 0, width: w, height: h), cornerRadius: h / 2)
+                ctx.fill(bar, with: .color(ratio >= 1 ? Color.green : Color.orange))
+                let refX = pos(1)
+                ctx.fill(Path(CGRect(x: refX - 0.75, y: -2, width: 1.5, height: h + 4)), with: .color(.secondary))
             }
             .frame(height: 12)
             Text("\(Fmt.trim(ratio, ratio < 10 ? 2 : 0))×").font(.caption.monospacedDigit()).frame(width: 52, alignment: .trailing)

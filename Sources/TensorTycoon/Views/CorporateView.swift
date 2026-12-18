@@ -184,6 +184,24 @@ private struct StatementGrid: View {
     }
 }
 
+private struct RunwayPoint: Equatable {
+    let name: String
+    let month: Int
+    let cash: Double
+}
+
+private struct RunwayScenarioChart: View, Equatable {
+    let points: [RunwayPoint]
+
+    var body: some View {
+        Chart(points.indices, id: \.self) { i in
+            LineMark(x: .value("Month", points[i].month), y: .value("Cash", points[i].cash))
+                .foregroundStyle(by: .value("Scenario", points[i].name))
+        }
+        .chartYAxis { AxisMarks { v in AxisGridLine(); AxisValueLabel { if let d = v.as(Double.self) { Text(Fmt.money(d, decimals: 0)) } } } }
+    }
+}
+
 private struct RunwayCard: View {
     let state: GameState
 
@@ -195,13 +213,10 @@ private struct RunwayCard: View {
             if cases.isEmpty {
                 Text("Scenarios appear after your first month closes.").font(.callout).foregroundStyle(.secondary)
             } else {
-                let points = cases.flatMap { c in c.cash.indices.map { (c.name, $0 + 1, c.cash[$0]) } }
-                Chart(points.indices, id: \.self) { i in
-                    LineMark(x: .value("Month", points[i].1), y: .value("Cash", points[i].2))
-                        .foregroundStyle(by: .value("Scenario", points[i].0))
-                }
-                .chartYAxis { AxisMarks { v in AxisGridLine(); AxisValueLabel { if let d = v.as(Double.self) { Text(Fmt.money(d, decimals: 0)) } } } }
-                .frame(height: 200)
+                let points = cases.flatMap { c in c.cash.indices.map { RunwayPoint(name: c.name, month: $0 + 1, cash: c.cash[$0]) } }
+                RunwayScenarioChart(points: points)
+                    .equatable()
+                    .frame(height: 200)
                 ForEach(cases) { c in
                     HStack(alignment: .firstTextBaseline) {
                         Text(c.name).font(.callout.weight(.semibold)).frame(width: 44, alignment: .leading)
@@ -220,6 +235,38 @@ private struct RunwayCard: View {
 }
 
 // MARK: - Capital
+
+private struct SubsidiaryHistoryChart: View, Equatable {
+    let year: [SubMonth]
+
+    static func == (a: SubsidiaryHistoryChart, b: SubsidiaryHistoryChart) -> Bool {
+        a.year.count == b.year.count && a.year.last?.month == b.year.last?.month && a.year.last?.revenue == b.year.last?.revenue
+    }
+
+    var body: some View {
+        Chart(year, id: \.month) { p in
+            LineMark(x: .value("Month", p.month, unit: .month), y: .value("Amount", p.revenue)).foregroundStyle(by: .value("Line", "Revenue"))
+            LineMark(x: .value("Month", p.month, unit: .month), y: .value("Amount", p.profit)).foregroundStyle(by: .value("Line", "Net income"))
+        }
+        .chartYAxis { AxisMarks { v in AxisGridLine(); AxisValueLabel { if let d = v.as(Double.self) { Text(Fmt.money(d, decimals: 0)) } } } }
+    }
+}
+
+private struct MonthlyTaxChart: View, Equatable {
+    let year: [MonthRecord]
+
+    static func == (a: MonthlyTaxChart, b: MonthlyTaxChart) -> Bool {
+        a.year.count == b.year.count && a.year.last?.month == b.year.last?.month && a.year.last?.taxes == b.year.last?.taxes
+    }
+
+    var body: some View {
+        Chart(year) { m in
+            BarMark(x: .value("Month", m.month, unit: .month), y: .value("Tax", m.taxes))
+                .foregroundStyle(m.taxes >= 0 ? Color.orange.gradient : Color.green.gradient)
+        }
+        .chartYAxis { AxisMarks { v in AxisGridLine(); AxisValueLabel { if let d = v.as(Double.self) { Text(Fmt.money(d, decimals: 0)) } } } }
+    }
+}
 
 private struct CapitalSection: View {
     let state: GameState
@@ -536,12 +583,9 @@ private struct SubsidiaryCard: View {
                 Label(effect, systemImage: sub.kind.symbol).font(.caption).foregroundStyle(.secondary)
             }
             if year.count >= 2 {
-                Chart(year, id: \.month) { p in
-                    LineMark(x: .value("Month", p.month, unit: .month), y: .value("Amount", p.revenue)).foregroundStyle(by: .value("Line", "Revenue"))
-                    LineMark(x: .value("Month", p.month, unit: .month), y: .value("Amount", p.profit)).foregroundStyle(by: .value("Line", "Net income"))
-                }
-                .chartYAxis { AxisMarks { v in AxisGridLine(); AxisValueLabel { if let d = v.as(Double.self) { Text(Fmt.money(d, decimals: 0)) } } } }
-                .frame(height: 110)
+                SubsidiaryHistoryChart(year: year)
+                    .equatable()
+                    .frame(height: 110)
             }
             HStack {
                 Text("Strategy").frame(width: 90, alignment: .leading)
@@ -743,12 +787,9 @@ private struct TaxSection: View {
                 if year.isEmpty {
                     Text("No closed months yet.").font(.callout).foregroundStyle(.secondary)
                 } else {
-                    Chart(year) { m in
-                        BarMark(x: .value("Month", m.month, unit: .month), y: .value("Tax", m.taxes))
-                            .foregroundStyle(m.taxes >= 0 ? Color.orange.gradient : Color.green.gradient)
-                    }
-                    .chartYAxis { AxisMarks { v in AxisGridLine(); AxisValueLabel { if let d = v.as(Double.self) { Text(Fmt.money(d, decimals: 0)) } } } }
-                    .frame(height: 160)
+                    MonthlyTaxChart(year: year)
+                        .equatable()
+                        .frame(height: 160)
                 }
             }
             Card {

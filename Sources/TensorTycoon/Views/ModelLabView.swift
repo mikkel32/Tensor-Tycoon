@@ -1064,6 +1064,7 @@ struct ForecastPanel: View {
                     Card {
                         CardHeader("Forecast loss curve", symbol: "chart.line.downtrend.xyaxis", subtitle: "Epoch AI's Chinchilla fit, shifted by your algorithmic gains")
                         LossForecastChart(design: design, gain: f.algo + f.data, sigma: f.sigma)
+                            .equatable()
                             .frame(height: 140)
                     }
                 }
@@ -1186,10 +1187,15 @@ struct DriverList: View {
     }
 }
 
-struct LossForecastChart: View {
+struct LossForecastChart: View, Equatable {
     let design: ModelDesign
     let gain: Double
     let sigma: Double
+
+    static func == (a: LossForecastChart, b: LossForecastChart) -> Bool {
+        a.design.activeParamsB == b.design.activeParamsB && a.design.tokensT == b.design.tokensT
+            && a.gain == b.gain && a.sigma == b.sigma
+    }
 
     var body: some View {
         let points: [(Double, Double, Double, Double)] = (0..<40).map { i in

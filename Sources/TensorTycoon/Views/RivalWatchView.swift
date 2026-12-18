@@ -417,45 +417,67 @@ private struct ForecastChartCard: View {
                 Text("Nothing rumoured for the next 12 months.").font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 200)
             } else {
-                Chart {
-                    ForEach(shown) { r in
-                        RuleMark(x: .value("Launch", r.outlook.center), yStart: .value("Low", r.outlook.indexLow), yEnd: .value("High", r.outlook.indexHigh))
-                            .foregroundStyle(Theme.competitorColor(r.color).opacity(0.45))
-                            .lineStyle(StrokeStyle(lineWidth: 6, lineCap: .round))
-                        PointMark(x: .value("Launch", r.outlook.center), y: .value("Index", r.outlook.index))
-                            .foregroundStyle(Theme.competitorColor(r.color))
-                            .symbolSize(70)
-                            .annotation(position: .trailing, spacing: 4) {
-                                Text(r.project.name).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                            }
-                    }
-                    if let mine {
-                        RuleMark(y: .value("Your best", mine.index))
-                            .foregroundStyle(Color.indigo)
-                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
-                            .annotation(position: .top, alignment: .leading) {
-                                Text("Your best: \(mine.name) \(Fmt.score(mine.index))").font(.caption2.weight(.semibold)).foregroundStyle(.indigo)
-                            }
-                    }
-                    if let next, next.date <= horizon {
-                        RuleMark(x: .value("Launch", next.date), yStart: .value("Low", next.low), yEnd: .value("High", next.high))
-                            .foregroundStyle(Color.indigo.opacity(0.35))
-                            .lineStyle(StrokeStyle(lineWidth: 6, lineCap: .round))
-                        PointMark(x: .value("Launch", next.date), y: .value("Index", next.index))
-                            .foregroundStyle(Color.indigo)
-                            .symbol(.diamond)
-                            .symbolSize(110)
-                            .annotation(position: .trailing, spacing: 4) {
-                                Text("\(next.name) (yours)").font(.caption2.weight(.bold)).foregroundStyle(.indigo)
-                            }
-                    }
-                }
-                .chartXScale(domain: today...horizon)
-                .chartYScale(domain: .automatic(includesZero: false))
-                .chartYAxisLabel("Intelligence Index")
-                .frame(height: 270)
+                RivalForecastScatterChart(shown: shown, mine: mine, next: next, today: today, horizon: horizon)
+                    .equatable()
+                    .frame(height: 270)
             }
         }
+    }
+}
+
+private struct RivalForecastScatterChart: View, Equatable {
+    let shown: [RivalIntel.Row]
+    let mine: (name: String, index: Double)?
+    let next: (name: String, date: Date, index: Double, low: Double, high: Double)?
+    let today: Date
+    let horizon: Date
+
+    static func == (a: RivalForecastScatterChart, b: RivalForecastScatterChart) -> Bool {
+        guard a.today.ym == b.today.ym && a.mine?.name == b.mine?.name && a.mine?.index == b.mine?.index
+                && a.next?.name == b.next?.name && a.next?.index == b.next?.index && a.shown.count == b.shown.count else { return false }
+        for (x, y) in zip(a.shown, b.shown) {
+            if x.id != y.id || abs(x.outlook.index - y.outlook.index) > 0.1 || x.outlook.center != y.outlook.center { return false }
+        }
+        return true
+    }
+
+    var body: some View {
+        Chart {
+            ForEach(shown) { r in
+                RuleMark(x: .value("Launch", r.outlook.center), yStart: .value("Low", r.outlook.indexLow), yEnd: .value("High", r.outlook.indexHigh))
+                    .foregroundStyle(Theme.competitorColor(r.color).opacity(0.45))
+                    .lineStyle(StrokeStyle(lineWidth: 6, lineCap: .round))
+                PointMark(x: .value("Launch", r.outlook.center), y: .value("Index", r.outlook.index))
+                    .foregroundStyle(Theme.competitorColor(r.color))
+                    .symbolSize(70)
+                    .annotation(position: .trailing, spacing: 4) {
+                        Text(r.project.name).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+            }
+            if let mine {
+                RuleMark(y: .value("Your best", mine.index))
+                    .foregroundStyle(Color.indigo)
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+                    .annotation(position: .top, alignment: .leading) {
+                        Text("Your best: \(mine.name) \(Fmt.score(mine.index))").font(.caption2.weight(.semibold)).foregroundStyle(.indigo)
+                    }
+            }
+            if let next, next.date <= horizon {
+                RuleMark(x: .value("Launch", next.date), yStart: .value("Low", next.low), yEnd: .value("High", next.high))
+                    .foregroundStyle(Color.indigo.opacity(0.35))
+                    .lineStyle(StrokeStyle(lineWidth: 6, lineCap: .round))
+                PointMark(x: .value("Launch", next.date), y: .value("Index", next.index))
+                    .foregroundStyle(Color.indigo)
+                    .symbol(.diamond)
+                    .symbolSize(110)
+                    .annotation(position: .trailing, spacing: 4) {
+                        Text("\(next.name) (yours)").font(.caption2.weight(.bold)).foregroundStyle(.indigo)
+                    }
+            }
+        }
+        .chartXScale(domain: today...horizon)
+        .chartYScale(domain: .automatic(includesZero: false))
+        .chartYAxisLabel("Intelligence Index")
     }
 }
 

@@ -5,6 +5,14 @@ import SwiftUI
 struct ScienceView: View {
     @Environment(GameStore.self) private var store
     @State private var report: SciDiscovery? = nil
+    @State private var tab: SciTab = .labs
+
+    enum SciTab: String, CaseIterable, Identifiable {
+        case labs = "Labs & Projects"
+        case discoveries = "Discoveries & IP"
+        case field = "Rivals & History"
+        var id: String { rawValue }
+    }
 
     var body: some View {
         let s = store.game
@@ -38,40 +46,48 @@ struct ScienceView: View {
                     }
                 }
             }
-            EnergyReachCard(state: s)
-            if sc.labs.isEmpty {
-                Card {
-                    EmptyStateView(symbol: "testtube.2", title: "No laboratories yet",
-                                   message: "A lab costs millions to build and run. Pick the field that pays you back: energy research for your power bill, robotics for the Robotics Brain, computing for maths and cheaper inference.")
-                }
-            }
-            ForEach(sc.labs) { lab in LabCard(lab: lab, state: s) }
-            BuildLabCard(state: s)
-            if !running.isEmpty || !sc.projects.isEmpty {
-                Text("Projects").font(.title3.weight(.semibold)).padding(.top, 6)
-                ForEach(sc.projects.filter { $0.status == .running }) { p in ProjectCard(project: p, state: s) }
-                let past = sc.projects.filter { $0.status != .running }
-                if !past.isEmpty {
+            SectionTabs(selection: $tab, options: SciTab.allCases)
+            switch tab {
+            case .labs:
+                EnergyReachCard(state: s)
+                if sc.labs.isEmpty {
                     Card {
-                        CardHeader("Finished projects", symbol: "checkmark.seal")
-                        ForEach(past.reversed()) { p in ProjectRow(project: p, state: s) }
+                        EmptyStateView(symbol: "testtube.2", title: "No laboratories yet",
+                                       message: "A lab costs millions to build and run. Pick the field that pays you back: energy research for your power bill, robotics for the Robotics Brain, computing for maths and cheaper inference.")
                     }
                 }
-            }
-            if !sc.discoveries.isEmpty {
-                Card {
-                    CardHeader("Discoveries", symbol: "sparkles", subtitle: "Each has a report: what it means, what it's worth, how rivals will respond.")
-                    ForEach(sc.discoveries.reversed()) { d in
-                        Button { report = d } label: { DiscoveryRow(discovery: d, state: s) }.buttonStyle(.plain)
-                        Divider()
+                ForEach(sc.labs) { lab in LabCard(lab: lab, state: s) }
+                BuildLabCard(state: s)
+                if !running.isEmpty || !sc.projects.isEmpty {
+                    Text("Projects").font(.title3.weight(.semibold)).padding(.top, 6)
+                    ForEach(sc.projects.filter { $0.status == .running }) { p in ProjectCard(project: p, state: s) }
+                    let past = sc.projects.filter { $0.status != .running }
+                    if !past.isEmpty {
+                        Card {
+                            CardHeader("Finished projects", symbol: "checkmark.seal")
+                            ForEach(past.reversed()) { p in ProjectRow(project: p, state: s) }
+                        }
                     }
                 }
+            case .discoveries:
+                if !sc.discoveries.isEmpty {
+                    Card {
+                        CardHeader("Discoveries", symbol: "sparkles", subtitle: "Each has a report: what it means, what it's worth, how rivals will respond.")
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(sc.discoveries.reversed()) { d in
+                                Button { report = d } label: { DiscoveryRow(discovery: d, state: s) }.buttonStyle(.plain)
+                                Divider()
+                            }
+                        }
+                    }
+                }
+                TechnologiesCard(state: s)
+                BreakthroughsCard(state: s)
+                IPPortfolioCard(state: s)
+            case .field:
+                RivalScienceCard(state: s)
+                CompanyHistoryCard(state: s)
             }
-            TechnologiesCard(state: s)
-            BreakthroughsCard(state: s)
-            IPPortfolioCard(state: s)
-            RivalScienceCard(state: s)
-            CompanyHistoryCard(state: s)
         }
         .sheet(item: $report) { d in DiscoveryReportSheet(id: d.id) }
     }

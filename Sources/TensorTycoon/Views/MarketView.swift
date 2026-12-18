@@ -39,13 +39,16 @@ struct MarketView: View {
 
             HStack(alignment: .top, spacing: Theme.gap) {
                 AgentProductCard(state: s, seatPool: snap.agentSeatsPool)
-                ShareChart(title: "Agent seat share", products: snap.agents, state: s)
+                ShareChart(title: "Agent seat share", products: snap.agents, playerColor: Theme.logoColor(s.logoColor))
+                    .equatable()
                     .frame(width: 420)
             }
 
             CardGrid(minWidth: 340, maxColumns: 2) {
-                ShareChart(title: "API token share", products: snap.api, state: s)
-                ShareChart(title: "Chat app share", products: snap.consumer, state: s)
+                ShareChart(title: "API token share", products: snap.api, playerColor: Theme.logoColor(s.logoColor))
+                    .equatable()
+                ShareChart(title: "Chat app share", products: snap.consumer, playerColor: Theme.logoColor(s.logoColor))
+                    .equatable()
             }
 
             PriceLabCard(state: s)
@@ -194,10 +197,18 @@ private struct MiniStat: View {
     }
 }
 
-private struct ShareChart: View {
+private struct ShareChart: View, Equatable {
     let title: String
     let products: [MarketProduct]
-    let state: GameState
+    let playerColor: Color
+
+    static func == (a: ShareChart, b: ShareChart) -> Bool {
+        guard a.title == b.title && a.playerColor == b.playerColor && a.products.count == b.products.count else { return false }
+        for (x, y) in zip(a.products, b.products) {
+            if x.lab != y.lab || abs(x.share - y.share) > 0.002 { return false }
+        }
+        return true
+    }
 
     var body: some View {
         var byLab: [String: (String, Double, Bool)] = [:]
@@ -239,7 +250,7 @@ private struct ShareChart: View {
 
 extension ShareChart {
     func color(_ lab: String, _ player: Bool) -> Color {
-        if player { return Theme.logoColor(state.logoColor) }
+        if player { return playerColor }
         if let def = CompetitorCatalog.all.first(where: { $0.name == lab }) { return Theme.competitorColor(def.color) }
         return .gray.opacity(0.5)
     }

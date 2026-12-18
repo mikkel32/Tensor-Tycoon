@@ -25,12 +25,9 @@ struct FundingView: View {
                 Card {
                     CardHeader("Cap table", symbol: "chart.pie.fill", subtitle: "\(Fmt.count(total)) shares outstanding")
                     HStack(spacing: 16) {
-                        Chart(slices, id: \.0) { sl in
-                            SectorMark(angle: .value("Shares", sl.1), innerRadius: .ratio(0.55), angularInset: 1)
-                                .foregroundStyle(by: .value("Holder", sl.0))
-                        }
-                        .chartLegend(.hidden)
-                        .frame(width: 190, height: 190)
+                        CapTableChart(slices: slices.map { CapSlice(label: $0.0, shares: $0.1) })
+                            .equatable()
+                            .frame(width: 190, height: 190)
                         VStack(alignment: .leading, spacing: 5) {
                             ForEach(slices.prefix(10), id: \.0) { sl in
                                 HStack {
@@ -54,12 +51,9 @@ struct FundingView: View {
             if s.isPublic {
                 Card {
                     CardHeader("Stock", symbol: "chart.line.uptrend.xyaxis", subtitle: "\(Fmt.price(s.sharePrice)) per share")
-                    Chart(s.stock, id: \.date) { p in
-                        LineMark(x: .value("Date", p.date), y: .value("Price", p.price))
-                            .foregroundStyle(Theme.accentGradient)
-                    }
-                    .chartYScale(domain: .automatic(includesZero: false))
-                    .frame(height: 220)
+                    StockPriceChart(stock: s.stock)
+                        .equatable()
+                        .frame(height: 220)
                     let cap = s.maxOfferingFraction
                     if let why = s.offeringBlocker {
                         Label(why, systemImage: "clock").font(.callout).foregroundStyle(.secondary)
@@ -186,5 +180,38 @@ extension FundingView {
         var t = "At today's ~\(Fmt.money(pre)) valuation you'd ask for \(Fmt.money(asked)), but no investor puts in more than \(Fmt.money(capLo))–\(Fmt.money(capHi)) this year: expect offers of \(Fmt.money(capLo))–\(Fmt.money(hi)), about \(Fmt.pct(capLo / (pre + capLo), decimals: 1))–\(Fmt.pct(hi / (pre + hi), decimals: 1)) dilution."
         if pre * 0.05 / 0.95 >= capHi { t += " At your size the fraction you pick doesn't change that." }
         return t
+    }
+}
+
+private struct CapSlice: Equatable {
+    let label: String
+    let shares: Double
+}
+
+private struct CapTableChart: View, Equatable {
+    let slices: [CapSlice]
+
+    var body: some View {
+        Chart(slices, id: \.label) { sl in
+            SectorMark(angle: .value("Shares", sl.shares), innerRadius: .ratio(0.55), angularInset: 1)
+                .foregroundStyle(by: .value("Holder", sl.label))
+        }
+        .chartLegend(.hidden)
+    }
+}
+
+private struct StockPriceChart: View, Equatable {
+    let stock: [StockPoint]
+
+    static func == (a: StockPriceChart, b: StockPriceChart) -> Bool {
+        a.stock.count == b.stock.count && a.stock.last?.date == b.stock.last?.date && a.stock.last?.price == b.stock.last?.price
+    }
+
+    var body: some View {
+        Chart(stock, id: \.date) { p in
+            LineMark(x: .value("Date", p.date), y: .value("Price", p.price))
+                .foregroundStyle(Theme.accentGradient)
+        }
+        .chartYScale(domain: .automatic(includesZero: false))
     }
 }

@@ -17,6 +17,7 @@ struct Derived {
     var indexSet: [Benchmark] = []
     var board: [Leaderboard.Entry] = []
     var labs: [Leaderboard.LabRow] = []
+    var race36: (points: [Leaderboard.RacePoint], series: [Leaderboard.RaceSeries]) = ([], [])
     var entryByID: [String: Leaderboard.Entry] = [:]
     var rankByID: [String: Int] = [:]
     /// Labs out of the race (acquired or bankrupt): they don't rank.
@@ -51,6 +52,7 @@ struct Derived {
         if let previous {
             board = previous.board
             labs = previous.labs
+            race36 = previous.race36
             entryByID = previous.entryByID
             rankByID = previous.rankByID
             gone = previous.gone
@@ -64,6 +66,7 @@ struct Derived {
     mutating func rebuildIntelligence(_ s: GameState) {
         board = Leaderboard.entries(s, set: indexSet)
         labs = Leaderboard.labs(board, state: s)
+        race36 = Leaderboard.race(labs, today: s.date, months: 36, top: 4)
         gone = Leaderboard.goneLabs(s)
         entryByID.removeAll(keepingCapacity: true)
         rankByID.removeAll(keepingCapacity: true)
@@ -194,6 +197,12 @@ final class GameStore {
     var toast: Toast?
     var focusModelID: UUID?
     var focusAccelID: String?
+    var researchTab: ResearchTab = .tree
+    var focusTechID: String? = nil
+    private(set) var navBack: [Screen] = []
+    private(set) var navForward: [Screen] = []
+    var canGoBack: Bool { !navBack.isEmpty }
+    var canGoForward: Bool { !navForward.isEmpty }
     /// A finished training run whose report sheet should be shown.
     var reportRunID: UUID?
     /// 3.7: a launch whose launch-day report sheet is open.
@@ -237,6 +246,65 @@ final class GameStore {
     @ObservationIgnored private var lastAutosave = ""
     /// Expensive intelligence is at most 750 ms old during unattended playback, never stale after a player action.
     @ObservationIgnored private var lastIntelligenceRefresh = Date.distantPast
+    /// Coalesce background simulation publishes during active NSScrollView gestures so scrolling stays silky at 120 Hz.
+    @ObservationIgnored private var scrollObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var liveScrollDepth = 0
+    @ObservationIgnored private var liveScrollGuard: DispatchWorkItem?
+    @ObservationIgnored private var pendingTickState: GameState?
+    @ObservationIgnored private var pendingTickStartMonth: YM?
+
+    private static let prewarmHeroes: [(String, ImageLibrary.Size)] = [
+        ("hpc_marenostrum5", .banner), ("supercomputer", .banner), ("hyperscale_campus", .banner),
+        ("fab_cleanroom", .banner), ("stock_exchange", .banner), ("gov_capitol", .banner),
+        ("nvidia_hq", .banner), ("network", .banner), ("city_nyc", .banner),
+        ("wafer_closeup", .banner), ("sf_skyline", .banner),
+    ]
+
+    init() {
+        let nc = NotificationCenter.default
+        let startObs = nc.addObserver(forName: NSScrollView.willStartLiveScrollNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.beginLiveScroll() }
+        }
+        let endObs = nc.addObserver(forName: NSScrollView.didEndLiveScrollNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.endLiveScroll() }
+        }
+        scrollObservers = [startObs, endObs]
+    }
+
+    deinit {
+        liveScrollGuard?.cancel()
+        for o in scrollObservers { NotificationCenter.default.removeObserver(o) }
+    }
+
+    private func beginLiveScroll() {
+        liveScrollDepth += 1
+        liveScrollGuard?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.liveScrollDepth = 0
+                self?.flushPendingTick()
+            }
+        }
+        liveScrollGuard = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+    }
+
+    private func endLiveScroll() {
+        liveScrollDepth = max(0, liveScrollDepth - 1)
+        if liveScrollDepth == 0 {
+            liveScrollGuard?.cancel()
+            liveScrollGuard = nil
+            flushPendingTick()
+        }
+    }
+
+    private func flushPendingTick() {
+        guard let s = pendingTickState else { return }
+        let startMonth = pendingTickStartMonth ?? s.date.ym
+        pendingTickState = nil
+        pendingTickStartMonth = nil
+        commitTick(s, startMonth: startMonth, stop: false, reason: nil, finished: nil, urgent: false)
+    }
 
     /// Simulated days per real second.
     static let speeds: [(label: String, daysPerSecond: Double)] = [
@@ -305,23 +373,32 @@ final class GameStore {
     // MARK: Lifecycle
 
     func newGame(_ settings: NewGameSettings) {
+        pendingTickState = nil
+        pendingTickStartMonth = nil
         lastCustomChipCount = -1
         state = NewGame.create(settings)
         refreshDerived()
+        navBack.removeAll()
+        navForward.removeAll()
         screen = .dashboard
         showEraIntro = true
         setSpeed(0)
         save(force: true)
+        ImageLibrary.prewarm(Self.prewarmHeroes)
     }
 
     func quitToMenu() {
+        flushPendingTick()
         save(force: true)
         setSpeed(0)
+        navBack.removeAll()
+        navForward.removeAll()
         state = nil
         refreshDerived()
     }
 
     func setSpeed(_ s: Int) {
+        if s == 0 { flushPendingTick() }
         speed = s
         if s > 0 { pauseReason = nil }
         timer?.invalidate()
@@ -343,8 +420,8 @@ final class GameStore {
         guard days > 0 else { return }
         dayDebt -= Double(days)
         // Simulate on a local copy, then publish once: one UI update per frame no matter how many days pass.
-        var s = state!
-        let startMonth = s.date.ym
+        var s = pendingTickState ?? state!
+        let startMonth = pendingTickStartMonth ?? s.date.ym
         let training = Set(s.runs.filter { $0.status != .done && $0.status != .cancelled }.map(\.id))
         var finished: UUID? = nil
         for _ in 0..<days {
@@ -364,6 +441,17 @@ final class GameStore {
         }
         let urgent = s.decisions.contains(where: Alerts.isUrgent)
         let stop = s.gameOver != nil || urgent || reason != nil || finished != nil
+        if !stop && liveScrollDepth > 0 {
+            pendingTickState = s
+            if pendingTickStartMonth == nil { pendingTickStartMonth = startMonth }
+            return
+        }
+        pendingTickState = nil
+        pendingTickStartMonth = nil
+        commitTick(s, startMonth: startMonth, stop: stop, reason: reason, finished: finished, urgent: urgent)
+    }
+
+    private func commitTick(_ s: GameState, startMonth: YM, stop: Bool, reason: String?, finished: UUID?, urgent: Bool) {
         state = s
         let intelligenceDue = Date().timeIntervalSince(lastIntelligenceRefresh) >= 0.75
         refreshDerived(intelligence: stop || s.date.ym != startMonth || intelligenceDue)
@@ -380,6 +468,7 @@ final class GameStore {
 
     /// Advance exactly one day (for the "step" button).
     func step() {
+        flushPendingTick()
         guard state != nil else { return }
         Sim.advanceDay(&state!)
         state!.pauseRequested = false
@@ -422,6 +511,7 @@ final class GameStore {
 
     @discardableResult
     func act(_ success: String? = nil, _ action: (inout GameState) -> String?) -> Bool {
+        flushPendingTick()
         guard state != nil else { return false }
         if let err = StableID.drawing({ action(&state!) }) {
             show(err, error: true)
@@ -433,6 +523,7 @@ final class GameStore {
     }
 
     func mutate(_ action: (inout GameState) -> Void) {
+        flushPendingTick()
         guard state != nil else { return }
         StableID.drawing { action(&state!) }
         refreshDerived()
@@ -441,6 +532,7 @@ final class GameStore {
     /// Lightweight mutation for pure UI/read-tracking flags (`unreadNews`, `dismissAlert`, `lastLook`, `markBriefingSeen`).
     /// Updates chrome snapshots without rebuilding the leaderboard, rival watch or advisor.
     func mutateUI(_ action: (inout GameState) -> Void) {
+        flushPendingTick()
         guard state != nil else { return }
         StableID.drawing { action(&state!) }
         lastState = state
@@ -460,14 +552,36 @@ final class GameStore {
     var rivalsTab: RivalsTab?
     var rivalsLab: String?
 
+    func navigate(to target: Screen) {
+        guard target != screen else { return }
+        navBack.append(screen)
+        if navBack.count > 24 { navBack.removeFirst(navBack.count - 24) }
+        navForward.removeAll()
+        screen = target
+    }
+
+    func goBack() {
+        guard let prev = navBack.popLast() else { return }
+        navForward.append(screen)
+        if navForward.count > 24 { navForward.removeFirst(navForward.count - 24) }
+        screen = prev
+    }
+
+    func goForward() {
+        guard let next = navForward.popLast() else { return }
+        navBack.append(screen)
+        if navBack.count > 24 { navBack.removeFirst(navBack.count - 24) }
+        screen = next
+    }
+
     func open(_ s: Screen) {
         switch s {
-        case .rivalWatch: rivalsTab = .watch; screen = .rivals
-        case .industry: rivalsTab = .industry; screen = .rivals
-        case .competitors: rivalsTab = .labs; screen = .rivals
+        case .rivalWatch: rivalsTab = .watch; navigate(to: .rivals)
+        case .industry: rivalsTab = .industry; navigate(to: .rivals)
+        case .competitors: rivalsTab = .labs; navigate(to: .rivals)
         // 3.10: a government branch's money lives on Funding & Commissions (alerts and tips still link to Funding).
-        case .funding where state?.isPublicProgram == true: screen = .publicFunding
-        default: screen = s
+        case .funding where state?.isPublicProgram == true: navigate(to: .publicFunding)
+        default: navigate(to: s)
         }
     }
 
@@ -480,7 +594,7 @@ final class GameStore {
     func openLab(_ id: String) {
         rivalsLab = id
         rivalsTab = .labs
-        screen = .rivals
+        navigate(to: .rivals)
     }
 
     func openBriefing(_ id: UUID) {
@@ -510,6 +624,7 @@ final class GameStore {
 
     /// Encodes and writes on a background queue so saving never stalls the UI.
     func save(force: Bool = false) {
+        flushPendingTick()
         guard var s = state, let url = currentSaveURL else { return }
         s.idStream = StableID.current
         if !force && Date().timeIntervalSince(lastSave) < 12 { return }
@@ -524,6 +639,7 @@ final class GameStore {
 
     /// Writes the save before returning: used when quitting or relaunching for an update.
     func saveNow() {
+        flushPendingTick()
         guard var s = state, let url = currentSaveURL else { return }
         s.idStream = StableID.current
         lastSave = Date()
@@ -629,11 +745,15 @@ final class GameStore {
     }
 
     func load(_ url: URL) {
+        pendingTickState = nil
+        pendingTickStartMonth = nil
         openDecisionID = nil
         briefingID = nil
         pauseReason = nil
         launchRunID = nil
         focusRunID = nil
+        navBack.removeAll()
+        navForward.removeAll()
         let dec = SaveCoding.decoder()
         do {
             let data = try Data(contentsOf: url)
@@ -648,6 +768,7 @@ final class GameStore {
             refreshDerived()
             screen = .dashboard
             setSpeed(0)
+            ImageLibrary.prewarm(Self.prewarmHeroes)
             if !repaired.isEmpty {
                 // A part of the save this version couldn't read was reset rather than refusing the whole file.
                 show("Some of this save couldn't be read and was reset: \(repaired.prefix(3).joined(separator: ", "))\(repaired.count > 3 ? " and \(repaired.count - 3) more" : "").", error: true)

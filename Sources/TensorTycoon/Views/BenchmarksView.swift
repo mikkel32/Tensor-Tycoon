@@ -287,6 +287,29 @@ private struct BenchRow: View {
     }
 }
 
+private struct BenchmarkSOTAChart: View, Equatable {
+    let history: [(Date, Double)]
+    let floor: Double
+    let ceiling: Double
+    let saturation: Double
+
+    static func == (a: BenchmarkSOTAChart, b: BenchmarkSOTAChart) -> Bool {
+        a.history.count == b.history.count && a.history.last?.0 == b.history.last?.0 && a.history.last?.1 == b.history.last?.1
+            && a.floor == b.floor && a.ceiling == b.ceiling && a.saturation == b.saturation
+    }
+
+    var body: some View {
+        Chart {
+            ForEach(Array(history.enumerated()), id: \.offset) { _, h in
+                LineMark(x: .value("Date", h.0), y: .value("Score", h.1)).interpolationMethod(.stepEnd)
+                PointMark(x: .value("Date", h.0), y: .value("Score", h.1))
+            }
+            RuleMark(y: .value("Saturation", saturation)).foregroundStyle(.red.opacity(0.6)).lineStyle(StrokeStyle(dash: [4, 3]))
+        }
+        .chartYScale(domain: min(0, floor)...max(100, ceiling))
+    }
+}
+
 private struct BenchmarkDetail: View {
     @Environment(GameStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -331,15 +354,9 @@ private struct BenchmarkDetail: View {
                 if history.isEmpty {
                     Text("No models have attempted it yet.").foregroundStyle(.secondary)
                 } else {
-                    Chart {
-                        ForEach(Array(history.enumerated()), id: \.offset) { _, h in
-                            LineMark(x: .value("Date", h.0), y: .value("Score", h.1)).interpolationMethod(.stepEnd)
-                            PointMark(x: .value("Date", h.0), y: .value("Score", h.1))
-                        }
-                        RuleMark(y: .value("Saturation", bench.saturation)).foregroundStyle(.red.opacity(0.6)).lineStyle(StrokeStyle(dash: [4, 3]))
-                    }
-                    .chartYScale(domain: min(0, bench.floor)...max(100, bench.ceiling))
-                    .frame(height: 200)
+                    BenchmarkSOTAChart(history: history, floor: bench.floor, ceiling: bench.ceiling, saturation: bench.saturation)
+                        .equatable()
+                        .frame(height: 200)
                 }
             }
             if !mine.isEmpty {

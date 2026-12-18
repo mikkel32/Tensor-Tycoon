@@ -64,6 +64,12 @@ struct TensorTycoonApp: App {
                 Button("Go to…") { store.showPalette = true }
                     .keyboardShortcut("k")
                     .disabled(!store.hasGame)
+                Button("Back") { store.goBack() }
+                    .keyboardShortcut("[", modifiers: .command)
+                    .disabled(!store.canGoBack)
+                Button("Forward") { store.goForward() }
+                    .keyboardShortcut("]", modifiers: .command)
+                    .disabled(!store.canGoForward)
                 Button("Save Game") { store.save(force: true); store.show("Game saved") }
                     .keyboardShortcut("s")
                     .disabled(!store.hasGame)
