@@ -115,6 +115,9 @@ struct OperationsView: View {
             DelegateRow(title: "Serving optimiser", symbol: "bolt.horizontal.circle.fill",
                         detail: "Automatically turns on KV compression, prefix caching, disaggregated prefill/decode across mixed chip fleets, and the best smaller draft model for speculative decoding.",
                         isOn: flag(\.autoOptimizeServing), status: next["autoOptimizeServing"], record: record(s, ["serveopt"]))
+            DelegateRow(title: "Silicon & Fab Ops", symbol: "circle.grid.cross.fill",
+                        detail: "Deploys finished own silicon across ready sites, tunes open-fab product share to match packaging, renews expiring wafer/supply contracts when cash allows, and refreshes auto-priced SKUs.",
+                        isOn: flag(\.autoSilicon), status: next["autoSilicon"], record: record(s, ["silicon"]))
             DelegateRow(title: "Training", symbol: "flask.fill",
                         detail: "When no frontier run is going and chips sit idle, plans the best run your research allows on them and starts it — only if its forecast beats your best model.",
                         isOn: flag(\.autoTrain), status: next["autoTrain"], record: record(s, ["train"]))
@@ -167,7 +170,8 @@ struct OperationsView: View {
                     store.mutate {
                         $0.updateOps { o in
                             o.autoscale = true; o.autoLaunch = true; o.autoRenew = true; o.leaseIdle = true
-                            o.autoHire = true; o.autoRaises = true; o.autoLeads = true; o.autoTrain = true; o.autoOptimizeServing = true
+                            o.autoHire = true; o.autoRaises = true; o.autoLeads = true; o.autoTrain = true
+                            o.autoOptimizeServing = true; o.autoSilicon = true
                         }
                     }
                 }
@@ -175,7 +179,8 @@ struct OperationsView: View {
                     store.mutate {
                         $0.updateOps { o in
                             o.autoscale = false; o.autoLaunch = false; o.autoRenew = false; o.leaseIdle = false
-                            o.autoHire = false; o.autoRaises = false; o.autoLeads = false; o.autoTrain = false; o.autoOptimizeServing = false
+                            o.autoHire = false; o.autoRaises = false; o.autoLeads = false; o.autoTrain = false
+                            o.autoOptimizeServing = false; o.autoSilicon = false
                         }
                     }
                 }

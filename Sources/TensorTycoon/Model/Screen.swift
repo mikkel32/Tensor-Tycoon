@@ -174,3 +174,12 @@ enum ResearchTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 }
+
+enum SemiTab: String, CaseIterable, Identifiable {
+    case design = "Design"
+    case fabs = "Fabs & Foundries"
+    case supply = "Supply chain"
+    case sales = "Sales"
+
+    var id: String { rawValue }
+}

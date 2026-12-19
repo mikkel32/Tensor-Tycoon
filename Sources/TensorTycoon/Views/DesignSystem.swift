@@ -176,6 +176,22 @@ extension Fmt {
 // MARK: - Screen help
 
 extension Screen {
+    /// Category tint for sidebar icons so sections scan quickly.
+    var sectionColor: Color {
+        for (name, items) in Screen.sections where items.contains(self) {
+            switch name {
+            case "Company": return .blue
+            case "Build AI": return .purple
+            case "Evaluate": return .orange
+            case "Infrastructure": return .teal
+            case "R&D": return .pink
+            case "Business": return .green
+            default: return .secondary
+            }
+        }
+        return .secondary
+    }
+
     /// The glossary term closest to what the screen is about, for the page header's "?".
     var helpTerm: GlossaryTerm? {
         switch self {

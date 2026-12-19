@@ -77,8 +77,7 @@ struct AlertBanner: View {
         .padding(12)
         .frame(width: 350, alignment: .leading)
         .background(.regularMaterial, in: .rect(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(alert.tint.opacity(alert.critical || alert.celebrate ? 0.7 : 0.35), lineWidth: alert.critical ? 1.5 : 1))
-        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(alert.tint.opacity(alert.critical || alert.celebrate ? 0.75 : 0.4), lineWidth: alert.critical ? 1.5 : 1))
     }
 
     private var goLabel: String {

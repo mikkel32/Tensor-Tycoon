@@ -8,13 +8,49 @@ struct ModelsView: View {
     var body: some View {
         let s = store.game
         let focus = store.focusModelID
+        let liveModels = s.models.filter { $0.released && !$0.retired }
         let models = s.models.filter { showRetired || !$0.retired }
             .sorted { ($0.id == focus ? 1 : 0, $0.created) > ($1.id == focus ? 1 : 0, $1.created) }
+        let totalRevDay = liveModels.reduce(0.0) { $0 + $1.revenueDay }
+        let totalCostDay = liveModels.reduce(0.0) { acc, m in
+            acc + m.deployments.reduce(0.0) { sum, dep in
+                sum + (HardwareCatalog.get(dep.accelID).map { Economy.chipDailyCost($0, count: dep.chips, state: s) } ?? 0)
+            }
+        }
+        let totalCap = liveModels.reduce(0.0) { $0 + $1.capacityTokensDay }
+        let totalDem = liveModels.reduce(0.0) { $0 + $1.demandTokensDay }
+        let anyOverCap = liveModels.contains { $0.capacityTokensDay > 0 && $0.demandTokensDay > $0.capacityTokensDay }
+        let blendedMargin = totalRevDay > 0 ? (totalRevDay - totalCostDay) / totalRevDay : 0
+        let totalLoad = totalCap > 0 ? totalDem / totalCap : 0
         Page(title: "Models & Serving", subtitle: "Release models, give them accelerators, set prices. Tokens/sec comes from memory bandwidth; capacity from FLOPS.", screen: .models) {
             ScreenHint(.models)
+            if !liveModels.isEmpty {
+                KPIRow(minWidth: 180) {
+                    StatTile(title: "API revenue / day", value: Fmt.money(totalRevDay), detail: "\(liveModels.count) live model\(liveModels.count == 1 ? "" : "s")", symbol: "dollarsign.circle.fill", tint: .green)
+                    StatTile(title: "Serving cost / day", value: Fmt.money(totalCostDay), detail: "Amortised hardware + power", symbol: "bolt.fill", tint: .orange)
+                    StatTile(title: "Blended margin", value: totalRevDay > 0 ? Fmt.pct(blendedMargin, decimals: 0) : "—", detail: "Across live deployments", symbol: "percent", tint: blendedMargin >= 0.3 ? .teal : .orange)
+                    StatTile(title: "Total load", value: totalCap > 0 ? Fmt.pct(min(totalLoad, 9.99), decimals: 0) : "—", detail: anyOverCap ? "At least one model over 100%" : "Demand vs capacity", symbol: "gauge.medium", tint: anyOverCap ? .red : .blue)
+                }
+            }
             HStack {
                 Toggle("Show retired", isOn: $showRetired).toggleStyle(.switch)
                 Spacer()
+                if !liveModels.isEmpty {
+                    Button("Optimize all serving", systemImage: "bolt.horizontal.circle") {
+                        store.mutate { Operations.optimizeServing(&$0, $0.bonuses) }
+                        store.show("Applied KV quant, prefix cache, drafts & disaggregation where unlocked")
+                    }
+                    .controlSize(.small)
+                    if anyOverCap {
+                        Button("Auto-balance chips", systemImage: "arrow.triangle.2.circlepath") {
+                            store.mutate { Operations.autoscale(&$0, $0.bonuses, precision: 1.0) }
+                            store.show("Rebalanced serving chips toward overloaded models")
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                    }
+                }
                 Button("Train a new model", systemImage: "flask.fill") { store.open(.lab) }
             }
             if models.isEmpty {

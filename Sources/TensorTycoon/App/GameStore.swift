@@ -101,6 +101,13 @@ struct SidebarSnapshot: Equatable {
     var logoColor = 0
     var isPublicProgram = false
     var badges: [Screen: Int] = [:]
+    /// 3.8: compact "Active Now" summaries pinned in the sidebar.
+    var activeRunName: String? = nil
+    var activeRunPct: Int = 0
+    var activeDesignName: String? = nil
+    var activeDesignPhase: String? = nil
+    var readyChipsToDeploy: Int = 0
+    var inboxCount: Int = 0
 
     static func make(_ s: GameState) -> SidebarSnapshot {
         var b: [Screen: Int] = [:]
@@ -152,9 +159,22 @@ struct SidebarSnapshot: Equatable {
         if govR > 0 { b[.government] = govR }
         let chal = s.challenges.editions.filter { $0.status == .open }.count
         if chal > 0 { b[.challenges] = chal }
+        let liveRun = s.runs.first { $0.kind == .full && ($0.status == .running || $0.status == .postTraining) }
+            ?? s.runs.first { $0.status == .running || $0.status == .postTraining }
+        let runPct = liveRun.map { r -> Int in
+            let frac = r.status == .postTraining ? r.postTrainDone / max(r.postTrainFlops, 1) : r.progress
+            return max(0, min(100, Int((frac * 100).rounded())))
+        } ?? 0
+        let activeDesign = s.semi.designs.first { $0.phase.rawValue < SemiPhase.production.rawValue }
+        let rawReady = Int(s.semi.designs.filter(\.inProduction).reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
+        let roundedReady = (rawReady / 64) * 64
+        let inbox = s.decisions.filter { !Alerts.isUrgent($0) }.count
         return SidebarSnapshot(companyName: s.companyName, founderName: s.founderName,
                                logoSymbol: s.logoSymbol, logoColor: s.logoColor,
-                               isPublicProgram: s.isPublicProgram, badges: b)
+                               isPublicProgram: s.isPublicProgram, badges: b,
+                               activeRunName: liveRun?.design.name, activeRunPct: runPct,
+                               activeDesignName: activeDesign?.name, activeDesignPhase: activeDesign?.phase.title,
+                               readyChipsToDeploy: roundedReady, inboxCount: inbox)
     }
 }
 
@@ -163,19 +183,42 @@ struct ToolbarSnapshot: Equatable {
     var dateText = ""
     var cashText = "$0"
     var cashNegative = false
+    var netFlowText: String? = nil
+    var netFlowPositive = true
+    var rankText = "—"
     var creditsText: String? = nil
     var runRateText = "$0"
     var valuationText = "$0"
+    var isPublicProgram = false
     var unreadAlerts = 0
 
-    static func make(_ s: GameState, runRate: Double) -> ToolbarSnapshot {
-        ToolbarSnapshot(dateText: s.date.gameLong,
-                        cashText: Fmt.money(s.cash),
-                        cashNegative: s.cash < 0,
-                        creditsText: s.cloudCredits > 0 ? Fmt.money(s.cloudCredits) : nil,
-                        runRateText: Fmt.money(runRate),
-                        valuationText: Fmt.money(s.valuation),
-                        unreadAlerts: s.alerts.reduce(0) { $0 + ($1.seen ? 0 : 1) })
+    static func make(_ s: GameState, derived: Derived) -> ToolbarSnapshot {
+        let netFlow: Double? = {
+            if let last = s.history.last {
+                return last.revenue - last.opex - last.costInterest
+            }
+            let day = max(1, GameCalendar.components(s.date).day)
+            if s.month.revenue > 0 || s.month.opex > 0 {
+                return (s.month.revenue - s.month.opex - s.month.costInterest) / Double(day) * 30.4
+            }
+            return nil
+        }()
+        let netText = netFlow.map { ($0 >= 0 ? "+" : "−") + Fmt.money(abs($0), decimals: 1) + "/mo" }
+        let rank: String = {
+            let r = Agenda.race(derived.labs).rank
+            return r.map { "#\($0)" } ?? "—"
+        }()
+        return ToolbarSnapshot(dateText: s.date.gameLong,
+                               cashText: Fmt.money(s.cash),
+                               cashNegative: s.cash < 0,
+                               netFlowText: netText,
+                               netFlowPositive: (netFlow ?? 0) >= 0,
+                               rankText: rank,
+                               creditsText: s.cloudCredits > 0 ? Fmt.money(s.cloudCredits) : nil,
+                               runRateText: Fmt.money(derived.runRate),
+                               valuationText: Fmt.money(s.valuation),
+                               isPublicProgram: s.isPublicProgram,
+                               unreadAlerts: s.alerts.reduce(0) { $0 + ($1.seen ? 0 : 1) })
     }
 }
 
@@ -198,6 +241,7 @@ final class GameStore {
     var focusModelID: UUID?
     var focusAccelID: String?
     var researchTab: ResearchTab = .tree
+    var semiTab: SemiTab = .design
     var focusTechID: String? = nil
     private(set) var navBack: [Screen] = []
     private(set) var navForward: [Screen] = []
@@ -347,7 +391,7 @@ final class GameStore {
         if urgentDecisionID != nowUrgent { urgentDecisionID = nowUrgent }
         let newSidebar = SidebarSnapshot.make(s)
         if sidebar != newSidebar { sidebar = newSidebar }
-        let newToolbar = ToolbarSnapshot.make(s, runRate: derived.runRate)
+        let newToolbar = ToolbarSnapshot.make(s, derived: derived)
         if toolbar != newToolbar { toolbar = newToolbar }
         let newBanners = Array(s.alerts.filter { !$0.seen && ($0.critical || GameCalendar.daysBetween($0.date, s.date) <= 45) }.prefix(4))
         if unreadBanners != newBanners { unreadBanners = newBanners }
@@ -479,7 +523,14 @@ final class GameStore {
 
     /// Carry out a Chief of Staff fix, or open what it points at.
     func applyFix(_ item: AdvisorItem) {
-        guard let fix = item.fix else { open(item.screen); return }
+        guard let fix = item.fix else {
+            if item.screen == .semiconductors {
+                openSemiconductors(Semis.advisorTab(for: item.id))
+            } else {
+                open(item.screen)
+            }
+            return
+        }
         if case .openDecision(let id) = fix {
             openDecisionID = id
             return
@@ -572,6 +623,25 @@ final class GameStore {
         navBack.append(screen)
         if navBack.count > 24 { navBack.removeFirst(navBack.count - 24) }
         screen = next
+    }
+
+    func openSemiconductors(_ tab: SemiTab) {
+        semiTab = tab
+        navigate(to: .semiconductors)
+    }
+
+    func mobilizeFleet(recallLeased: Bool, freeResearch: Bool) {
+        mutate { s in
+            if recallLeased { s.leases.removeAll() }
+            if freeResearch { s.researchChips.removeAll() }
+        }
+        if recallLeased && freeResearch {
+            show("Recalled leased chips and freed research chips")
+        } else if recallLeased {
+            show("Recalled all leased chips")
+        } else if freeResearch {
+            show("Freed all research chips")
+        }
     }
 
     func open(_ s: Screen) {

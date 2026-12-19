@@ -150,6 +150,8 @@ struct SemiDesign: Codable, Identifiable, Hashable {
     /// List price per bin, and whether each bin is on sale.
     @DValue<SaveDefaults.ThreeZeros> var prices: [Double] = [0, 0, 0]
     @DValue<SaveDefaults.ThreeNo> var onSale: [Bool] = [false, false, false]
+    /// 3.8: automatically adjusts each bin's price monthly toward the revenue-maximizing optimal price.
+    @D var autoPrice: Bool = false
     @DValue<SaveDefaults.ThreeZeros> var made: [Double] = [0, 0, 0]
     /// Chips finished this month and last month, by bin (what customers' orders are sized from).
     @DValue<SaveDefaults.ThreeZeros> var monthMade: [Double] = [0, 0, 0]

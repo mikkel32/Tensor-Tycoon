@@ -201,6 +201,7 @@ struct ScreenRouter: View {
 
 struct Sidebar: View {
     @Environment(GameStore.self) private var store
+    @State private var filter = ""
 
     var body: some View {
         if store.hasGame {
@@ -210,39 +211,110 @@ struct Sidebar: View {
 
     private func list(_ sb: SidebarSnapshot) -> some View {
         let selection = Binding(get: { store.screen }, set: { store.open($0) })
+        let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
+        let hasActiveStrip = sb.activeRunName != nil || sb.activeDesignName != nil || sb.readyChipsToDeploy >= 64 || sb.inboxCount > 0
         return List(selection: selection) {
-            HStack(spacing: 10) {
-                CompanyLogo(symbol: sb.logoSymbol, color: Theme.logoColor(sb.logoColor), size: 34)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(sb.companyName).font(.headline).lineLimit(1)
-                    Text("CEO \(sb.founderName)").font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    CompanyLogo(symbol: sb.logoSymbol, color: Theme.logoColor(sb.logoColor), size: 34)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(sb.companyName).font(.headline).lineLimit(1)
+                        Text("CEO \(sb.founderName)").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass").font(.caption2).foregroundStyle(.secondary)
+                    TextField("Filter screens…", text: $filter)
+                        .textFieldStyle(.plain)
+                        .font(.caption)
+                    if !filter.isEmpty {
+                        Button { filter = "" } label: {
+                            Image(systemName: "xmark.circle.fill").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear filter")
+                    }
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(Color.primary.opacity(0.06), in: .rect(cornerRadius: 6))
+                if hasActiveStrip && q.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let run = sb.activeRunName {
+                            activePill(symbol: "chart.line.downtrend.xyaxis", text: "\(run) · \(sb.activeRunPct)%", tint: .purple) {
+                                store.open(.training)
+                            }
+                        }
+                        if let chip = sb.activeDesignName {
+                            activePill(symbol: "pencil.and.ruler.fill", text: "\(chip) · \(sb.activeDesignPhase ?? "Design")", tint: .indigo) {
+                                store.openSemiconductors(.design)
+                            }
+                        }
+                        if sb.readyChipsToDeploy >= 64 {
+                            activePill(symbol: "shippingbox.fill", text: "\(Fmt.int(sb.readyChipsToDeploy)) chips ready", tint: .green) {
+                                store.openSemiconductors(.sales)
+                            }
+                        }
+                        if sb.inboxCount > 0 {
+                            activePill(symbol: "tray.full.fill", text: "\(sb.inboxCount) in inbox", tint: .blue) {
+                                store.open(.dashboard)
+                            }
+                        }
+                    }
                 }
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, 4)
             .selectionDisabled()
 
             ForEach(Screen.sections, id: \.0) { section in
-                Section(section.0) {
-                    ForEach(section.1.filter { shown($0, isPublic: sb.isPublicProgram) }) { screen in
-                        let count = sb.badges[screen] ?? 0
-                        if screen == .publicFunding {
-                            // 3.10: the government's money tab is lit in purple.
-                            Label(screen.title, systemImage: screen.symbol)
-                                .foregroundStyle(.purple).fontWeight(.semibold)
-                                .listItemTint(.purple)
-                                .listRowBackground(RoundedRectangle(cornerRadius: 6).fill(Color.purple.opacity(0.16)).padding(.horizontal, 6))
+                let visible = section.1.filter { screen in
+                    guard shown(screen, isPublic: sb.isPublicProgram) else { return false }
+                    if q.isEmpty { return true }
+                    return screen.title.lowercased().contains(q) || section.0.lowercased().contains(q)
+                }
+                if !visible.isEmpty {
+                    Section(section.0) {
+                        ForEach(visible) { screen in
+                            let count = sb.badges[screen] ?? 0
+                            if screen == .publicFunding {
+                                // 3.10: the government's money tab is lit in purple.
+                                Label(screen.title, systemImage: screen.symbol)
+                                    .foregroundStyle(.purple).fontWeight(.semibold)
+                                    .listItemTint(.purple)
+                                    .listRowBackground(RoundedRectangle(cornerRadius: 6).fill(Color.purple.opacity(0.16)).padding(.horizontal, 6))
+                                    .badge(count)
+                                    .tag(screen)
+                            } else {
+                                Label {
+                                    Text(screen.title)
+                                } icon: {
+                                    Image(systemName: screen.symbol)
+                                        .foregroundStyle(screen.sectionColor)
+                                }
                                 .badge(count)
                                 .tag(screen)
-                        } else {
-                            Label(screen.title, systemImage: screen.symbol)
-                                .badge(count)
-                                .tag(screen)
+                            }
                         }
                     }
                 }
             }
         }
         .listStyle(.sidebar)
+    }
+
+    private func activePill(symbol: String, text: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(tint)
+                Text(text).font(.caption2.weight(.medium)).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(tint.opacity(0.11), in: .rect(cornerRadius: 6))
+            .contentShape(.rect(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
     }
 
     private func shown(_ screen: Screen, isPublic: Bool) -> Bool {
@@ -322,13 +394,35 @@ struct GameToolbar: ToolbarContent {
         }
         ToolbarItem(placement: .primaryAction) { AlertsToolbarButton() }
         ToolbarItem(placement: .primaryAction) {
-            HStack(spacing: 14) {
-                ToolbarStat(label: "Cash", value: tb.cashText, tint: tb.cashNegative ? .red : .primary)
-                if let credits = tb.creditsText {
-                    ToolbarStat(label: "Credits", value: credits, tint: .teal)
+            HStack(spacing: 12) {
+                Button { store.open(.leaderboard) } label: {
+                    ToolbarStat(label: "Rank", value: tb.rankText, tint: tb.rankText == "#1" ? .orange : .primary)
                 }
-                ToolbarStat(label: "Run-rate", value: tb.runRateText, tint: .primary)
-                ToolbarStat(label: "Valuation", value: tb.valuationText, tint: .primary)
+                .buttonStyle(.plain)
+                .help("Open Leaderboard")
+                Button { store.open(.finance) } label: {
+                    ToolbarStat(label: "Cash", value: tb.cashText, tint: tb.cashNegative ? .red : .primary,
+                                sub: tb.netFlowText, subTint: tb.netFlowPositive ? Theme.good : Theme.warning)
+                }
+                .buttonStyle(.plain)
+                .help("Open Finance")
+                if let credits = tb.creditsText {
+                    Button { store.open(.partners) } label: {
+                        ToolbarStat(label: "Credits", value: credits, tint: .teal)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open Compute Partners")
+                }
+                Button { store.open(.market) } label: {
+                    ToolbarStat(label: "Run-rate", value: tb.runRateText, tint: .primary)
+                }
+                .buttonStyle(.plain)
+                .help("Open Market & Products")
+                Button { store.open(tb.isPublicProgram ? .publicFunding : .funding) } label: {
+                    ToolbarStat(label: "Valuation", value: tb.valuationText, tint: .primary)
+                }
+                .buttonStyle(.plain)
+                .help(tb.isPublicProgram ? "Open Funding & Commissions" : "Open Funding & Equity")
             }
             .padding(.horizontal, 8)
         }
@@ -350,12 +444,20 @@ struct ToolbarStat: View {
     let label: String
     let value: String
     var tint: Color
+    var sub: String? = nil
+    var subTint: Color = .secondary
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 0) {
-            Text(label).font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).textCase(.uppercase)
+            HStack(spacing: 3) {
+                if let sub {
+                    Text(sub).font(.system(size: 8.5, weight: .semibold).monospacedDigit()).foregroundStyle(subTint)
+                }
+                Text(label).font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).textCase(.uppercase)
+            }
             Text(value).font(.callout.weight(.semibold).monospacedDigit()).foregroundStyle(tint)
         }
+        .contentShape(.rect)
     }
 }
 

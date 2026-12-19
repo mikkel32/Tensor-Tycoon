@@ -13,12 +13,16 @@ struct ComputeView: View {
         let powerKW = s.owned.reduce(0.0) { acc, b in acc + (HardwareCatalog.get(b.accelID).map(Economy.chipKW) ?? 0) * Double(b.count) }
         let waiting = Economy.waitingChips(s)
         let waitingCount = waiting.reduce(0) { $0 + $1.count }
+        let customH100e = pools.filter { Semis.isSemiChip($0.accel.id) }.reduce(0.0) { $0 + Double($1.total) * $1.accel.bf16 / HardwareCatalog.h100.bf16 }
+        let customPct = d.h100e > 0 && customH100e > 0 ? " · \(Fmt.pct(customH100e / d.h100e, decimals: 0)) custom silicon" : ""
+        let totalLeased = s.leases.values.reduce(0, +)
+        let totalResearch = s.researchChips.values.reduce(0, +)
         Page(title: "Compute Fleet", subtitle: "Every accelerator you own or rent, and what it's doing right now.", screen: .compute) {
             ScreenHint(.compute)
             KPIRow(minWidth: 200) {
                 StatTile(title: "Accelerators", value: Fmt.int(d.totalChips), detail: "\(Fmt.int(s.owned.reduce(0) { $0 + $1.count })) owned · \(Fmt.int(s.rentals.reduce(0) { $0 + $1.count })) rented"
                          + (waitingCount > 0 ? " · \(Fmt.int(waitingCount)) waiting for a site" : ""), symbol: "cpu.fill", tint: .green)
-                StatTile(title: "H100-equivalents", value: Fmt.count(d.h100e), detail: "BF16 dense", symbol: "equal.square.fill", tint: .blue, help: .h100e)
+                StatTile(title: "H100-equivalents", value: Fmt.count(d.h100e), detail: "BF16 dense\(customPct)", symbol: "equal.square.fill", tint: .blue, help: .h100e)
                 StatTile(title: "Peak low-precision", value: Fmt.tflops(peakPF * 1000), detail: "Best format per chip", symbol: "bolt.fill", tint: .orange)
                 StatTile(title: "Rental bill", value: "\(Fmt.money(rentMonth))/mo", detail: s.cloudCredits > 0 ? "\(Fmt.money(s.cloudCredits)) credits left" : "Billed daily", symbol: "cloud.fill", tint: .teal)
                 StatTile(title: "Owned IT load", value: Fmt.watts(powerKW * 1000), detail: "Before PUE overhead", symbol: "powerplug.fill", tint: .yellow)
@@ -56,8 +60,34 @@ struct ComputeView: View {
                 }
             } else {
                 Card {
-                    CardHeader("Allocation", symbol: "rectangle.split.3x1.fill", subtitle: "Training · Inference · Research · Self-improvement · Agent swarms · Leased out · Idle")
-                    ForEach(pools) { p in PoolRow(pool: p).equatable() }
+                    CardHeader(title: "Allocation", symbol: "rectangle.split.3x1.fill",
+                               subtitle: "Training · Inference · Research · Self-improvement · Agent swarms · Leased out · Idle") {
+                        HStack(spacing: 8) {
+                            if totalLeased > 0 {
+                                Button("Recall all leased (\(Fmt.int(totalLeased)))") {
+                                    store.mobilizeFleet(recallLeased: true, freeResearch: false)
+                                }
+                                .controlSize(.small)
+                            }
+                            if totalResearch > 0 {
+                                Button("Free research chips (\(Fmt.int(totalResearch)))") {
+                                    store.mobilizeFleet(recallLeased: false, freeResearch: true)
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                    ForEach(pools) { p in
+                        HStack(spacing: 10) {
+                            PoolRow(pool: p).equatable()
+                            Button("Order") {
+                                store.focusAccelID = p.accel.id
+                                store.open(.hardware)
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.bordered)
+                        }
+                    }
                     LazyVGrid(columns: Theme.columns(min: 130, spacing: 10), alignment: .leading, spacing: 4) {
                         LegendDot(color: .blue, label: "Training")
                         LegendDot(color: .green, label: "Inference")

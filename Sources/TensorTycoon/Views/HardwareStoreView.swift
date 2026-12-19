@@ -81,15 +81,27 @@ struct HardwareStoreView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 14)], spacing: 14) {
                 ForEach(items) { a in
                     Button { selected = a } label: {
+                        let isSemi = Semis.isSemiChip(a.id)
+                        let readyStock = isSemi ? Semis.available(a.id, s) : 0
+                        let buyP = Economy.canBuy(a, s) ? Economy.price(a, s) : nil
+                        let rentP = Economy.canRent(a, s) ? Economy.rentQuote(a, s) : nil
+                        let pflopCost: Double? = {
+                            guard a.best > 0 else { return nil }
+                            if let rentP { return rentP * 24 / (a.best / 1000.0) }
+                            if let buyP { return (buyP / (4 * 365)) / (a.best / 1000.0) }
+                            return nil
+                        }()
                         AcceleratorCard(accel: a,
-                                        buy: Economy.canBuy(a, s) ? Economy.price(a, s) : nil,
-                                        rent: Economy.canRent(a, s) ? Economy.rentQuote(a, s) : nil,
+                                        buy: buyP,
+                                        rent: rentP,
                                         owned: d.poolByID[a.id]?.total ?? 0,
                                         comingLabel: Economy.availableFor(a, s) > s.date.ym ? Economy.availableFor(a, s).label : nil,
                                         deal: Economy.hasDeal(a, s),
                                         early: Economy.isEarlyAccess(a, s),
                                         blocked: Partners.blocker(a, s) != nil,
-                                        partnerDiscount: Partners.discount(a, s))
+                                        partnerDiscount: Partners.discount(a, s),
+                                        readyStock: readyStock,
+                                        pflopDayCost: pflopCost)
                             .equatable()
                     }
                     .buttonStyle(.plain)
@@ -188,6 +200,8 @@ struct AcceleratorCard: View, Equatable {
     var early = false
     var blocked = false
     var partnerDiscount = 0.0
+    var readyStock = 0
+    var pflopDayCost: Double? = nil
 
     var body: some View {
         let a = accel
@@ -207,6 +221,8 @@ struct AcceleratorCard: View, Equatable {
                         PhotoPill(text: "Early access", color: .purple, symbol: "bolt.badge.clock.fill")
                     } else if let comingLabel {
                         PhotoPill(text: "Coming \(comingLabel)", color: .orange, symbol: "clock.fill")
+                    } else if Semis.isSemiChip(a.id) && readyStock > 0 {
+                        PhotoPill(text: "Your Silicon · \(Fmt.int(readyStock)) ready", color: .indigo, symbol: "shippingbox.fill")
                     } else if owned > 0 {
                         PhotoPill(text: "You have \(Fmt.int(owned))", color: .green, symbol: "checkmark.circle.fill")
                     }
@@ -243,6 +259,13 @@ struct AcceleratorCard: View, Equatable {
                         VStack(alignment: .leading, spacing: 0) {
                             Text(Fmt.money(buy)).font(.callout.weight(.semibold).monospacedDigit())
                             Text(a.vendor == .custom ? "at cost" : "to buy").font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if let pflopDayCost, pflopDayCost.isFinite {
+                        VStack(alignment: .center, spacing: 0) {
+                            Text(Fmt.money(pflopDayCost)).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(.teal)
+                            Text("$/PF-day").font(.system(size: 9)).foregroundStyle(.secondary)
                         }
                     }
                     Spacer()
@@ -455,16 +478,27 @@ struct AcceleratorDetail: View {
                         }
                     }
                     let total = buy * Double(qty)
+                    let isSemi = Semis.isSemiChip(a.id)
+                    let multi = isSemi ? s.totalFitsAcrossSites(for: a) : (total: 0, readyTotal: 0, breakdown: [])
+                    let singleFits = buySite(a, s).map { Campus.maxOrder(a, site: $0, s) } ?? 0
                     HStack {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("\(Fmt.money(total)) total").font(.headline.monospacedDigit())
                             Text(AlienFab.isAlienChip(a.id)
                                  ? "\(Fmt.watts(Economy.chipKW(a) * Double(qty) * 1000)) incl. servers · from your alien fab line (\(Fmt.count(s.alienFab.capacityMonth))/month): first chips in ~\(AlienFab.shipDays) days, all in ~\(AlienFab.leadDays(s, count: qty)) days · up to \(Fmt.int(min(AlienFab.maxOrder(s), AlienFab.backlogRoom(s)))) per order (\(Fmt.int(AlienFab.openBacklog(s))) already queued)"
+                                 : isSemi ? "\(Fmt.watts(Economy.chipKW(a) * Double(qty) * 1000)) incl. servers · ships in ~\(Semis.shipDays) days · \(Fmt.int(multi.total)) total fit across \(multi.breakdown.count) site\(multi.breakdown.count == 1 ? "" : "s")"
                                  : a.vendor == .custom ? "\(Fmt.watts(Economy.chipKW(a) * Double(qty) * 1000)) incl. servers · ships in ~\(Economy.leadTimeDays(a, s)) days · your own chip: no allocation limit"
                                  : "\(Fmt.watts(Economy.chipKW(a) * Double(qty) * 1000)) incl. servers · ships in ~\(Economy.leadTimeDays(a, s)) days · \(Fmt.int(Economy.allocationLimit(a, s))) available to you this quarter of \(Fmt.count(Economy.quarterlyProduction(a, s))) made")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
+                        if isSemi && qty > singleFits && qty <= min(multi.total, Semis.available(a.id, s)) {
+                            Button("Deploy across sites") {
+                                if store.act("Deployed across sites", { $0.orderOwnChipsMultiSite(a.id, count: qty) }) { dismiss() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.indigo)
+                        }
                         Button("Buy") {
                             guard let siteID = siteID ?? Campus.defaultSite(for: a, count: qty, s)?.id else { store.show("None of your sites can take these", error: true); return }
                             if store.act("Order placed", { $0.buyHardware(a.id, count: qty, siteID: siteID) }) { dismiss() }

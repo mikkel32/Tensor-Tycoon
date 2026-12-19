@@ -27,6 +27,7 @@ struct DashboardView: View {
             ScreenHint(.dashboard)
             TodayHeader(state: s, derived: d, race: race)
             HealthStrip(tiles: Health.tiles(s, pools: d.pools))   // 3.9
+            CommandStrip(state: s)
 
             DashboardSection(title: "Needs you", symbol: "exclamationmark.bubble.fill",
                              subtitle: needs.isEmpty ? "Nothing waiting on you" : "\(needs.count) item\(needs.count == 1 ? "" : "s") to look at") {
@@ -214,6 +215,59 @@ private struct HealthStrip: View {
     }
 }
 
+/// 3.8: 1-click Command Deck jumping straight into the highest-value workflows.
+private struct CommandStrip: View {
+    @Environment(GameStore.self) private var store
+    let state: GameState
+
+    var body: some View {
+        let s = state
+        let readyChips = Int(s.semi.designs.filter(\.inProduction).reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
+        let inDesign = s.semi.designs.filter { $0.phase.rawValue < SemiPhase.production.rawValue }.count
+        let activeDelegates = [s.ops.autoscale, s.ops.autoLaunch, s.ops.autoRenew, s.ops.leaseIdle, s.ops.autoHire,
+                               s.ops.autoRaises, s.ops.autoLeads, s.ops.autoTrain, s.ops.autoOptimizeServing, s.ops.autoSilicon]
+            .filter { $0 }.count
+        HStack(spacing: 10) {
+            commandButton("Train Model", symbol: "flask.fill", tint: .purple, badge: nil) { store.open(.lab) }
+            commandButton("Silicon Studio", symbol: "circle.grid.cross.fill", tint: .indigo,
+                          badge: readyChips >= 64 ? "\(Fmt.count(Double(readyChips))) ready" : (inDesign > 0 ? "\(inDesign) active" : nil)) {
+                store.openSemiconductors(readyChips >= 64 ? .sales : .design)
+            }
+            commandButton("Hardware Store", symbol: "cart.fill", tint: .teal, badge: nil) { store.open(.hardware) }
+            commandButton("Research Tree", symbol: "lightbulb.fill", tint: .pink, badge: s.researchQueue.isEmpty ? "Empty" : nil) {
+                store.researchTab = .tree; store.open(.research)
+            }
+            commandButton("COO Delegates", symbol: "switch.2", tint: .blue, badge: activeDelegates > 0 ? "\(activeDelegates) on" : nil) {
+                store.open(.operations)
+            }
+        }
+    }
+
+    private func commandButton(_ title: String, symbol: String, tint: Color, badge: String?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: symbol).font(.callout.weight(.semibold)).foregroundStyle(tint)
+                Text(title).font(.callout.weight(.semibold)).lineLimit(1)
+                if let badge {
+                    Text(badge)
+                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(tint, in: .capsule)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(tint.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(tint.opacity(0.28), lineWidth: 0.7))
+            .contentShape(.rect(cornerRadius: Theme.Radius.control))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 /// A headline number with a "?" for its glossary term and a link to the screen behind it.
 private struct HeadlineTile: View {
     @Environment(GameStore.self) private var store
@@ -377,7 +431,13 @@ struct AdviceRow: View {
                     .controlSize(.small)
                     .tint(tint)
             }
-            Button("Open \(item.screen.title)") { store.open(item.screen) }
+            Button("Open \(item.screen.title)") {
+                if item.screen == .semiconductors {
+                    store.openSemiconductors(Semis.advisorTab(for: item.id))
+                } else {
+                    store.open(item.screen)
+                }
+            }
                 .buttonStyle(.link)
                 .font(.caption)
             Spacer(minLength: 0)

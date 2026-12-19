@@ -514,6 +514,7 @@ enum Advisor {
             case "autoHire": s.ops.autoHire = true; Operations.autoHire(&s, precision: precision)
             case "autoRaises": s.ops.autoRaises = true; Operations.autoRaises(&s)
             case "autoTrain": s.ops.autoTrain = true; Operations.autoTrain(&s, precision: precision)
+            case "autoSilicon": s.ops.autoSilicon = true; Operations.autoSilicon(&s, everyDays: Operations.competence(s).everyDays)
             default: return "Unknown delegate."
             }
             return nil

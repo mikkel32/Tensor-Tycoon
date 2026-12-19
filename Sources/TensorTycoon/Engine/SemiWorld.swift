@@ -23,6 +23,16 @@ extension Semis {
         s.semi.repHit *= 0.93
         // 3.9: your chips run as well as your compiler lets them; re-register them as it matures.
         if abs(s.semi.software - s.semi.softwareRegistered) >= 0.005 && s.customChips.contains(where: { isSemiChip($0.id) }) { refreshChips(&s) }
+        // 3.8: smoothly auto-price bins for designs with autoPrice enabled.
+        for i in s.semi.designs.indices where s.semi.designs[i].inProduction && s.semi.designs[i].autoPrice {
+            let d = s.semi.designs[i]
+            for b in 0..<3 where d.onSale[b] && d.chipIDs.indices.contains(b) {
+                let target = suggestedPrices(for: d, bin: b, s).optimal
+                let cur = d.prices[b] > 0 ? d.prices[b] : target
+                let next = ((cur * 0.4 + target * 0.6) / 10).rounded() * 10
+                s.semi.designs[i].prices[b] = max(500, next)
+            }
+        }
         expire(&s)
         shocks(&s)
         orders(&s)
@@ -457,7 +467,7 @@ extension GameState {
     }
 
     mutating func startChipDesign(node: String, die: String, stacks: Int, focus: ChipFocus, verification: Int, teamID: UUID?,
-                                   link: ChipLink = .switched, portOf: UUID? = nil) -> String? {
+                                   link: ChipLink = .switched, portOf: UUID? = nil, customName: String? = nil) -> String? {
         guard let team = Semis.team(self, teamID) else { return "Pick a design team (hire one first)." }
         guard Semis.designable(self).contains(where: { $0.id == node }) else { return "That node isn't available to design for yet." }
         guard SemiCatalog.dieByID[die] != nil else { return "Pick a die configuration." }
@@ -487,7 +497,8 @@ extension GameState {
         Semis.engage(&self)
         // 3.9: one past the newest qualified design of this focus; a port stays in its parent's generation.
         let gen = port?.generation ?? Semis.nextGeneration(focus, self)
-        let name = "\(SemiCatalog.codenames[semi.counter % SemiCatalog.codenames.count])-\(gen)"
+        let trimmedName = customName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = trimmedName.isEmpty ? "\(SemiCatalog.codenames[semi.counter % SemiCatalog.codenames.count])-\(gen)" : trimmedName
         semi.counter += 1
         var des = SemiDesign(name: name, generation: gen, node: node, die: die, stacks: stacks, focus: focus, verification: clamp(verification, 0, 2),
                              teamID: team.id, started: date)
@@ -717,6 +728,60 @@ extension GameState {
         }
         if let onSale { semi.designs[i].onSale[bin] = onSale }
         return nil
+    }
+
+    /// 3.8: toggles automatic monthly pricing for a chip design and immediately applies optimal prices when turned on.
+    mutating func setChipAutoPrice(_ id: UUID, _ on: Bool) -> String? {
+        guard let i = semi.designs.firstIndex(where: { $0.id == id }) else { return "Not found." }
+        semi.designs[i].autoPrice = on
+        if on && semi.designs[i].inProduction {
+            for b in 0..<3 where semi.designs[i].chipIDs.indices.contains(b) {
+                let target = Semis.suggestedPrices(for: semi.designs[i], bin: b, self).optimal
+                semi.designs[i].prices[b] = max(500, target)
+            }
+            Semis.log(&self, "Enabled auto-pricing on \(semi.designs[i].name).")
+        }
+        return nil
+    }
+
+    /// 3.8: atomically books wafers plus matching packaging and HBM contracts for a design.
+    mutating func bookBalancedSupply(for designID: UUID, targetWafers: Double, months: Int = 24, foundryID: String? = nil) -> String? {
+        undoingOnError { st in
+            guard let d = st.semi.designs.first(where: { $0.id == designID }) else { return "Design not found." }
+            let plan = Semis.planSupplyKit(for: d, targetWafers: targetWafers, months: months, foundryID: foundryID, st)
+            if let blocker = plan.blocker { return blocker }
+            if let err = st.bookWafers(foundry: plan.foundryID, node: plan.nodeID, wafersMonth: plan.wafersMonth, months: plan.months, startDelayMonths: plan.startDelayMonths, designID: d.id) {
+                return err
+            }
+            for order in plan.packOrders {
+                if let err = st.signSupply(supplier: order.supplierID, units: order.units, months: plan.months) {
+                    return err
+                }
+            }
+            for order in plan.hbmOrders {
+                if let err = st.signSupply(supplier: order.supplierID, units: order.units, months: plan.months) {
+                    return err
+                }
+            }
+            Semis.log(&st, "Booked balanced supply kit for \(d.name): \(Fmt.count(plan.wafersMonth)) wafers/mo + \(plan.packOrders.count) pack + \(plan.hbmOrders.count) HBM contract\(plan.hbmOrders.count == 1 ? "" : "s").", tone: 1)
+            return nil
+        }
+    }
+
+    /// 3.8: atomically signs additional packaging or HBM contracts to clear the current bottleneck for a design.
+    mutating func fixSemiBottleneck(for designID: UUID) -> String? {
+        undoingOnError { st in
+            guard let d = st.semi.designs.first(where: { $0.id == designID }) else { return "Design not found." }
+            guard let fix = Semis.bottleneckFix(for: d, st) else { return "No bottleneck expansion available right now." }
+            if fix.deposit > st.cash { return "Needs \(Fmt.money(fix.deposit)) refundable deposit; you have \(Fmt.money(st.cash))." }
+            for order in fix.orders {
+                if let err = st.signSupply(supplier: order.supplierID, units: order.units, months: 24) {
+                    return err
+                }
+            }
+            Semis.log(&st, "\(d.name): \(fix.label).", tone: 1)
+            return nil
+        }
     }
 
     @discardableResult

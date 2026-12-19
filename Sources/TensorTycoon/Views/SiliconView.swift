@@ -1,37 +1,36 @@
 import SwiftUI
 
-/// 3.9: Custom Silicon is the summary of your silicon: what your chip business is doing, what your chips cost per
-/// PFLOP-day against merchant parts, every chip you own the design of, and any partner programme an older save still
-/// has running. New chips are designed on the Semiconductors page (the old partner programmes are closed to new chips).
+/// 3.8: Custom Silicon executive hub — fleet economics, quick jumps into Semiconductors tabs, live chip blueprints,
+/// HQ synergy, and 1-click deployment across sites.
 struct SiliconView: View {
     @Environment(GameStore.self) private var store
 
     var body: some View {
         let s = store.game
         let unlocked = store.derived.bonuses.has(.customSilicon)
-        Page(title: "Custom Silicon", subtitle: "Google has TPUs, Amazon has Trainium, Microsoft has Maia, Meta has MTIA. Your own accelerators are designed, made and sold on the Semiconductors page; this is where you see what they are worth to you.", screen: .silicon) {
-            HeroBanner(image: "wafer", height: 160) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Your own accelerator").font(.title.weight(.bold))
-                    Text("Design team → node → tape-out → bring-up → wafers, packaging and HBM → your fleet and your customers.")
-                        .font(.callout).opacity(0.9)
+        Page(title: "Custom Silicon", subtitle: "Your executive silicon dashboard: fleet savings, chip blueprints, design synergy, and 1-click access to the Semiconductors studio.", screen: .silicon) {
+            HeroBanner(image: "wafer", height: 155) {
+                HStack(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Your own accelerator").font(.title.weight(.bold))
+                        Text("Design team → node → tape-out → bring-up → balanced supply kit → your fleet and your customers.")
+                            .font(.callout).opacity(0.9)
+                    }
+                    Spacer()
+                    Button("Open Silicon Studio") { store.openSemiconductors(.design) }
+                        .buttonStyle(.borderedProminent)
                 }
             }
-            if !unlocked {
-                Card {
-                    CardHeader("Locked", symbol: "lock.fill")
-                    Text("Research **Custom Accelerator Design** to start a chip programme, then hire a design team on the Semiconductors page.")
-                    HStack {
-                        let queued = s.researchQueue.contains("custom_silicon")
-                        Button(queued ? "Queued" : "Queue research") {
-                            store.act("Queued Custom Accelerator Design") { $0.queueResearch("custom_silicon") }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(queued)
-                        Button("Open Research") { store.open(.research) }
-                    }
-                }
-            } else {
+            HStack(spacing: 10) {
+                quickTabButton("Design Studio", symbol: "pencil.and.ruler.fill", tab: .design, tint: .indigo)
+                quickTabButton("Fabs & Foundries", symbol: "building.2.fill", tab: .fabs, tint: .blue)
+                quickTabButton("Supply Chain", symbol: "arrow.triangle.branch", tab: .supply, tint: .orange)
+                quickTabButton("Chip Sales & Deploy", symbol: "shippingbox.fill", tab: .sales, tint: .green)
+            }
+            if !unlocked || Progression.blocker(s, .chipTeams) != nil {
+                SemiUnlockRoadmapCard(state: s)
+            }
+            if unlocked {
                 SiliconProgrammeCard(state: s)
             }
             if s.semi.designs.contains(where: { $0.inProduction || $0.phase == .retired }) { ComputeEconomicsCard(state: s) }
@@ -51,6 +50,19 @@ struct SiliconView: View {
             }
             SupplyDealsCard(state: s)
         }
+    }
+
+    private func quickTabButton(_ title: String, symbol: String, tab: SemiTab, tint: Color) -> some View {
+        Button {
+            store.openSemiconductors(tab)
+        } label: {
+            Label(title, systemImage: symbol)
+                .font(.callout.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+        }
+        .buttonStyle(.bordered)
+        .tint(tint)
     }
 }
 
@@ -72,13 +84,23 @@ private struct SiliconProgrammeCard: View {
                 NextStep("Hire a design team to start your first accelerator. A chip takes one to two years from architecture to qualified silicon, and a compiler team to run well.",
                          action: "Semiconductors", screen: .semiconductors)
             } else {
-                EqualColumns(minWidth: 140, spacing: 10, maxColumns: 5) {
-                    MetricTile(label: "Engineers", value: "\(s.semi.teams.reduce(0) { $0 + $1.engineers }) + \(s.semi.compilerEngineers) compiler", symbol: "person.3.fill")
-                    MetricTile(label: "In design", value: "\(inDesign.count)", symbol: "pencil.and.ruler.fill")
-                    MetricTile(label: "In production", value: "\(making.count)", symbol: "cpu")
-                    MetricTile(label: "Software maturity", value: Fmt.pct(s.semi.software, decimals: 0), symbol: "chevron.left.forwardslash.chevron.right", tint: s.semi.software < 0.4 ? Theme.warning : .primary)
-                    MetricTile(label: "Chips made", value: Fmt.count(s.semi.designs.reduce(0) { $0 + $1.made.reduce(0, +) }), symbol: "shippingbox.fill")
+            let ec = Semis.computeEconomics(s, store.derived.bonuses)
+            let bestMine = ec.mine.map(\.trainCost).min()
+            let savingsPct: String? = {
+                guard let bestMine, let m = ec.train, m.trainCost > 0, m.trainCost.isFinite else { return nil }
+                let diff = (m.trainCost - bestMine) / m.trainCost
+                return Fmt.signedPct(diff, decimals: 0)
+            }()
+            EqualColumns(minWidth: 140, spacing: 10, maxColumns: 6) {
+                MetricTile(label: "Engineers", value: "\(s.semi.teams.reduce(0) { $0 + $1.engineers }) + \(s.semi.compilerEngineers) compiler", symbol: "person.3.fill")
+                MetricTile(label: "In design", value: "\(inDesign.count)", symbol: "pencil.and.ruler.fill")
+                MetricTile(label: "In production", value: "\(making.count)", symbol: "cpu")
+                MetricTile(label: "Software maturity", value: Fmt.pct(s.semi.software, decimals: 0), symbol: "chevron.left.forwardslash.chevron.right", tint: s.semi.software < 0.4 ? Theme.warning : .primary)
+                MetricTile(label: "Chips made", value: Fmt.count(s.semi.designs.reduce(0) { $0 + $1.made.reduce(0, +) }), symbol: "shippingbox.fill")
+                if let savingsPct {
+                    MetricTile(label: "vs Merchant $/PF-d", value: savingsPct, symbol: "dollarsign.arrow.circlepath", tint: savingsPct.hasPrefix("+") ? .green : .orange)
                 }
+            }
                 ForEach(inDesign.prefix(3)) { d in
                     HStack {
                         Text(d.name).font(.callout.weight(.semibold))
@@ -168,17 +190,22 @@ private struct SiliconTeamCard: View {
     var body: some View {
         let designers = state.employees.filter { $0.role == .chipDesigner }
         let f = Silicon.designerFactor(state)
+        let semiEng = state.semi.teams.reduce(0) { $0 + $1.engineers }
         Card {
-            CardHeader("Silicon team", symbol: Role.chipDesigner.symbol, subtitle: "\(designers.count) chip designer\(designers.count == 1 ? "" : "s")")
+            CardHeader("HQ silicon leadership & synergy", symbol: Role.chipDesigner.symbol,
+                       subtitle: "\(designers.count) HQ senior chip designer\(designers.count == 1 ? "" : "s") · \(semiEng) semiconductor engineers")
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Team strength").font(.caption.weight(.semibold))
+                    Text("HQ architect strength (\(Fmt.pct(f, decimals: 0)))").font(.caption.weight(.semibold))
                     Meter(value: f, tint: .indigo, height: 8)
-                    Text("Up to 30% faster programs, better chips and fewer respins at full strength (~20 senior designers).")
+                    Text("Your HQ chip designers lead your semiconductor teams: up to **−15% design time**, **−25% respin risk**, and **+0.08 architecture quality** at full strength (~20 senior designers), multiplying your \(semiEng)-engineer design teams.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 20)
-                Button("Hire in Team") { store.open(.team) }
+                VStack(spacing: 6) {
+                    Button("Hire in Team") { store.open(.team) }.buttonStyle(.borderedProminent).controlSize(.small)
+                    Button("Design Teams") { store.openSemiconductors(.design) }.controlSize(.small)
+                }
             }
         }
     }
@@ -192,18 +219,36 @@ private struct CustomChipCard: View {
     var body: some View {
         let c = chip
         let ref = Silicon.reference(state)
+        let semiInfo = Semis.design(ofChip: c.id, state).map { state.semi.designs[$0.index] }
+        let isSemi = Semis.isSemiChip(c.id)
+        let avail = isSemi ? Semis.available(c.id, state) : 0
+        let fitsMulti = isSemi ? (HardwareCatalog.get(c.id).map { state.totalFitsAcrossSites(for: $0).total } ?? 0) : 0
+        let deployQty = min(avail, fitsMulti)
         Card(padding: 0) {
-            // Your own chip has no photo: a wafer stands in for it.
-            Photo(key: c.focus == .training ? "wafer" : "wafer_closeup", illustrative: true)
-                .frame(height: 110)
-                .clipped()
+            if let d = semiInfo {
+                let sp = Semis.spec(d, bin: Semis.design(ofChip: c.id, state)?.bin ?? 0, state)
+                let tapeYear = d.tapeoutYear > 0 ? d.tapeoutYear : (d.qualified?.decimalYear ?? state.year)
+                ChipDieBlueprintView(nodeID: d.node, dieID: d.die, stacks: d.stacks, focus: d.focus, link: Semis.link(d),
+                                     year: tapeYear, spec: sp, refLabel: Semis.perfLabel(sp.bf16, state), compact: true)
+                    .padding(.horizontal, 12).padding(.top, 12)
+            } else {
+                Photo(key: c.focus == .training ? "wafer" : "wafer_closeup", illustrative: true)
+                    .frame(height: 110)
+                    .clipped()
+            }
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(c.name).font(.title3.weight(.bold))
                     Spacer()
                     Pill(text: c.focus.rawValue, color: .indigo)
                 }
-                Text("\(c.process) · gen \(c.generation) · delivered \(c.available.gameMonth)").font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Text("\(c.process) · gen \(c.generation) · delivered \(c.available.gameMonth)").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    if isSemi && avail > 0 {
+                        Pill(text: "\(Fmt.int(avail)) ready", color: .green, symbol: "shippingbox.fill")
+                    }
+                }
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
                     GridRow {
                         Text("").font(.caption)
@@ -220,10 +265,19 @@ private struct CustomChipCard: View {
                         row("Training MFU", Fmt.pct(a.baseMFU, decimals: 1), Fmt.pct(ref.baseMFU, decimals: 1))
                         row("Scale-up", "\(a.scaleUp) chips", "\(ref.scaleUp) chips")
                     }
-                    row(Semis.isSemiChip(c.id) ? "Server + silicon" : "Price", Fmt.money(c.unitCost + Semis.siliconCost(c.id, state)), ref.price.map { Fmt.money($0) } ?? "—")
+                    row(isSemi ? "Server + silicon" : "Price", Fmt.money(c.unitCost + Semis.siliconCost(c.id, state)), ref.price.map { Fmt.money($0) } ?? "—")
                 }
-                if Semis.isSemiChip(c.id) {
-                    Button("Take from stock on the Semiconductors page") { store.open(.semiconductors) }.buttonStyle(.borderedProminent)
+                if isSemi {
+                    HStack(spacing: 8) {
+                        if deployQty >= 1 {
+                            Button("Deploy \(Fmt.int(deployQty)) to Fleet") {
+                                store.act("Deploying \(Fmt.int(deployQty)) chips") { $0.orderOwnChipsMultiSite(c.id, count: deployQty) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                        Button("Manage Sales") { store.openSemiconductors(.sales) }
+                            .buttonStyle(.bordered)
+                    }
                 } else {
                     Button("Order in Hardware Store") { store.open(.hardware) }.buttonStyle(.borderedProminent)
                 }

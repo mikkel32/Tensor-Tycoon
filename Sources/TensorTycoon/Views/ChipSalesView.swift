@@ -57,9 +57,17 @@ struct ChipSalesView: View {
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                if Semis.isSemiChip(c.id) {   // 3.5: sold from the Semiconductors page
-                                    Text("Made and sold by your semiconductor business.").font(.caption).foregroundStyle(.secondary)
-                                    Button("Semiconductors") { store.open(.semiconductors) }
+                                if Semis.isSemiChip(c.id) {   // 3.5 / 3.8: sold from Semiconductors → Sales
+                                    if let (di, bi) = Semis.design(ofChip: c.id, s) {
+                                        let d = s.semi.designs[di]
+                                        let rev = d.revenue
+                                        let sold = d.sold.indices.contains(bi) ? d.sold[bi] : 0
+                                        Text("\(Fmt.count(sold)) sold · \(Fmt.money(rev)) product revenue").font(.caption).foregroundStyle(.secondary)
+                                    } else {
+                                        Text("Made and sold by your semiconductor business.").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Button("Manage in Semiconductors → Sales") { store.openSemiconductors(.sales) }
+                                        .buttonStyle(.borderedProminent)
                                 } else if !c.alien {   // 3.9: partner-programme chips are built for you only
                                     Text("Built for you only by a partner programme. To sell chips, design and make one on the Semiconductors page.")
                                         .font(.caption).foregroundStyle(.secondary)

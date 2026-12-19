@@ -1500,4 +1500,231 @@ enum Semis {
         s.semi.month.taken += Double(count)
         return shipDays
     }
+
+    // MARK: - 3.8: Balanced Supply Kit, Bottleneck Fixes, Smart Pricing & Tab Routing
+
+    struct SupplyKitOrder: Identifiable {
+        let supplierID: String
+        let name: String
+        let units: Double
+        let price: Double
+        var id: String { supplierID }
+    }
+
+    struct SupplyKitPlan {
+        let designID: UUID
+        let foundryID: String
+        let foundryName: String
+        let nodeID: String
+        let wafersMonth: Double
+        let startDelayMonths: Int
+        let months: Int
+        let expectedChipsMonth: Double
+        let packOrders: [SupplyKitOrder]
+        let hbmOrders: [SupplyKitOrder]
+        let waferPrice: Double
+        let totalDeposit: Double
+        let monthlyCost: Double
+        let estUnitCost: Double
+        let estMonthlyProfit: Double
+        let blocker: String?
+    }
+
+    /// Remaining days until a design reaches production (0 if already qualified/in production).
+    static func daysToQualify(_ d: SemiDesign, _ s: GameState) -> Double {
+        if d.inProduction || d.phase == .retired { return 0 }
+        let p = plan(node: d.node, verification: d.verification, team: team(s, d.teamID), derived: isPort(d), link: link(d), s)
+        var days = max(0, d.phaseDaysLeft)
+        let startNext = d.phaseRaw + 1
+        if startNext < p.phaseDays.count {
+            for idx in startNext..<p.phaseDays.count { days += p.phaseDays[idx] }
+        }
+        return days
+    }
+
+    /// Computes total active + pending supply capacity (slots or stacks/month) across all contracts.
+    static func totalSupplyCommitted(_ kind: String, _ s: GameState) -> Double {
+        s.semi.supply.filter { $0.kind == kind && ($0.own || $0.end > s.date) }.reduce(0) { acc, c in
+            let yld = kind == "hbm" ? (SemiCatalog.supplierByID[c.supplier]?.yield ?? 0.97) : 1.0
+            return acc + c.units * yld
+        }
+    }
+
+    /// Estimates existing free headroom of packaging slots or HBM stacks/month after accounting for other in-production designs.
+    static func freeSupplyHeadroom(_ kind: String, excluding designID: UUID, _ s: GameState) -> Double {
+        let total = totalSupplyCommitted(kind, s)
+        var used = 0.0
+        for other in s.semi.designs where other.inProduction && other.id != designID {
+            let srcs = sources(other, s)
+            let diesMonth = srcs.reduce(0) { $0 + $1.wafersDay * 30.4 * $1.yield.diesPerWafer * $1.yield.good }
+            let chipsMonth = diesMonth / Double(SemiCatalog.die(other.die).dies)
+            used += kind == "pack" ? chipsMonth * slotsPerChip(other) : chipsMonth * Double(other.stacks)
+        }
+        return max(0, total - used)
+    }
+
+    /// Allocates `needed` units/month greedily across eligible suppliers (best yield first, then lowest price).
+    static func allocateSuppliers(kind: String, needed: Double, months: Int, _ s: GameState) -> [SupplyKitOrder] {
+        var left = (needed / 100).rounded(.up) * 100
+        guard left >= 100 else { return [] }
+        let eligible = SemiCatalog.suppliers
+            .filter { $0.kind == kind && $0.from <= s.year }
+            .sorted { a, b in
+                if abs(a.yield - b.yield) > 0.001 { return a.yield > b.yield }
+                return a.priceFactor < b.priceFactor
+            }
+        var orders: [SupplyKitOrder] = []
+        for sup in eligible where left >= 100 {
+            let free = max(0, supplyCap(sup, s) - supplyBooked(s, supplier: sup.id))
+            let take = (min(left, free) / 100).rounded(.down) * 100
+            guard take >= 100 else { continue }
+            let price = supplyPrice(sup, s) * (months >= 24 ? 0.92 : 1.0)
+            orders.append(SupplyKitOrder(supplierID: sup.id, name: sup.name, units: take, price: price))
+            left -= take
+        }
+        return orders
+    }
+
+    /// Plans a balanced wafers + packaging + HBM supply kit for a design.
+    static func planSupplyKit(for d: SemiDesign, targetWafers: Double, months: Int = 24, foundryID: String? = nil, _ s: GameState) -> SupplyKitPlan {
+        let n = SemiCatalog.node(d.node)
+        let term = max(6, months)
+        let chosenFoundry: Foundry? = {
+            if let fid = foundryID, let f = SemiCatalog.foundryByID[fid], offered(n, f, s), foundryBlocker(f, n, s) == nil {
+                return f
+            }
+            return SemiCatalog.foundries
+                .filter { offered(n, $0, s) && foundryBlocker($0, n, s) == nil }
+                .max { (waferCap($0, n, s).value - waferBooked(s, foundry: $0.id, node: n.id)) < (waferCap($1, n, s).value - waferBooked(s, foundry: $1.id, node: n.id)) }
+        }()
+        guard let f = chosenFoundry else {
+            return SupplyKitPlan(designID: d.id, foundryID: foundryID ?? "fsw", foundryName: "No eligible foundry", nodeID: d.node,
+                                 wafersMonth: 0, startDelayMonths: 0, months: term, expectedChipsMonth: 0,
+                                 packOrders: [], hbmOrders: [], waferPrice: 0, totalDeposit: 0, monthlyCost: 0,
+                                 estUnitCost: 0, estMonthlyProfit: 0, blocker: "No foundry offers \(n.short) right now (first opens \(Fmt.trim(launch(n, s), 1))).")
+        }
+        let room = max(0, waferCap(f, n, s).value - waferBooked(s, foundry: f.id, node: n.id))
+        let wafers = (min(max(0, targetWafers), room) / 100).rounded(.down) * 100
+        let toQualify = daysToQualify(d, s)
+        let delay = max(0, Int(((toQualify - Double(leadDays(f.leadDays, "wafer", s))) / 30.4).rounded()))
+        let y = d.inProduction ? productYield(d, foundry: f, s) : previewYield(node: d.node, die: d.die, foundry: f, s, at: s.year + toQualify / 365.0)
+        let chipsMonth = wafers * y.diesPerWafer * y.good / Double(SemiCatalog.die(d.die).dies)
+        let wPrice = waferPrice(n, f, s.year) * (term >= 24 ? 0.92 : 1.0)
+
+        let needPack = max(0, chipsMonth * slotsPerChip(d) - freeSupplyHeadroom("pack", excluding: d.id, s))
+        let needHBM = max(0, chipsMonth * Double(d.stacks) - freeSupplyHeadroom("hbm", excluding: d.id, s))
+        let packOrders = allocateSuppliers(kind: "pack", needed: needPack, months: term, s)
+        let hbmOrders = allocateSuppliers(kind: "hbm", needed: needHBM, months: term, s)
+
+        let waferMonthly = wafers * wPrice
+        let packMonthly = packOrders.reduce(0) { $0 + $1.units * $1.price }
+        let hbmMonthly = hbmOrders.reduce(0) { $0 + $1.units * $1.price }
+        let totalDeposit = waferMonthly + packMonthly + hbmMonthly
+        let uc = unitCost(d, foundry: f, s).total
+
+        let listPrice: Double = {
+            if d.prices[0] > 0 { return d.prices[0] }
+            let sp = spec(d, bin: 0, s)
+            let ref = Silicon.reference(s)
+            return max(2_000, (ChipBusiness.listPrice(ref, s) * max(sp.bf16, sp.fp8 * 0.5) / max(ref.best, 1) * 0.8 / 100).rounded() * 100)
+        }()
+        let estProfit = chipsMonth * max(0, listPrice * 0.9 - uc)
+
+        var blocker: String? = nil
+        if room < 100 {
+            blocker = "\(f.name) has no remaining \(n.short) wafer allocation."
+        } else if wafers < 100 {
+            blocker = "Pick at least 100 wafers/month."
+        } else if totalDeposit > s.cash {
+            blocker = "Total 1-month refundable deposit (\(Fmt.money(totalDeposit))) exceeds cash (\(Fmt.money(s.cash)))."
+        }
+        return SupplyKitPlan(designID: d.id, foundryID: f.id, foundryName: f.name, nodeID: d.node,
+                             wafersMonth: wafers, startDelayMonths: delay, months: term, expectedChipsMonth: chipsMonth,
+                             packOrders: packOrders, hbmOrders: hbmOrders, waferPrice: wPrice,
+                             totalDeposit: totalDeposit, monthlyCost: totalDeposit, estUnitCost: uc,
+                             estMonthlyProfit: estProfit, blocker: blocker)
+    }
+
+    /// Computes a 1-click supplier expansion to resolve the current packaging or HBM bottleneck for an in-production design.
+    static func bottleneckFix(for d: SemiDesign, _ s: GameState) -> (kind: String, label: String, units: Double, deposit: Double, orders: [SupplyKitOrder])? {
+        guard d.inProduction else { return nil }
+        let src = sources(d, s)
+        let dies = src.reduce(0) { $0 + $1.wafersDay * 30.4 * $1.yield.diesPerWafer * $1.yield.good }
+        let chipsPossible = dies / Double(SemiCatalog.die(d.die).dies)
+        guard chipsPossible > 0 else { return nil }
+        let slots = packSlotsDay(s) * 30.4
+        let hbm = hbmStacksDay(s) * 30.4
+        let needSlots = chipsPossible * slotsPerChip(d)
+        let needHBM = chipsPossible * Double(d.stacks)
+        let packGap = (needSlots - slots) * 1.1
+        let hbmGap = (needHBM - hbm) * 1.1
+        if packGap >= 100 && packGap >= hbmGap / 8.0 {
+            let orders = allocateSuppliers(kind: "pack", needed: packGap, months: 24, s)
+            let units = orders.reduce(0) { $0 + $1.units }
+            guard units >= 100 else { return nil }
+            let dep = orders.reduce(0) { $0 + $1.units * $1.price }
+            return ("pack", "Fix packaging (+\(Fmt.count(units)) slots/mo)", units, dep, orders)
+        }
+        if hbmGap >= 100 {
+            let orders = allocateSuppliers(kind: "hbm", needed: hbmGap, months: 24, s)
+            let units = orders.reduce(0) { $0 + $1.units }
+            guard units >= 100 else { return nil }
+            let dep = orders.reduce(0) { $0 + $1.units * $1.price }
+            return ("hbm", "Fix HBM (+\(Fmt.count(units)) stacks/mo)", units, dep, orders)
+        }
+        return nil
+    }
+
+    /// Computes profit-maximizing pricing presets (`undercut`, `optimal`, `premium`) for a qualified design's bin.
+    static func suggestedPrices(for d: SemiDesign, bin b: Int, _ s: GameState) -> (undercut: Double, optimal: Double, premium: Double) {
+        let fsw = SemiCatalog.foundryByID["fsw"] ?? SemiCatalog.foundries[0]
+        let uc = unitCost(d, foundry: fsw, s).total
+        let basePrice: Double = {
+            if d.chipIDs.indices.contains(b), let a = HardwareCatalog.get(d.chipIDs[b]) {
+                return defaultPrice(a, s)
+            }
+            return d.prices.indices.contains(b) && d.prices[b] > 0 ? d.prices[b] : max(2_000, uc * 1.6)
+        }()
+        let openW = max(0.05, buyers(s).filter { $0.blocked == nil }.reduce(0) { $0 + $1.weight })
+        let monthlySupply: Double = {
+            let made = d.lastMade.indices.contains(b) ? d.lastMade[b] : 0
+            let stock = d.stockSale.indices.contains(b) ? d.stockSale[b] : 0
+            return max(100, made * max(0.1, 1 - s.semi.keepShare) + stock * 0.5)
+        }()
+        let floor = max(500, (uc * 1.08 / 10).rounded(.up) * 10)
+        let lo = max(floor, basePrice * 0.5)
+        let hi = max(lo + 500, basePrice * 1.8)
+        var bestP = max(floor, basePrice)
+        var bestProfit = -Double.infinity
+        let steps = 20
+        for step in 0...steps {
+            let t = Double(step) / Double(steps)
+            let p = ((lo + (hi - lo) * t) / 10).rounded() * 10
+            let dem = demand(d.id, bin: b, price: p, s).perDay * openW * 30.4
+            let sold = min(dem, monthlySupply)
+            let profit = (p - uc) * sold
+            if profit > bestProfit {
+                bestProfit = profit
+                bestP = p
+            }
+        }
+        let optimal = max(floor, (bestP / 10).rounded() * 10)
+        let undercut = max(floor, (optimal * 0.85 / 10).rounded() * 10)
+        let premium = max(optimal + 10, (optimal * 1.15 / 10).rounded() * 10)
+        return (undercut, optimal, premium)
+    }
+
+    /// Maps a Semiconductor advisor item ID to the most relevant `SemiTab`.
+    static func advisorTab(for itemID: String) -> SemiTab {
+        if itemID == "semi-bottleneck" || itemID.hasPrefix("semi-diebank-") || itemID == "semi-hbm-pile" {
+            return .supply
+        }
+        if itemID.hasPrefix("semi-book-") || itemID.hasPrefix("semi-idle-") || itemID.hasPrefix("semi-fabshare-") || itemID.hasPrefix("semi-supply-") {
+            return .fabs
+        }
+        if itemID.hasPrefix("semi-offsale-") || itemID.hasPrefix("semi-late-") {
+            return .sales
+        }
+        return .design
+    }
 }

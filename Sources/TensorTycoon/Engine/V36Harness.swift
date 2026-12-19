@@ -296,6 +296,98 @@ enum V36Harness {
         print(String(format: "  PERF: late-game Leaderboard.entries = %.2f ms", lbMs))
         check(lbMs < 50.0, "Leaderboard.entries stays under 50 ms (got \(String(format: "%.2f", lbMs)) ms)")
 
+        // 14. v3.8 Silicon Studio, balanced supply kit, multi-site deployment, pricing & autoSilicon delegate
+        var sil = BalanceHarness.frontierLab(year: 2026, chips: 10_000, seed: 380).0
+        sil.researched.insert("custom_silicon")
+        sil.cash = 50e9
+        sil.progression.stage = CompanyStage.hyperscaler.rawValue
+        check(sil.hireChipTeam(engineers: 400) == nil, "v3.8: hireChipTeam succeeds at Hyperscaler")
+        let tID = sil.semi.teams[0].id
+        check(sil.startChipDesign(node: "n3", die: "dual", stacks: 8, focus: .training, verification: 1, teamID: tID, customName: "Nova-X1") == nil,
+              "v3.8: custom chip naming accepted")
+        check(sil.semi.designs.last?.name == "Nova-X1", "v3.8: customName saved as design name")
+        let novaID = sil.semi.designs.last!.id
+        check(sil.hireChipTeam(engineers: 200) == nil, "v3.8: second team hired for default codename check")
+        let t2ID = sil.semi.teams[1].id
+        check(sil.startChipDesign(node: "n5", die: "mid", stacks: 4, focus: .inference, verification: 0, teamID: t2ID) == nil,
+              "v3.8: default codename design accepted")
+        check(sil.semi.designs.last?.name.isEmpty == false && sil.semi.designs.last?.name != "Nova-X1",
+              "v3.8: blank customName uses default codename")
+
+        // Balanced supply kit atomic booking + rollback check
+        let novaDesign = sil.semi.designs.first { $0.id == novaID }!
+        let kit = Semis.planSupplyKit(for: novaDesign, targetWafers: 400, months: 24, sil)
+        check(kit.blocker == nil && kit.wafersMonth == 400 && !kit.packOrders.isEmpty && !kit.hbmOrders.isEmpty,
+              "v3.8: planSupplyKit returns balanced wafers + pack + HBM plan")
+        var poorSil = sil
+        poorSil.cash = 100
+        let poorBookingsBefore = poorSil.semi.bookings.count
+        let poorSupplyBefore = poorSil.semi.supply.count
+        let poorErr = poorSil.bookBalancedSupply(for: novaID, targetWafers: 400, months: 24)
+        check(poorErr != nil && poorSil.cash == 100 && poorSil.semi.bookings.count == poorBookingsBefore && poorSil.semi.supply.count == poorSupplyBefore,
+              "v3.8: bookBalancedSupply rolls back atomically when cash is insufficient")
+        let bookErr = sil.bookBalancedSupply(for: novaID, targetWafers: 400, months: 24)
+        check(bookErr == nil && !sil.semi.bookings.isEmpty && sil.semi.supply.contains(where: { $0.kind == "pack" }) && sil.semi.supply.contains(where: { $0.kind == "hbm" }),
+              "v3.8: bookBalancedSupply commits wafers, pack & HBM atomically")
+
+        // Qualify Nova-X1, test suggestedPrices & autoPrice toggle
+        if let idx = sil.semi.designs.firstIndex(where: { $0.id == novaID }) {
+            Semis.qualify(&sil, idx)
+        }
+        let qNova = sil.semi.designs.first { $0.id == novaID }!
+        let suggested = Semis.suggestedPrices(for: qNova, bin: 0, sil)
+        let novaUC = Semis.unitCost(qNova, foundry: SemiCatalog.foundryByID["fsw"]!, sil).total
+        check(suggested.undercut < suggested.optimal && suggested.optimal < suggested.premium && suggested.optimal > novaUC,
+              "v3.8: suggestedPrices ordered undercut < optimal < premium and above unit cost")
+        check(sil.setChipAutoPrice(novaID, true) == nil && sil.semi.designs.first(where: { $0.id == novaID })?.autoPrice == true,
+              "v3.8: setChipAutoPrice enables autoPrice and applies optimal price")
+
+        // Multi-site deployment across 2 liquid-cooled colo cages
+        let ultraID = qNova.chipIDs[0]
+        let ultraChip = HardwareCatalog.get(ultraID)!
+        let locID = LocationCatalog.all.first!.id
+        let perSiteKW = Economy.chipKW(ultraChip) * 80 * 1.05
+        sil.sites.removeAll { $0.kind == .colo || $0.kind == .datacenter }
+        check(sil.buildSite(kind: .colo, locationID: locID, capacityKW: perSiteKW, cooling: .liquid, power: .grid, name: "MultiA") == nil,
+              "v3.8: MultiA cage built")
+        check(sil.buildSite(kind: .colo, locationID: locID, capacityKW: perSiteKW, cooling: .liquid, power: .grid, name: "MultiB") == nil,
+              "v3.8: MultiB cage built")
+        if let idx = sil.semi.designs.firstIndex(where: { $0.id == novaID }) {
+            sil.semi.designs[idx].stockMine[0] = 500
+        }
+        let fitsMulti = sil.totalFitsAcrossSites(for: ultraChip)
+        check(fitsMulti.total >= 120 && fitsMulti.breakdown.count >= 2,
+              "v3.8: totalFitsAcrossSites spans multiple cages (total \(fitsMulti.total), sites \(fitsMulti.breakdown.count))")
+        let multiErr = sil.orderOwnChipsMultiSite(ultraID, count: 120)
+        let orderSites = Set(sil.orders.filter { $0.accelID == ultraID }.map(\.siteID))
+        check(multiErr == nil && orderSites.count >= 2,
+              "v3.8: orderOwnChipsMultiSite splits batch across 2 sites cleanly")
+
+        // Operations.autoSilicon deploys ready stock, renews expiring booking, and Codable round-trips cleanly
+        for si in sil.sites.indices where sil.sites[si].name == "MultiA" || sil.sites[si].name == "MultiB" {
+            sil.sites[si].ready = GameCalendar.addDays(sil.date, -10)
+            sil.sites[si].capacityKW = Economy.chipKW(ultraChip) * 400
+        }
+        if let idx = sil.semi.designs.firstIndex(where: { $0.id == novaID }) {
+            sil.semi.designs[idx].stockMine[0] = 320
+        }
+        if let bi = sil.semi.bookings.firstIndex(where: { $0.designID == novaID }) {
+            sil.semi.bookings[bi].start = GameCalendar.addDays(sil.date, -100)
+            sil.semi.bookings[bi].end = GameCalendar.addDays(sil.date, 5)
+        }
+        let bookingsBeforeRenew = sil.semi.bookings.count
+        let ordersBeforeAuto = sil.orders.filter { $0.accelID == ultraID }.reduce(0) { $0 + $1.count }
+        sil.ops.autoSilicon = true
+        Operations.autoSilicon(&sil, everyDays: 7)
+        let ordersAfterAuto = sil.orders.filter { $0.accelID == ultraID }.reduce(0) { $0 + $1.count }
+        check(ordersAfterAuto > ordersBeforeAuto, "v3.8: autoSilicon deploys accumulated stockMine chips")
+        check(sil.semi.bookings.count > bookingsBeforeRenew, "v3.8: autoSilicon renews expiring wafer booking")
+
+        let encoded = try! SaveCoding.encoder().encode(sil)
+        let decoded = try! SaveCoding.decoder().decode(GameState.self, from: encoded)
+        check(decoded.ops.autoSilicon == true, "v3.8: OpsPolicy.autoSilicon round-trips through Codable")
+        check(decoded.semi.designs.first(where: { $0.id == novaID })?.autoPrice == true, "v3.8: SemiDesign.autoPrice round-trips through Codable")
+
         print(failures == 0 ? "=== ALL v3.6 CHECKS PASSED ===" : "=== v3.6 CHECKS FAILED: \(failures) ===")
         return failures == 0 ? 0 : 1
     }

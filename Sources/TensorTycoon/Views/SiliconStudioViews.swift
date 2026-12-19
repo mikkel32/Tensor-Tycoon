@@ -1,0 +1,722 @@
+import Charts
+import SwiftUI
+
+// MARK: - 3.8: Silicon Studio visuals, presets, unlock roadmap, supply kit planner & charts
+
+/// Live SwiftUI Canvas chip package blueprint showing chiplets, HBM stacks, and interconnect edges (zero Gaussian shadows).
+struct ChipDieBlueprintView: View {
+    let nodeID: String
+    let dieID: String
+    let stacks: Int
+    let focus: ChipFocus
+    let link: ChipLink
+    let year: Double
+    let spec: Semis.Spec
+    let refLabel: String
+    var title: String? = nil
+    var compact: Bool = false
+
+    private var accentColor: Color {
+        focus == .training ? Color(red: 0.42, green: 0.47, blue: 1.0) : Color(red: 0.10, green: 0.76, blue: 0.68)
+    }
+
+    private var hbmColor: Color {
+        switch Semis.hbmGeneration(year) {
+        case "HBM2", "HBM2e": Color(red: 0.56, green: 0.64, blue: 0.72)
+        case "HBM3": Color(red: 0.25, green: 0.56, blue: 0.96)
+        case "HBM3e": Color(red: 0.08, green: 0.78, blue: 0.88)
+        case "HBM4": Color(red: 0.64, green: 0.40, blue: 0.98)
+        default: Color(red: 0.92, green: 0.34, blue: 0.76)
+        }
+    }
+
+    private var linkColor: Color {
+        switch link {
+        case .switched: Color(red: 0.92, green: 0.74, blue: 0.28)
+        case .ethernet: Color(red: 0.72, green: 0.76, blue: 0.82)
+        case .optical: Color(red: 0.16, green: 0.92, blue: 1.0)
+        }
+    }
+
+    var body: some View {
+        let node = SemiCatalog.node(nodeID)
+        let die = SemiCatalog.die(dieID)
+        let height: CGFloat = compact ? 116 : 214
+        ZStack(alignment: .bottomLeading) {
+            Canvas { ctx, size in
+                let bg = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 12)
+                ctx.fill(bg, with: .linearGradient(
+                    Gradient(colors: [Color(red: 0.07, green: 0.09, blue: 0.13), Color(red: 0.10, green: 0.12, blue: 0.18)]),
+                    startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)
+                ))
+
+                // Subtle PCB micro-grid
+                let gridStep: CGFloat = compact ? 14 : 18
+                var gridPath = Path()
+                var gx: CGFloat = gridStep
+                while gx < size.width {
+                    gridPath.move(to: CGPoint(x: gx, y: 0))
+                    gridPath.addLine(to: CGPoint(x: gx, y: size.height))
+                    gx += gridStep
+                }
+                var gy: CGFloat = gridStep
+                while gy < size.height {
+                    gridPath.move(to: CGPoint(x: 0, y: gy))
+                    gridPath.addLine(to: CGPoint(x: size.width, y: gy))
+                    gy += gridStep
+                }
+                ctx.stroke(gridPath, with: .color(.white.opacity(0.035)), lineWidth: 0.5)
+
+                // Package substrate
+                let padX: CGFloat = compact ? 18 : 28
+                let topPad: CGFloat = compact ? 12 : 20
+                let bottomReserve: CGFloat = compact ? 26 : 36
+                let pkgW = max(90, size.width - padX * 2)
+                let pkgH = max(56, size.height - topPad - bottomReserve)
+                let pkgRect = CGRect(x: padX, y: topPad, width: pkgW, height: pkgH)
+                let pkgPath = Path(roundedRect: pkgRect, cornerRadius: 8)
+                ctx.fill(pkgPath, with: .color(Color(red: 0.10, green: 0.22, blue: 0.19).opacity(0.62)))
+                ctx.stroke(pkgPath, with: .color(linkColor.opacity(0.42)), lineWidth: 1)
+
+                // Interconnect rails along top/bottom substrate edges
+                let edgeInset: CGFloat = compact ? 14 : 26
+                let railCount = link == .optical ? 6 : (link == .switched ? 8 : 5)
+                let span = max(20, pkgW - edgeInset * 2)
+                for r in 0..<railCount {
+                    let frac = railCount == 1 ? 0.5 : CGFloat(r) / CGFloat(railCount - 1)
+                    let rx = pkgRect.minX + edgeInset + frac * span
+                    let w: CGFloat = link == .optical ? (compact ? 6 : 10) : (compact ? 4 : 7)
+                    let h: CGFloat = compact ? 3 : 4
+                    ctx.fill(Path(roundedRect: CGRect(x: rx - w / 2, y: pkgRect.minY - h / 2, width: w, height: h), cornerRadius: 1),
+                             with: .color(linkColor.opacity(link == .optical ? 0.95 : 0.78)))
+                    ctx.fill(Path(roundedRect: CGRect(x: rx - w / 2, y: pkgRect.maxY - h / 2, width: w, height: h), cornerRadius: 1),
+                             with: .color(linkColor.opacity(link == .optical ? 0.95 : 0.78)))
+                }
+
+                // Silicon interposer centered inside package
+                let interpMarginX: CGFloat = compact ? 12 : 22
+                let interpMarginY: CGFloat = compact ? 7 : 12
+                let interpRect = pkgRect.insetBy(dx: interpMarginX, dy: interpMarginY)
+                let interpPath = Path(roundedRect: interpRect, cornerRadius: 5)
+                ctx.fill(interpPath, with: .color(Color(red: 0.14, green: 0.17, blue: 0.24)))
+                ctx.stroke(interpPath, with: .color(.white.opacity(0.22)), lineWidth: 0.8)
+
+                // HBM stacks flanking left & right (plus top/bottom for 12 stacks)
+                let sideStacks = stacks == 12 ? 8 : stacks
+                let leftCount = sideStacks / 2
+                let rightCount = sideStacks - leftCount
+                let stackW: CGFloat = compact ? 10 : 18
+                let hbmGap: CGFloat = compact ? 3 : 5
+                let extraTB = stacks == 12 ? 1 : 0
+                let topBottomReserve: CGFloat = extraTB > 0 ? (compact ? 11 : 16) : 0
+
+                func drawHBMStack(_ rect: CGRect) {
+                    let p = Path(roundedRect: rect, cornerRadius: 2)
+                    ctx.fill(p, with: .color(hbmColor.opacity(0.85)))
+                    ctx.stroke(p, with: .color(.white.opacity(0.35)), lineWidth: 0.6)
+                    // Micro-stripe signifying stacked DRAM dies
+                    let stripes = compact ? 2 : 3
+                    for st in 1..<stripes {
+                        let sy = rect.minY + rect.height * CGFloat(st) / CGFloat(stripes)
+                        var sp = Path()
+                        sp.move(to: CGPoint(x: rect.minX + 1.5, y: sy))
+                        sp.addLine(to: CGPoint(x: rect.maxX - 1.5, y: sy))
+                        ctx.stroke(sp, with: .color(.black.opacity(0.32)), lineWidth: 0.6)
+                    }
+                }
+
+                let innerYMin = interpRect.minY + (compact ? 5 : 8) + topBottomReserve
+                let innerH = max(20, interpRect.height - (compact ? 10 : 16) - topBottomReserve * 2)
+                if leftCount > 0 {
+                    let sh = max(4, (innerH - hbmGap * CGFloat(leftCount - 1)) / CGFloat(leftCount))
+                    for i in 0..<leftCount {
+                        let rect = CGRect(x: interpRect.minX + (compact ? 4 : 8),
+                                          y: innerYMin + CGFloat(i) * (sh + hbmGap),
+                                          width: stackW, height: sh)
+                        drawHBMStack(rect)
+                    }
+                }
+                if rightCount > 0 {
+                    let sh = max(4, (innerH - hbmGap * CGFloat(rightCount - 1)) / CGFloat(rightCount))
+                    for i in 0..<rightCount {
+                        let rect = CGRect(x: interpRect.maxX - (compact ? 4 : 8) - stackW,
+                                          y: innerYMin + CGFloat(i) * (sh + hbmGap),
+                                          width: stackW, height: sh)
+                        drawHBMStack(rect)
+                    }
+                }
+
+                // Compute die zone between left & right HBM stacks
+                let dieZoneX = interpRect.minX + (compact ? 18 : 34)
+                let dieZoneW = max(30, interpRect.width - (compact ? 36 : 68))
+                let dieZoneY = innerYMin
+                let dieZoneH = innerH
+
+                if stacks == 12 {
+                    let tbW: CGFloat = min(compact ? 22 : 42, (dieZoneW - 14) / 2)
+                    let tbH: CGFloat = compact ? 7 : 11
+                    let gapTB: CGFloat = compact ? 6 : 12
+                    let totalTBW = tbW * 2 + gapTB
+                    let startX = dieZoneX + (dieZoneW - totalTBW) / 2
+                    for k in 0..<2 {
+                        let tx = startX + CGFloat(k) * (tbW + gapTB)
+                        drawHBMStack(CGRect(x: tx, y: interpRect.minY + (compact ? 3 : 5), width: tbW, height: tbH))
+                        drawHBMStack(CGRect(x: tx, y: interpRect.maxY - (compact ? 3 : 5) - tbH, width: tbW, height: tbH))
+                    }
+                }
+
+                // Logic chiplet layout
+                func drawLogicDie(_ rect: CGRect) {
+                    let dp = Path(roundedRect: rect, cornerRadius: 3)
+                    ctx.fill(dp, with: .linearGradient(
+                        Gradient(colors: [accentColor.opacity(0.82), accentColor.opacity(0.48)]),
+                        startPoint: rect.origin, endPoint: CGPoint(x: rect.maxX, y: rect.maxY)
+                    ))
+                    ctx.stroke(dp, with: .color(.white.opacity(0.55)), lineWidth: 0.8)
+
+                    // Systolic / tensor core micro-tile array
+                    let cols = max(2, min(8, Int(rect.width / (compact ? 9 : 14))))
+                    let rows = max(2, min(6, Int(rect.height / (compact ? 9 : 14))))
+                    let pad: CGFloat = compact ? 2 : 3.5
+                    let tw = (rect.width - pad * CGFloat(cols + 1)) / CGFloat(cols)
+                    let th = (rect.height - pad * CGFloat(rows + 1)) / CGFloat(rows)
+                    if tw > 1.5 && th > 1.5 {
+                        for r in 0..<rows {
+                            for c in 0..<cols {
+                                let tr = CGRect(x: rect.minX + pad + CGFloat(c) * (tw + pad),
+                                                y: rect.minY + pad + CGFloat(r) * (th + pad),
+                                                width: tw, height: th)
+                                ctx.fill(Path(tr), with: .color(.white.opacity(0.18)))
+                            }
+                        }
+                    }
+                }
+
+                switch die.dies {
+                case 4:
+                    let g: CGFloat = compact ? 4 : 6
+                    let w = (dieZoneW - g) / 2
+                    let h = (dieZoneH - g) / 2
+                    let r0 = CGRect(x: dieZoneX, y: dieZoneY, width: w, height: h)
+                    let r1 = CGRect(x: dieZoneX + w + g, y: dieZoneY, width: w, height: h)
+                    let r2 = CGRect(x: dieZoneX, y: dieZoneY + h + g, width: w, height: h)
+                    let r3 = CGRect(x: dieZoneX + w + g, y: dieZoneY + h + g, width: w, height: h)
+                    // Cross-interposer fabric bridges
+                    ctx.fill(Path(CGRect(x: dieZoneX + w * 0.25, y: dieZoneY + h, width: w * 0.5, height: g)), with: .color(linkColor.opacity(0.75)))
+                    ctx.fill(Path(CGRect(x: dieZoneX + w + g + w * 0.25, y: dieZoneY + h, width: w * 0.5, height: g)), with: .color(linkColor.opacity(0.75)))
+                    ctx.fill(Path(CGRect(x: dieZoneX + w, y: dieZoneY + h * 0.25, width: g, height: h * 0.5)), with: .color(linkColor.opacity(0.75)))
+                    ctx.fill(Path(CGRect(x: dieZoneX + w, y: dieZoneY + h + g + h * 0.25, width: g, height: h * 0.5)), with: .color(linkColor.opacity(0.75)))
+                    drawLogicDie(r0); drawLogicDie(r1); drawLogicDie(r2); drawLogicDie(r3)
+                case 2:
+                    let g: CGFloat = compact ? 5 : 8
+                    let w = (dieZoneW - g) / 2
+                    let h = dieZoneH * 0.92
+                    let y = dieZoneY + (dieZoneH - h) / 2
+                    let r0 = CGRect(x: dieZoneX, y: y, width: w, height: h)
+                    let r1 = CGRect(x: dieZoneX + w + g, y: y, width: w, height: h)
+                    // High-density die-to-die bridge
+                    ctx.fill(Path(CGRect(x: dieZoneX + w, y: y + h * 0.2, width: g, height: h * 0.6)), with: .color(linkColor.opacity(0.85)))
+                    drawLogicDie(r0); drawLogicDie(r1)
+                default:
+                    let scale: CGFloat = dieID == "mid" ? 0.66 : (dieID == "large" ? 0.80 : 0.93)
+                    let w = dieZoneW * scale
+                    let h = dieZoneH * scale
+                    let rect = CGRect(x: dieZoneX + (dieZoneW - w) / 2, y: dieZoneY + (dieZoneH - h) / 2, width: w, height: h)
+                    drawLogicDie(rect)
+                }
+            }
+            .frame(height: height)
+            .clipShape(.rect(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(accentColor.opacity(0.35), lineWidth: 1))
+
+            // Top-left title & ref badge
+            if !compact {
+                VStack {
+                    HStack {
+                        if let title, !title.isEmpty {
+                            Text(title)
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(Color.black.opacity(0.55), in: .capsule)
+                        }
+                        Spacer()
+                        Text(refLabel)
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(accentColor.opacity(0.85), in: .capsule)
+                    }
+                    .padding(10)
+                    Spacer()
+                }
+            }
+
+            // Bottom overlay spec strip
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    blueprintPill(node.short, color: accentColor)
+                    blueprintPill("\(Int(die.siliconArea)) mm²", color: .white.opacity(0.22))
+                    blueprintPill("\(Fmt.memory(spec.memoryGB)) \(Semis.hbmGeneration(year))", color: hbmColor.opacity(0.75))
+                    if !compact {
+                        blueprintPill("\(Int(spec.tdpW)) W", color: .orange.opacity(0.75))
+                        blueprintPill("\(spec.scaleUp)-chip \(link.short)", color: linkColor.opacity(0.75))
+                    } else {
+                        blueprintPill(refLabel, color: accentColor.opacity(0.85))
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, compact ? 6 : 8)
+            }
+        }
+        .frame(height: height)
+    }
+
+    private func blueprintPill(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: compact ? 9 : 10, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.45), in: .capsule)
+            .overlay(Capsule().strokeBorder(.white.opacity(0.25), lineWidth: 0.5))
+    }
+}
+
+// MARK: - Presets Strip
+
+struct ChipPresetStrip: View {
+    let state: GameState
+    let apply: (String, String, Int, ChipFocus, ChipLink, Int) -> Void
+
+    private struct Preset: Identifiable {
+        let id: String
+        let title: String
+        let blurb: String
+        let symbol: String
+        let tint: Color
+        let locked: Bool
+        let node: String
+        let die: String
+        let stacks: Int
+        let focus: ChipFocus
+        let link: ChipLink
+        let verification: Int
+    }
+
+    var body: some View {
+        let s = state
+        let openNodes = Semis.designable(s)
+        let latestNode = openNodes.last { Semis.launch($0, s) <= s.year }?.id ?? openNodes.last?.id ?? "n5"
+        let matureNode = openNodes.first { Semis.launch($0, s) <= s.year - 1 }?.id ?? latestNode
+        let bestTrainDie = s.year >= 2025 ? "quad" : (s.year >= 2021 ? "dual" : "reticle")
+        let presets: [Preset] = [
+            Preset(id: "monster", title: "Frontier Training", blurb: "Max compute chiplets & HBM on the leading node.",
+                   symbol: "flame.fill", tint: .indigo, locked: false,
+                   node: latestNode, die: bestTrainDie, stacks: 8, focus: .training, link: .switched, verification: 2),
+            Preset(id: "infer", title: "Inference King", blurb: "FP4 density, 12 HBM stacks & lower power per token.",
+                   symbol: "speedometer", tint: .teal, locked: false,
+                   node: latestNode, die: s.year >= 2021 ? "dual" : "large", stacks: 12, focus: .inference, link: .ethernet, verification: 1),
+            Preset(id: "starter", title: "Fast Starter ASIC", blurb: "Mature node, mid die, lean verification — ships fast.",
+                   symbol: "bolt.fill", tint: .orange, locked: false,
+                   node: matureNode, die: "mid", stacks: 4, focus: .training, link: .ethernet, verification: 0),
+            Preset(id: "optical", title: "Optical Mega-Pod", blurb: "576-chip light-switched domain (available 2027+).",
+                   symbol: "rays", tint: .cyan, locked: s.year < ChipLink.optical.from,
+                   node: latestNode, die: bestTrainDie, stacks: 8, focus: .training, link: .optical, verification: 2),
+        ]
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(presets) { p in
+                    Button {
+                        apply(p.node, p.die, p.stacks, p.focus, p.link, p.verification)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Image(systemName: p.symbol).foregroundStyle(p.tint)
+                                Spacer()
+                                if p.locked { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary) }
+                            }
+                            Text(p.title).font(.caption.weight(.bold)).lineLimit(1)
+                            Text(p.blurb).font(.caption2).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
+                        }
+                        .padding(10)
+                        .frame(width: 170, alignment: .leading)
+                        .background(p.tint.opacity(0.10), in: .rect(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.tint.opacity(0.32), lineWidth: 0.8))
+                        .contentShape(.rect(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(p.locked)
+                    .opacity(p.locked ? 0.5 : 1)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Normalized comparison bars vs reference merchant GPU
+
+struct ChipComparisonBars: View {
+    let spec: Semis.Spec
+    let ref: Accelerator
+    let state: GameState
+    let bonuses: ResearchBonuses
+    let estUnitCost: Double
+
+    var body: some View {
+        let refFP4 = ref.fp4 > 0 ? ref.fp4 : ref.bf16 * 4
+        let perfW = spec.bf16 / max(1, spec.tdpW)
+        let refPerfW = ref.bf16 / max(1, ref.tdpW)
+        let rows: [(String, Double, String, Color)] = [
+            ("BF16", spec.bf16 / max(1, ref.bf16), Fmt.tflops(spec.bf16), .indigo),
+            ("FP4", spec.fp4 / max(1, refFP4), Fmt.tflops(spec.fp4), .purple),
+            ("HBM", spec.memoryGB / max(1, ref.memoryGB), Fmt.memory(spec.memoryGB), .cyan),
+            ("Bandwidth", spec.bandwidthTBs / max(0.1, ref.bandwidthTBs), "\(Fmt.trim(spec.bandwidthTBs, 1)) TB/s", .teal),
+            ("Perf / W", perfW / max(1e-6, refPerfW), "\(Fmt.trim(perfW, 2)) TF/W", .green),
+        ]
+        let ec = Semis.computeEconomics(state, bonuses)
+        let dayCost = (Semis.systemCost(state) + estUnitCost) / (4 * 365) + spec.tdpW / 1000 * 1.4 * 24 * 0.1
+        let mfuEst = spec.mfu * Semis.softwareMFU(max(0.5, state.semi.software)) * spec.trainFactor
+        let trainPF = spec.fp8 * mfuEst / 1000
+        let servePF = spec.fp8 * Physics.servingUtilization(bonuses) * Semis.softwareServe(max(0.5, state.semi.software)) / 1000
+        let myTrain = trainPF > 0 ? dayCost / trainPF : .infinity
+        let myServe = servePF > 0 ? dayCost / servePF : .infinity
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("vs. \(ref.name)").font(.caption.weight(.semibold))
+                Spacer()
+                Text("1.0× = merchant ref").font(.caption2).foregroundStyle(.secondary)
+            }
+            ForEach(rows, id: \.0) { label, ratio, val, color in
+                HStack(spacing: 8) {
+                    Text(label).font(.caption2).foregroundStyle(.secondary).frame(width: 62, alignment: .leading)
+                    Canvas { ctx, size in
+                        let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
+                        ctx.fill(track, with: .color(Color.primary.opacity(0.08)))
+                        // Reference marker at 1.0× (scale 0...2.5×)
+                        let refX = size.width * CGFloat(1.0 / 2.5)
+                        let fillFrac = clamp(ratio / 2.5, 0.02, 1.0)
+                        let bar = Path(roundedRect: CGRect(x: 0, y: 0, width: size.width * CGFloat(fillFrac), height: size.height), cornerRadius: size.height / 2)
+                        ctx.fill(bar, with: .color(ratio >= 1.0 ? color : Color.orange))
+                        ctx.fill(Path(CGRect(x: refX - 0.75, y: 0, width: 1.5, height: size.height)), with: .color(.primary.opacity(0.45)))
+                    }
+                    .frame(height: 8)
+                    Text("\(Fmt.trim(ratio, 2))×").font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(ratio >= 1.0 ? color : .orange)
+                        .frame(width: 40, alignment: .trailing)
+                    Text(val).font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(width: 72, alignment: .trailing)
+                }
+            }
+            if myTrain.isFinite || myServe.isFinite {
+                HStack(spacing: 8) {
+                    if let bestT = ec.train, myTrain.isFinite {
+                        let beats = myTrain < bestT.trainCost
+                        Pill(text: "Train \(Fmt.money(myTrain))/PF-d vs \(Fmt.money(bestT.trainCost))", color: beats ? .green : .orange,
+                             symbol: beats ? "arrow.down.circle.fill" : "equal.circle")
+                    }
+                    if let bestS = ec.serve, myServe.isFinite {
+                        let beats = myServe < bestS.serveCost
+                        Pill(text: "Serve \(Fmt.money(myServe))/PF-d vs \(Fmt.money(bestS.serveCost))", color: beats ? .green : .orange,
+                             symbol: beats ? "arrow.down.circle.fill" : "equal.circle")
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(10)
+        .background(Theme.insetFill, in: .rect(cornerRadius: 10))
+    }
+}
+
+// MARK: - Unlock roadmap
+
+struct SemiUnlockRoadmapCard: View {
+    @Environment(GameStore.self) private var store
+    let state: GameState
+
+    var body: some View {
+        let s = state
+        let hasResearch = store.derived.bonuses.has(.customSilicon)
+        let teamBlocker = Progression.blocker(s, .chipTeams)
+        let queued = s.researchQueue.contains("custom_silicon")
+        let criteria = Progression.criteria(s, for: .frontierLab, rank: Progression.playerRank(s))
+        Card {
+            CardHeader("Unlock your chip programme", symbol: "map.fill",
+                       subtitle: "Two milestones open custom silicon design teams, tape-outs, and merchant chip sales.")
+            HStack(alignment: .top, spacing: 14) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Image(systemName: hasResearch ? "checkmark.circle.fill" : "circle.dotted")
+                            .foregroundStyle(hasResearch ? .green : .orange)
+                        Text("1. Research Custom Accelerator Design").font(.callout.weight(.semibold))
+                    }
+                    Text(hasResearch ? "Completed — ready for accelerator architecture." : "Unlocks custom silicon design, compiler stack, and chip programmes.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if !hasResearch {
+                        HStack {
+                            Button(queued ? "Queued" : "Queue research") {
+                                store.act("Queued Custom Accelerator Design") { $0.queueResearch("custom_silicon") }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(queued)
+                            Button("Open Research") { store.open(.research) }.buttonStyle(.link).font(.caption)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Image(systemName: teamBlocker == nil ? "checkmark.circle.fill" : "circle.dotted")
+                            .foregroundStyle(teamBlocker == nil ? .green : .orange)
+                        Text("2. Reach Frontier Lab stage").font(.callout.weight(.semibold))
+                    }
+                    if teamBlocker == nil {
+                        Text("Unlocked — current stage: \(s.progression.current.title).").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("Current stage: \(s.progression.current.title). Hire teams once Frontier Lab is reached.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        ForEach(criteria) { c in
+                            HStack(spacing: 6) {
+                                Text(c.label).font(.caption2).foregroundStyle(.secondary).frame(width: 68, alignment: .leading)
+                                Meter(value: c.progress, tint: c.met ? .green : .indigo, height: 5)
+                                Text(c.have).font(.caption2.monospacedDigit()).frame(width: 82, alignment: .trailing)
+                            }
+                        }
+                        Button("View Progression") { store.open(.progression) }.buttonStyle(.link).font(.caption)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+struct FabUnlockNotice: View {
+    @Environment(GameStore.self) private var store
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "lock.fill").foregroundStyle(.orange)
+            Text(text).font(.caption).foregroundStyle(.orange)
+            Spacer()
+            Button("View Progression") { store.open(.progression) }.buttonStyle(.link).font(.caption)
+        }
+        .padding(8)
+        .background(Color.orange.opacity(0.08), in: .rect(cornerRadius: 8))
+    }
+}
+
+// MARK: - 1-click Balanced Supply Kit Planner
+
+struct SupplyKitPlannerCard: View {
+    @Environment(GameStore.self) private var store
+    let state: GameState
+    @State private var designID: UUID? = nil
+    @State private var wafers = 1_000.0
+    @State private var months = 24
+    @State private var foundryID: String? = nil
+
+    @ViewBuilder
+    private func waferPresetButton(_ label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        if active {
+            Button(label, action: action).controlSize(.small).buttonStyle(.borderedProminent)
+        } else {
+            Button(label, action: action).controlSize(.small).buttonStyle(.bordered)
+        }
+    }
+
+    private var eligibleDesigns: [SemiDesign] {
+        state.semi.designs.filter { $0.phase != .retired }
+    }
+
+    var body: some View {
+        let s = state
+        let designs = eligibleDesigns
+        if let activeDesign = designs.first(where: { $0.id == designID }) ?? designs.first {
+            let n = SemiCatalog.node(activeDesign.node)
+            let offeredFoundries = SemiCatalog.foundries.filter { Semis.offered(n, $0, s) && Semis.foundryBlocker($0, n, s) == nil }
+            let pickedFoundry = offeredFoundries.first { $0.id == foundryID } ?? offeredFoundries.first
+            let maxRoom = pickedFoundry.map { max(100, Semis.waferCap($0, n, s).value - Semis.waferBooked(s, foundry: $0.id, node: n.id)) } ?? 100
+            let kit = Semis.planSupplyKit(for: activeDesign, targetWafers: wafers, months: months, foundryID: pickedFoundry?.id, s)
+            Card {
+                CardHeader("1-click balanced supply kit", symbol: "shippingbox.and.arrow.backward.fill",
+                           subtitle: "Books foundry wafers plus matching advanced packaging and HBM in one atomic transaction — timed to qualification with 1-month refundable deposits.")
+                HStack(spacing: 12) {
+                    Picker("Design", selection: Binding(get: { activeDesign.id }, set: { designID = $0 })) {
+                        ForEach(designs) { d in Text("\(d.name) (\(d.phase.title))").tag(d.id) }
+                    }
+                    .frame(maxWidth: 260)
+                    if !offeredFoundries.isEmpty {
+                        Picker("Foundry", selection: Binding(get: { pickedFoundry?.id ?? "" }, set: { foundryID = $0 })) {
+                            ForEach(offeredFoundries) { f in Text(f.name).tag(f.id) }
+                        }
+                        .frame(maxWidth: 230)
+                    }
+                    Picker("Term", selection: $months) {
+                        Text("12 mo").tag(12)
+                        Text("24 mo (−8%)").tag(24)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 170)
+                    Spacer()
+                }
+                HStack(spacing: 8) {
+                    Text("Wafers/mo:").font(.caption).foregroundStyle(.secondary)
+                    ForEach([200.0, 500.0, 1_000.0, 2_000.0], id: \.self) { amt in
+                        waferPresetButton(Fmt.count(amt), active: abs(wafers - amt) < 1) { wafers = amt }
+                    }
+                    waferPresetButton("Max (\(Fmt.count(maxRoom)))", active: abs(wafers - maxRoom) < 1) { wafers = maxRoom }
+                    Spacer()
+                }
+                EqualColumns(minWidth: 140, spacing: 10, maxColumns: 5) {
+                    MetricTile(label: "Expected chips/mo", value: Fmt.count(kit.expectedChipsMonth), symbol: "cpu")
+                    MetricTile(label: "Start delay", value: kit.startDelayMonths == 0 ? "Lead time" : "+\(kit.startDelayMonths) mo", symbol: "calendar")
+                    MetricTile(label: "Deposit (refundable)", value: Fmt.money(kit.totalDeposit), symbol: "banknote", tint: kit.totalDeposit > s.cash ? .red : .primary)
+                    MetricTile(label: "Est. unit cost", value: Fmt.money(kit.estUnitCost), symbol: "tag")
+                    MetricTile(label: "Est. profit/mo", value: Fmt.money(kit.estMonthlyProfit), symbol: "chart.line.uptrend.xyaxis", tint: kit.estMonthlyProfit > 0 ? .green : .orange)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("• Wafers: \(Fmt.count(kit.wafersMonth))/mo at \(kit.foundryName) (\(Fmt.money(kit.waferPrice)) each)")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("• Packaging: " + (kit.packOrders.isEmpty ? "Existing contracts cover it" : kit.packOrders.map { "\(Fmt.count($0.units)) at \($0.name)" }.joined(separator: " + ")))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("• HBM: " + (kit.hbmOrders.isEmpty ? "Existing contracts cover it" : kit.hbmOrders.map { "\(Fmt.count($0.units)) at \($0.name)" }.joined(separator: " + ")))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                HStack {
+                    if let blocker = kit.blocker {
+                        Label(blocker, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red)
+                    } else {
+                        Text("All contracts cancel/rollback atomically if any step fails.").font(.caption2).foregroundStyle(.tertiary)
+                    }
+                    Spacer()
+                    Button("Book Balanced Supply Kit") {
+                        store.act("Supply kit booked") {
+                            $0.bookBalancedSupply(for: activeDesign.id, targetWafers: kit.wafersMonth, months: months, foundryID: pickedFoundry?.id)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(kit.blocker != nil)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Equatable Charts
+
+struct SemiChartsCard: View {
+    let state: GameState
+
+    var body: some View {
+        let s = state
+        if !s.semi.history.isEmpty {
+            Card {
+                CardHeader("Chip business trends", symbol: "chart.xyaxis.line", subtitle: "Monthly revenue vs costs across up to 18 months.")
+                SemiHistoryChart(history: Array(s.semi.history.prefix(18).reversed()))
+                    .equatable()
+                    .frame(height: 190)
+            }
+        }
+    }
+}
+
+struct SemiHistoryChart: View, Equatable {
+    let history: [SemiMonth]
+
+    static func == (a: SemiHistoryChart, b: SemiHistoryChart) -> Bool {
+        a.history.count == b.history.count && a.history.last?.month == b.history.last?.month
+            && a.history.last?.revenue == b.history.last?.revenue && a.history.last?.costs == b.history.last?.costs
+    }
+
+    var body: some View {
+        let rows = history.enumerated().map { idx, m in
+            (date: m.month ?? Date(timeIntervalSince1970: Double(idx) * 2_600_000), rev: m.revenue + m.foundryRevenue, cost: m.costs)
+        }
+        Chart {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
+                BarMark(x: .value("Month", r.date, unit: .month), y: .value("Revenue", r.rev))
+                    .foregroundStyle(Color.green.opacity(0.72))
+                LineMark(x: .value("Month", r.date, unit: .month), y: .value("Costs", r.cost))
+                    .foregroundStyle(Color.red)
+                    .lineStyle(StrokeStyle(lineWidth: 2, dash: [4, 3]))
+                    .interpolationMethod(.monotone)
+            }
+        }
+        .chartYAxis {
+            AxisMarks { v in
+                AxisGridLine()
+                AxisValueLabel { if let d = v.as(Double.self) { Text(Fmt.money(d, decimals: 0)) } }
+            }
+        }
+    }
+}
+
+struct YieldCurveChart: View, Equatable {
+    let nodeID: String
+    let dieID: String
+    let foundryID: String
+    let wafersDone: Double
+    let yearBucket: Int
+    let defectScale: Double
+
+    static func == (a: YieldCurveChart, b: YieldCurveChart) -> Bool {
+        a.nodeID == b.nodeID && a.dieID == b.dieID && a.foundryID == b.foundryID
+            && a.yearBucket == b.yearBucket && Int(a.wafersDone / 500) == Int(b.wafersDone / 500)
+            && abs(a.defectScale - b.defectScale) < 0.01
+    }
+
+    var body: some View {
+        let n = SemiCatalog.node(nodeID)
+        let f = SemiCatalog.foundryByID[foundryID] ?? SemiCatalog.foundries[0]
+        let die = SemiCatalog.die(dieID)
+        let ind = Semis.industryD0(n, Double(yearBucket) / 4.0)
+        let maxW = max(60_000.0, (wafersDone * 1.3 / 10_000).rounded(.up) * 10_000)
+        let pts: [(w: Double, goodPct: Double)] = (0...16).map { i in
+            let w = maxW * Double(i) / 16.0
+            let learn = 1 + exp(-w / 15_000)
+            let d0 = ind * f.d0Factor * learn * defectScale
+            let y = Semis.yield(d0: d0, area: die.area, wafersDone: w, why: "")
+            return (w / 1000.0, y.good * 100.0)
+        }
+        let curLearn = 1 + exp(-wafersDone / 15_000)
+        let curD0 = ind * f.d0Factor * curLearn * defectScale
+        let curY = Semis.yield(d0: curD0, area: die.area, wafersDone: wafersDone, why: "").good * 100.0
+
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Yield learning curve (\(n.short) · \(f.name))").font(.caption.weight(.semibold))
+                Spacer()
+                Text("Now: \(Fmt.pct(curY / 100, decimals: 0)) at \(Fmt.count(wafersDone)) wafers").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            Chart {
+                ForEach(Array(pts.enumerated()), id: \.offset) { _, pt in
+                    LineMark(x: .value("Wafers (k)", pt.w), y: .value("Yield %", pt.goodPct))
+                        .foregroundStyle(Color.indigo)
+                        .lineStyle(StrokeStyle(lineWidth: 2))
+                        .interpolationMethod(.monotone)
+                    AreaMark(x: .value("Wafers (k)", pt.w), y: .value("Yield %", pt.goodPct))
+                        .foregroundStyle(Color.indigo.opacity(0.12))
+                        .interpolationMethod(.monotone)
+                }
+                PointMark(x: .value("Wafers (k)", wafersDone / 1000.0), y: .value("Yield %", curY))
+                    .foregroundStyle(Color.green)
+                    .symbolSize(60)
+            }
+            .chartYScale(domain: 0...100)
+            .chartXAxisLabel("Cumulative wafers (k)")
+            .chartYAxis {
+                AxisMarks { v in
+                    AxisGridLine()
+                    AxisValueLabel { if let d = v.as(Double.self) { Text("\(Int(d))%") } }
+                }
+            }
+            .frame(height: 140)
+        }
+        .padding(.top, 4)
+    }
+}

@@ -130,6 +130,44 @@ struct CommandPalette: View {
         }
         out.append(Item(id: "quick-serving", title: "Serving architecture (KV quant · Speculative · Disaggregated)", detail: "Models & Serving", symbol: "cpu.fill",
                         keywords: "serving kv quant turboquant speculative draft disaggregated prefix cache") { $0.open(.models) })
+        out.append(Item(id: "quick-semi-design", title: "Semiconductors: Design Studio", detail: "Chip presets, live die blueprint & team management", symbol: "pencil.and.ruler.fill",
+                        keywords: "semiconductor silicon chip design studio blueprint tapeout preset") { $0.openSemiconductors(.design) })
+        out.append(Item(id: "quick-semi-fabs", title: "Semiconductors: Fabs & Foundries", detail: "Balanced supply kit planner, bookings & own fabs", symbol: "building.2.fill",
+                        keywords: "semiconductor fab foundry wafer booking supply kit") { $0.openSemiconductors(.fabs) })
+        out.append(Item(id: "quick-semi-supply", title: "Semiconductors: Supply Chain", detail: "Pipeline flow, bottleneck fixes, packaging & HBM", symbol: "arrow.triangle.branch",
+                        keywords: "semiconductor supply packaging cowos hbm bottleneck die bank yield") { $0.openSemiconductors(.supply) })
+        out.append(Item(id: "quick-semi-sales", title: "Semiconductors: Chip Sales & Pricing", detail: "Revenue trends, auto-pricing & fleet deployment", symbol: "shippingbox.fill",
+                        keywords: "semiconductor chip sales pricing deploy fleet stock") { $0.openSemiconductors(.sales) })
+        if let s {
+            out.append(Item(id: "quick-toggle-silicon-ops", title: s.ops.autoSilicon ? "Pause Silicon Autopilot" : "Enable Silicon Autopilot",
+                            detail: s.ops.autoSilicon ? "Stops auto-deploying own silicon and renewing chip contracts" : "Auto-deploys finished own silicon, tunes fab share & renews contracts",
+                            symbol: "circle.grid.cross.fill", keywords: "silicon autopilot delegate semi ops auto deploy renew") { st in
+                let next = !st.game.ops.autoSilicon
+                st.mutate { $0.ops.autoSilicon = next }
+                st.show(next ? "Silicon Autopilot enabled" : "Silicon Autopilot paused")
+            })
+            if s.models.contains(where: { $0.released && !$0.retired }) {
+                out.append(Item(id: "quick-opt-all-serving", title: "Optimize all live serving", detail: "Applies KV quant, prefix caching, drafts & disaggregation", symbol: "bolt.horizontal.circle.fill",
+                                keywords: "optimize optimise serving all models kv quant prefix cache draft") { st in
+                    st.mutate { Operations.optimizeServing(&$0, $0.bonuses) }
+                    st.show("Optimized live serving stack")
+                })
+            }
+            let readySemi = s.semi.designs.filter(\.inProduction).compactMap { d -> (String, Int)? in
+                guard let id = d.chipIDs.first, d.stockMine[0] >= 64 else { return nil }
+                return (id, Int(d.stockMine[0]))
+            }
+            if let top = readySemi.first, let chip = HardwareCatalog.get(top.0) {
+                let fits = min(top.1, s.totalFitsAcrossSites(for: chip).total)
+                if fits >= 64 {
+                    out.append(Item(id: "quick-deploy-silicon", title: "Deploy ready custom silicon (\(Fmt.int(fits))× \(chip.name))",
+                                    detail: "Automatically distributes across compatible sites", symbol: "shippingbox.and.arrow.backward.fill",
+                                    keywords: "deploy silicon custom chip fleet stock") { st in
+                        st.act("Deployed \(Fmt.int(fits))× \(chip.name)") { $0.orderOwnChipsMultiSite(chip.id, count: fits) }
+                    })
+                }
+            }
+        }
         out.append(Item(id: "quick-spot", title: "Spot Cloud Compute", detail: "Hardware Store — interruptible GPUs (~55% off)", symbol: "bolt.badge.clock.fill",
                         keywords: "spot cloud interruptible rent gpu cheap") { $0.open(.hardware) })
         if let s, !s.ops.autoOptimizeServing {
@@ -155,10 +193,23 @@ struct CommandPalette: View {
             out.append(Item(id: "lab-\(c.id)", title: c.def.name, detail: "Lab profile", symbol: "building.2",
                             keywords: "lab rival profile \(c.id)") { $0.openLab(c.id) })
         }
-        // Matching unresearched, unblocked techniques + glossary terms once something is typed.
+        // Matching unresearched, unblocked techniques + accelerators + glossary terms once something is typed.
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         if trimmed.count >= 2, let s {
             let ql = trimmed.lowercased()
+            let accelMatches = HardwareCatalog.everything.filter { a in
+                (Economy.canBuy(a, s) || Economy.canRent(a, s) || s.owned.contains(where: { $0.accelID == a.id }))
+                    && (a.name.lowercased().contains(ql) || a.architecture.lowercased().contains(ql) || a.vendor.rawValue.lowercased().contains(ql))
+            }.prefix(5)
+            for a in accelMatches {
+                let priceText = Economy.price(a, s).map { Fmt.money($0) } ?? (Economy.rentQuote(a, s).map { "\(Fmt.price($0))/hr" } ?? "")
+                out.append(Item(id: "accel-\(a.id)", title: "Hardware: \(a.name)",
+                                detail: "\(a.vendor.rawValue) · \(Fmt.memory(a.memoryGB)) \(a.memoryType)\(priceText.isEmpty ? "" : " · \(priceText)")",
+                                symbol: "cpu.fill", keywords: "hardware gpu accelerator buy rent \(a.name) \(a.vendor.rawValue) \(a.architecture)") { st in
+                    st.focusAccelID = a.id
+                    st.open(.hardware)
+                })
+            }
             let techMatches = ResearchCatalog.all.filter { item in
                 !s.researched.contains(item.id)
                     && !ResearchLab.blocked(s, item.id)

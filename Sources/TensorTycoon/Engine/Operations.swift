@@ -28,6 +28,8 @@ struct OpsPolicy: Codable, Hashable {
     @D var autoTrain: Bool = false
     /// 3.6: automatically enable KV quantisation, prefix caching, disaggregated serving, and best speculative draft pairing.
     @D var autoOptimizeServing: Bool = false
+    /// 3.8: automatically deploy finished own silicon, optimize own-fab shares, renew expiring supply contracts, and refresh auto-priced SKUs.
+    @D var autoSilicon: Bool = false
     /// Monthly cloud rent the capacity delegate may take on when your own chips can't carry demand (0 = never rents).
     @D var rentBudget: Double = 0
     /// The on-demand rentals the capacity delegate took out: it only ever gives back its own.
@@ -56,7 +58,7 @@ struct OpsPolicy: Codable, Hashable {
 
     var target: Double { targetUtil > 0 ? targetUtil : 0.8 }
     var reserveShare: Double { reserve > 0 ? reserve : 0.15 }
-    var anyOn: Bool { autoscale || autoLaunch || autoRenew || leaseIdle || autoHire || autoRaises || autoLeads || autoTrain || autoOptimizeServing }
+    var anyOn: Bool { autoscale || autoLaunch || autoRenew || leaseIdle || autoHire || autoRaises || autoLeads || autoTrain || autoOptimizeServing || autoSilicon }
 }
 
 extension OpsPolicy: DefaultValue {
@@ -117,6 +119,7 @@ enum Operations {
         guard day % comp.everyDays == 0 else { return }
         if s.ops.autoLaunch { autoLaunch(&s) }
         if s.ops.autoOptimizeServing { optimizeServing(&s, b) }
+        if s.ops.autoSilicon { autoSilicon(&s, everyDays: comp.everyDays) }
         if s.ops.autoscale {
             autoscale(&s, b, precision: comp.precision)
             freeTrainingChips(&s, b)
@@ -455,6 +458,17 @@ enum Operations {
             out["autoOptimizeServing"] = live == 0 ? "No live models to optimise yet."
                 : "Checks \(live) live model\(live == 1 ? "" : "s") \(when) for KV compression, prefix caching, speculative drafts and disaggregation."
         }
+        if s.ops.autoSilicon {
+            if !s.semi.engaged {
+                out["autoSilicon"] = "Waiting for your first chip team or foundry booking."
+            } else {
+                let ready = Int(s.semi.designs.filter(\.inProduction).reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
+                let soonBook = s.semi.bookings.filter { GameCalendar.daysBetween(s.date, $0.end) <= 21 }.count
+                out["autoSilicon"] = ready >= 256 ? "\(Fmt.int(ready)) own chips ready to deploy; checks \(when)."
+                    : (soonBook > 0 ? "\(soonBook) wafer booking\(soonBook == 1 ? "" : "s") ending soon; checks \(when)."
+                    : "Monitors own-chip stock, fab share, renewals & pricing; checks \(when).")
+            }
+        }
         if s.ops.autoTrain {
             if let r = s.runs.first(where: { $0.kind == .full && ($0.status == .running || $0.status == .postTraining) }) {
                 out["autoTrain"] = "\(r.design.name) is training; plans the next run after it finishes."
@@ -608,6 +622,84 @@ enum Operations {
                     if s.setDraftModel(id, draftID: best.id) == nil {
                         note(&s, "serveopt", "Paired \(best.name) as speculative draft for \(name).")
                     }
+                }
+            }
+        }
+    }
+
+    /// 3.8: automates routine semiconductor ops — multi-site fleet deployment, fab share tuning, contract renewals, and auto-price refresh.
+    static func autoSilicon(_ s: inout GameState, everyDays: Int = 7) {
+        guard s.semi.engaged else { return }
+        // 1. Deploy finished own silicon across ready sites when stock accumulates and cash comfortably covers server costs.
+        for d in s.semi.designs where d.inProduction {
+            for b in 0..<3 where d.chipIDs.indices.contains(b) && d.stockMine[b] >= 256 {
+                guard let chip = HardwareCatalog.get(d.chipIDs[b]), let serverCost = Economy.price(chip, s), serverCost > 0 else { continue }
+                let fits = s.totalFitsAcrossSites(for: chip).readyTotal
+                guard fits >= 64, s.cash > serverCost * 4 else { continue }
+                let cashCap = Int(max(0, s.cash * 0.25) / serverCost)
+                let count = min(Int(d.stockMine[b]), fits, cashCap) / 64 * 64
+                guard count >= 64 else { continue }
+                if s.orderOwnChipsMultiSite(chip.id, count: count) == nil {
+                    note(&s, "silicon", "Deployed \(Fmt.int(count))× \(chip.name) from own stock across ready sites.", money: Double(count) * serverCost)
+                }
+            }
+        }
+        // 2. Tune open fab share toward packaging-balanced level.
+        for fab in s.semi.fabs {
+            if let want = Semis.suggestedFabShare(fab, s) {
+                s.setFabShare(fab.id, share: want)
+                note(&s, "silicon", "Adjusted \(fab.name) share to \(Fmt.pct(want, decimals: 0)) to match packaging capacity.")
+            }
+        }
+        // 3. Renew expiring wafer bookings and supply contracts when cash comfortably covers 3× deposit.
+        let window = max(14, everyDays + 7)
+        let today = s.date
+        let liveDesigns = Set(s.semi.designs.filter(\.inProduction).map(\.id))
+        if !liveDesigns.isEmpty {
+            let expiringBookings = s.semi.bookings.filter { bk in
+                guard let did = bk.designID, liveDesigns.contains(did) else { return false }
+                let left = GameCalendar.daysBetween(today, bk.end)
+                return left >= 0 && left <= window
+            }
+            for bk in expiringBookings {
+                let covered = s.semi.bookings.contains { other in
+                    other.id != bk.id && other.foundry == bk.foundry && other.node == bk.node && other.end > GameCalendar.addDays(bk.end, 30)
+                }
+                guard !covered, let f = SemiCatalog.foundryByID[bk.foundry] else { continue }
+                let n = SemiCatalog.node(bk.node)
+                let price = Semis.waferPrice(n, f, s.year)
+                let dep = bk.wafersMonth * price
+                guard s.cash >= dep * 3 else { continue }
+                if s.bookWafers(foundry: bk.foundry, node: bk.node, wafersMonth: bk.wafersMonth, months: 12, startDelayMonths: 0, designID: bk.designID) == nil {
+                    note(&s, "silicon", "Renewed \(Fmt.count(bk.wafersMonth)) \(n.short) wafers/mo at \(f.name) (12 mo).", money: dep)
+                }
+            }
+            let expiringSupply = s.semi.supply.filter { c in
+                guard !c.own else { return false }
+                let left = GameCalendar.daysBetween(today, c.end)
+                return left >= 0 && left <= window
+            }
+            for c in expiringSupply {
+                let covered = s.semi.supply.contains { other in
+                    other.id != c.id && other.supplier == c.supplier && (other.own || other.end > GameCalendar.addDays(c.end, 30))
+                }
+                guard !covered, let sup = SemiCatalog.supplierByID[c.supplier] else { continue }
+                let price = Semis.supplyPrice(sup, s)
+                let dep = c.units * price
+                guard s.cash >= dep * 3 else { continue }
+                if s.signSupply(supplier: c.supplier, units: c.units, months: 12) == nil {
+                    note(&s, "silicon", "Renewed \(Fmt.count(c.units)) \(c.kind == "pack" ? "slots" : "stacks")/mo with \(sup.name) (12 mo).", money: dep)
+                }
+            }
+        }
+        // 4. Refresh auto-priced SKUs if drift >= 5%.
+        for i in s.semi.designs.indices where s.semi.designs[i].inProduction && s.semi.designs[i].autoPrice {
+            let d = s.semi.designs[i]
+            for b in 0..<3 where d.onSale[b] && d.chipIDs.indices.contains(b) {
+                let target = Semis.suggestedPrices(for: d, bin: b, s).optimal
+                let cur = d.prices[b]
+                if cur <= 0 || abs(target - cur) / max(1, cur) >= 0.05 {
+                    s.semi.designs[i].prices[b] = target
                 }
             }
         }

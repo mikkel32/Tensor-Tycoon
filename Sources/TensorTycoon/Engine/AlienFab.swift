@@ -639,6 +639,50 @@ extension GameState {
         return buyHardware(chipID, count: count, siteID: site.id)
     }
 
+    /// 3.8: total available chip capacity across all compatible sites (ready sites first, then constructing colo/datacenter sites).
+    func totalFitsAcrossSites(for a: Accelerator) -> (total: Int, readyTotal: Int, breakdown: [(site: Site, fits: Int)]) {
+        var ready: [(site: Site, fits: Int)] = []
+        var pending: [(site: Site, fits: Int)] = []
+        for site in sites where (site.isReady(date) || site.kind == .datacenter || site.kind == .colo)
+            && a.tdpW <= site.maxChipTDP && (!a.liquid || site.cooling.supportsLiquidChips) {
+            let freeKW = site.capacityKW - Economy.siteLoadKW(self, site.id)
+            let fits = Int(max(0, freeKW) / max(0.001, Economy.chipKW(a)))
+            if fits > 0 {
+                if site.isReady(date) { ready.append((site, fits)) } else { pending.append((site, fits)) }
+            }
+        }
+        ready.sort { $0.fits > $1.fits }
+        pending.sort { $0.fits > $1.fits }
+        let readyTotal = ready.reduce(0) { $0 + $1.fits }
+        let all = ready + pending
+        return (readyTotal + pending.reduce(0) { $0 + $1.fits }, readyTotal, all)
+    }
+
+    /// 3.8: deploys own chips across one or more compatible sites atomically (`undoingOnError`).
+    mutating func orderOwnChipsMultiSite(_ chipID: String, count: Int) -> String? {
+        undoingOnError { st in
+            guard let a = HardwareCatalog.get(chipID) else { return "That chip isn't in production yet." }
+            guard count >= 1 else { return "Pick how many chips." }
+            let single = st.bestSite(for: a, count: count)
+            if let site = single.site, single.fits >= count {
+                return st.buyHardware(chipID, count: count, siteID: site.id)
+            }
+            let cap = st.totalFitsAcrossSites(for: a)
+            guard !cap.breakdown.isEmpty else { return "None of your sites can take \(Int(a.tdpW)) W parts. Lease a cage for them first." }
+            guard cap.total >= count else {
+                return "Your sites together have room for \(Fmt.int(cap.total)) more \(a.name). Lease a cage or build a datacenter for the rest."
+            }
+            var remaining = count
+            for entry in cap.breakdown where remaining > 0 {
+                let take = min(remaining, entry.fits)
+                guard take > 0 else { continue }
+                if let err = st.buyHardware(chipID, count: take, siteID: entry.site.id) { return err }
+                remaining -= take
+            }
+            return nil
+        }
+    }
+
     /// Stop the part of an own-chip order the line hasn't made yet: what's made ships now, the rest is refunded.
     mutating func cancelOwnChipOrder(_ id: UUID) -> String? {
         guard let i = orders.firstIndex(where: { $0.id == id }), AlienFab.isAlienChip(orders[i].accelID) else { return "Not found." }
