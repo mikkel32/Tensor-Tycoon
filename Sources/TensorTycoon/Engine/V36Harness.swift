@@ -388,7 +388,189 @@ enum V36Harness {
         check(decoded.ops.autoSilicon == true, "v3.8: OpsPolicy.autoSilicon round-trips through Codable")
         check(decoded.semi.designs.first(where: { $0.id == novaID })?.autoPrice == true, "v3.8: SemiDesign.autoPrice round-trips through Codable")
 
+        v39Checks(check)
+
         print(failures == 0 ? "=== ALL v3.6 CHECKS PASSED ===" : "=== v3.6 CHECKS FAILED: \(failures) ===")
         return failures == 0 ? 0 : 1
+    }
+
+    // MARK: - v3.9 verification suite
+
+    private static func v39Checks(_ check: (Bool, String) -> Void) {
+        print("--- v3.9 Research, Traits, Small-Lab & Late-2026 Checks ---")
+
+        // 1. Research Catalog & Mastery
+        check(ResearchCatalog.all.count >= 320, "v3.9: ResearchCatalog.all >= 320 (got \(ResearchCatalog.all.count))")
+        for id in ["radix_attention", "snapkv", "async_grpo", "deception_probes", "repo_ast_agents", "wetlab_antibody_loop", "cpo_fabric"] {
+            check(ResearchCatalog.byID[id] != nil, "v3.9: research node \(id) exists")
+        }
+        if let holo = ResearchCatalog.byID["x_holographic"] {
+            check(!holo.prereqs.contains("x_bitnet"), "v3.9: x_holographic no longer depends on x_bitnet")
+        } else {
+            check(false, "v3.9: x_holographic missing")
+        }
+        check(Breakthroughs.rarity("x_polar_kv") == .epic, "v3.9: x_polar_kv rarity is .epic")
+        check(Breakthroughs.fusions.count >= 22, "v3.9: Breakthroughs.fusions >= 22 (got \(Breakthroughs.fusions.count))")
+
+        let emptyMastery = ResearchCatalog.categoryMastery([])
+        check(emptyMastery.count == 12 && emptyMastery.allSatisfy { $0.category != .exotic },
+              "v3.9: categoryMastery returns 12 non-exotic categories (got \(emptyMastery.count))")
+        let infItems = ResearchCatalog.masteryItemsByCategory[.inference] ?? []
+        let infDone = Set(infItems.map(\.id))
+        let infMastery = ResearchCatalog.mastery(for: .inference, researched: infDone)
+        check(!infItems.isEmpty && infMastery.done == infItems.count && infMastery.tier == 4
+              && ResearchCatalog.globalMasteryRPBonus(infDone) > ResearchCatalog.globalMasteryRPBonus([]),
+              "v3.9: CategoryMastery responds to researched items (tier \(infMastery.tier))")
+
+        // 2. RP Economy & Active Lab
+        check(Sim.smallLabAgility(staffCount: 4) > 1.15 && Sim.smallLabAgility(staffCount: 30) == 1.0,
+              "v3.9: smallLabAgility > 1.15 for small team & == 1.0 for 30+ staff")
+        if let sample = ResearchCatalog.byID["radix_attention"] {
+            let atPub = Sim.researchCost(sample, year: sample.year)
+            let halfYear = Sim.researchCost(sample, year: sample.year + 0.5)
+            let farAhead = Sim.researchCost(sample, year: sample.year - 10.0)
+            check(halfYear < atPub && farAhead <= sample.cost * 2.4 + 1e-6,
+                  "v3.9: researchCost smooth decay (0.5y < 0.0y) & <= 2.4x ahead-of-time cap")
+        } else {
+            check(false, "v3.9: radix_attention missing for researchCost check")
+        }
+
+        let fresh = NewGame.create(NewGameSettings(eraID: "2026"), seed: 390)
+        let bd = Sim.researchBreakdown(fresh, fresh.bonuses)
+        check(abs(bd.baseTotal - Sim.researchRate(fresh, fresh.bonuses)) < 1e-9
+              && abs(bd.grandTotal - ResearchLab.totalDailyRP(fresh, fresh.bonuses)) < 1e-9,
+              "v3.9: researchBreakdown matches researchRate & totalDailyRP")
+
+        var qAll = fresh
+        if let capItem = ResearchCatalog.capabilityTech.first(where: { $0.year <= qAll.year && $0.category != .frontier && $0.prereqs.isEmpty })
+            ?? ResearchCatalog.capabilityTech.first(where: { $0.year <= qAll.year && $0.category != .frontier }) {
+            for pre in capItem.prereqs { qAll.researched.insert(pre) }
+            qAll.researched.remove(capItem.id)
+            qAll.researchQueue.removeAll { $0 == capItem.id }
+            let queued = qAll.queueAllPublished()
+            check(queued > 0 && qAll.researchQueue.contains(capItem.id),
+                  "v3.9: queueAllPublished includes capabilityTech (\(capItem.id))")
+        } else {
+            check(false, "v3.9: expected published capabilityTech item in 2026")
+        }
+
+        var sp = fresh
+        sp.cash += 5_000_000
+        if sp.researchQueue.isEmpty { _ = sp.queueResearch("radix_attention") }
+        let spHead = sp.researchQueue.first ?? ""
+        let progBefore = sp.researchProgress[spHead] ?? 0
+        let resBefore = sp.researched.count
+        let sprintErr = ResearchLab.paperSprint(&sp)
+        let progAfter = sp.researchProgress[spHead] ?? 0
+        check(sprintErr == nil && (progAfter > progBefore || sp.researched.count > resBefore),
+              "v3.9: paperSprint succeeds with cash + queued item and credits RP")
+        check(ResearchLab.paperSprint(&sp) != nil, "v3.9: paperSprint enforces 30-day cooldown")
+
+        let rewardedBefore = sp.researchRunsRewarded
+        let runRP = ResearchLab.awardRunRP(&sp, computeFLOPs: 1e24, novelty: 1.0, label: "TestRun-39")
+        check(runRP > 0 && sp.researchRunsRewarded == rewardedBefore + 1,
+              "v3.9: awardRunRP credits RP (\(Int(runRP))) and increments researchRunsRewarded")
+        check(ResearchLab.topRPLever(fresh) != nil, "v3.9: topRPLever returns non-nil on fresh 2026 start")
+
+        // 3. Physics & Training
+        var kvState = fresh
+        let baseKV = Physics.rawKVMemory(kvState.bonuses)
+        kvState.researched.insert("fusion:total_recall")
+        let fusionKV = Physics.rawKVMemory(kvState.bonuses)
+        check(fusionKV > baseKV + 0.19,
+              "v3.9: Physics.rawKVMemory picks up virtual fusion .kvMemory bonus (\(Fmt.trim(baseKV, 2)) -> \(Fmt.trim(fusionKV, 2)))")
+
+        var infASettings = NewGameSettings(eraID: "2026")
+        infASettings.background = .none
+        var infBSettings = NewGameSettings(eraID: "2026")
+        infBSettings.background = .inferenceArchitect
+        var infA = NewGame.create(infASettings, seed: 391)
+        var infB = NewGame.create(infBSettings, seed: 391)
+        check(abs(infB.traits.tps - 0.25) < 1e-9, "v3.9: .inferenceArchitect sets traits.tps == +0.25")
+        infA.cash += 50_000_000
+        infB.cash += 50_000_000
+        if let chip = HardwareCatalog.all.first(where: { $0.cls == .datacenter && Economy.canRent($0, infA) }) {
+            let mDesign = ModelDesign(name: "InfTest-39", paramsB: 70, activeFraction: 1.0, tokensT: 1, precision: .fp8, contextK: 32, instruct: true, rlhf: false, reasoning: false, toolUse: false, accelID: chip.id, chips: 8)
+            var m = AIModel(name: mDesign.name, design: mDesign, created: infA.date, c: 6.0, reasoning: false, reasoningBoost: 0, codeBoost: 0, arenaBonus: 0, scores: [:], index: 50)
+            m.released = true; m.releaseDate = infA.date; m.api = true; m.servingPrecision = .fp8
+            let k = max(1, Physics.chipsPerReplica(m, accel: chip, precision: .fp8, bonuses: infA.bonuses))
+            let poolSize = max(k, 8)
+            _ = infA.rentHardware(chip.id, count: poolSize, term: .onDemand)
+            _ = infB.rentHardware(chip.id, count: poolSize, term: .onDemand)
+            infA.models.append(m); infB.models.append(m)
+            _ = infA.deploy(m.id, accelID: chip.id, chips: poolSize)
+            _ = infB.deploy(m.id, accelID: chip.id, chips: poolSize)
+            let tpsA = Physics.modelTPS(infA.models[0], state: infA, bonuses: infA.bonuses, load: 0.8)
+            let tpsB = Physics.modelTPS(infB.models[0], state: infB, bonuses: infB.bonuses, load: 0.8)
+            let ratio = tpsB / max(1e-9, tpsA)
+            check(tpsA > 0 && abs(ratio - 1.25) < 0.05,
+                  "v3.9: .inferenceArchitect applies +25% tok/s once via traits.tps (ratio \(Fmt.trim(ratio, 3)))")
+        } else {
+            check(false, "v3.9: no rentable datacenter chip found for inferenceArchitect TPS check")
+        }
+
+        // 4. Traits, Doctrines, Backgrounds, Culture, Synergies, Kits & Talents
+        check(LabDoctrine.allCases.count == 13, "v3.9: LabDoctrine.allCases.count == 13 (got \(LabDoctrine.allCases.count))")
+        check(FounderBackground.choosable.count == 13, "v3.9: FounderBackground.choosable.count == 13 (got \(FounderBackground.choosable.count))")
+        check(CultureBranch.allCases.count == 9, "v3.9: CultureBranch.allCases.count == 9 (got \(CultureBranch.allCases.count))")
+        check(CultureCatalog.all.count == 45, "v3.9: CultureCatalog.all.count == 45 (got \(CultureCatalog.all.count))")
+        check(CultureCatalog.byID["r5"]?.cost == 4, "v3.9: flattened tier-5 culture perk cost == 4")
+
+        var cs = NewGame.create(NewGameSettings(eraID: "2026"), seed: 392)
+        cs.culturePoints = 50
+        for id in ["r1", "r2", "r3", "r4", "r5"] { _ = cs.adoptPerk(id) }
+        check(CultureCatalog.masteredBranches(cs.perks).contains(.research),
+              "v3.9: CultureCatalog.masteredBranches detects full .research branch")
+        let cpAfterAdopt = cs.culturePoints
+        check(cs.respecCulturePerk("r5") == nil && !cs.perks.contains("r5")
+              && cs.culturePoints == cpAfterAdopt + 2 && cs.cultureRespecCount == 1,
+              "v3.9: respecCulturePerk refunds 2 CP (4 - 2 fee) and increments cultureRespecCount")
+        let cpBeforeBranch = cs.culturePoints
+        check(cs.respecCultureBranch(.research) == nil && !cs.perks.contains("r1")
+              && cs.culturePoints == cpBeforeBranch + 5 && cs.cultureRespecCount == 2,
+              "v3.9: respecCultureBranch refunds 5 CP (7 - 2 fee) and increments cultureRespecCount")
+
+        let synActive = TraitSynergies.active(doctrine: .open, background: .ossMaintainer, perks: [], kit: ["dev_darling"])
+        check(TraitSynergies.all.count == 8 && synActive.contains(where: { $0.id == "open_standard" }),
+              "v3.9: TraitSynergies.active fires open_standard for .open + .ossMaintainer + dev_darling")
+        check(FoundingKit.all.count == 57, "v3.9: FoundingKit.all.count == 57 (got \(FoundingKit.all.count))")
+        check(TalentTrait.allCases.count == 18, "v3.9: TalentTrait.allCases.count == 18 (got \(TalentTrait.allCases.count))")
+        check(TalentTrait.promotionChoices(for: .researcher).contains(.loyal),
+              "v3.9: promotionChoices(for: .researcher) includes .loyal")
+        let divaEmp = Employee(name: "Diva Vet", role: .researcher, skill: 70, salary: 180_000,
+                               morale: 85, hired: GameCalendar.addDays(fresh.date, -400),
+                               star: true, equity: 0.5, trait: TalentTrait.diva.rawValue, promoted: false)
+        check(fresh.canPromote(divaEmp), "v3.9: canPromote allows eligible .diva veteran")
+
+        // 5. Small Lab, Progression, Contests & Commercial
+        check(fresh.staff(.researcher).count >= 3 && fresh.cloudCredits > 0,
+              "v3.9: 2026 start has >= 3 researchers (\(fresh.staff(.researcher).count)) and cloudCredits > 0")
+        check(!Progression.leanCriteria(fresh, target: .startup).isEmpty
+              && !Progression.leanCriteria(fresh, target: .scaleUp).isEmpty,
+              "v3.9: Progression.leanCriteria returns criteria for .startup and .scaleUp")
+        var frontierState = fresh
+        frontierState.progression.stage = CompanyStage.frontierLab.rawValue
+        check(Progression.isSmallLab(fresh) && !Progression.isSmallLab(frontierState),
+              "v3.9: Progression.isSmallLab true at start and false at .frontierLab")
+        check(!Progression.closestCriteria(fresh, for: .chipTeams).isEmpty,
+              "v3.9: Progression.closestCriteria returns non-empty guidance for .chipTeams")
+        var garageState = fresh
+        garageState.cash = max(garageState.cash, 100_000)
+        check(garageState.upgradeGaragePower() == nil && garageState.garagePowerKW == 16
+              && garageState.sites.first(where: { $0.kind == .garage })?.capacityKW == 16,
+              "v3.9: upgradeGaragePower moves Garage to 16 kW")
+        check(Contests.nextIndieContest(fresh) != nil, "v3.9: Contests.nextIndieContest is non-nil")
+        check(Commercial.launchShare == 0.0015, "v3.9: Commercial.launchShare == 0.0015")
+
+        // 6. Late-2026 Catalogs
+        check(HardwareCatalog.all.count >= 110, "v3.9: HardwareCatalog.all >= 110 (got \(HardwareCatalog.all.count))")
+        check(RealModels.all.count >= 61, "v3.9: RealModels.all >= 61 (got \(RealModels.all.count))")
+        let bench2026 = BenchmarkCatalog.real.filter { $0.introduced.year == 2026 }.count
+        check(BenchmarkCatalog.real.count >= 161 && bench2026 >= 22,
+              "v3.9: BenchmarkCatalog.real >= 161 (got \(BenchmarkCatalog.real.count), \(bench2026) in 2026)")
+        check(SemiCatalog.stackChoices.contains(16), "v3.9: SemiCatalog.stackChoices contains 16")
+        check(SemiCatalog.foundryByID["euro_fab"] != nil, "v3.9: euro_fab foundry present")
+        check(SemiCatalog.dieByID["glass_cpo"] != nil && SemiCatalog.dieByID["wafer_scale"] != nil,
+              "v3.9: glass_cpo and wafer_scale dies present")
     }
 }

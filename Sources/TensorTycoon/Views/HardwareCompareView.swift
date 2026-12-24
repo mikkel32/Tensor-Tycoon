@@ -36,6 +36,12 @@ struct HardwareCompareView: View {
     private func content(_ s: GameState) -> some View {
         let chips = ids.compactMap { HardwareCatalog.get($0) }
         let rows = CompareRow.all(s)
+        let announcedCatalog = HardwareCatalog.everything.filter { Economy.isAnnounced($0, s) && !ids.contains($0.id) }
+        let byVendor = Dictionary(grouping: announcedCatalog, by: \.vendor)
+        let menuGroups: [(Vendor, [Accelerator])] = Vendor.allCases.compactMap { v in
+            guard let list = byVendor[v], !list.isEmpty else { return nil }
+            return (v, list.sorted { $0.available > $1.available })
+        }
         return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -56,8 +62,8 @@ struct HardwareCompareView: View {
                     Grid(alignment: .leading, horizontalSpacing: Theme.Space.m, verticalSpacing: Theme.Space.s) {
                         GridRow(alignment: .top) {
                             Text("").frame(width: 170, alignment: .leading)
-                            ForEach(chips) { a in header(a, s) }
-                            if chips.count < Self.maxChips { addSlot(s) }
+                            ForEach(chips) { a in header(a, menuGroups: menuGroups) }
+                            if chips.count < Self.maxChips { addSlot(menuGroups: menuGroups) }
                         }
                         ForEach(rows) { row in
                             Divider().gridCellColumns(chips.count + 1 + (chips.count < Self.maxChips ? 1 : 0))
@@ -99,7 +105,7 @@ struct HardwareCompareView: View {
 
     // MARK: Columns
 
-    private func header(_ a: Accelerator, _ s: GameState) -> some View {
+    private func header(_ a: Accelerator, menuGroups: [(Vendor, [Accelerator])]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Photo(key: a.image)
                 .frame(height: 96)
@@ -112,7 +118,7 @@ struct HardwareCompareView: View {
             Text(a.name).font(TypeRamp.cardTitle).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             Text(a.architecture).font(TypeRamp.micro).foregroundStyle(.secondary).lineLimit(2)
             HStack(spacing: 6) {
-                chipMenu(s, title: "Change", replacing: a.id)
+                chipMenu(menuGroups, title: "Change", replacing: a.id)
                 Button { ids.removeAll { $0 == a.id } } label: { Image(systemName: "minus.circle") }
                     .buttonStyle(.borderless)
                     .help("Remove from the comparison")
@@ -123,26 +129,24 @@ struct HardwareCompareView: View {
         .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
     }
 
-    private func addSlot(_ s: GameState) -> some View {
+    private func addSlot(menuGroups: [(Vendor, [Accelerator])]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             RoundedRectangle(cornerRadius: Theme.Radius.inset)
                 .strokeBorder(Theme.hairline, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 .frame(height: 96)
                 .overlay(Image(systemName: "plus").font(.title2).foregroundStyle(.secondary))
                 .accessibilityHidden(true)
-            chipMenu(s, title: "Add a chip", replacing: nil)
+            chipMenu(menuGroups, title: "Add a chip", replacing: nil)
         }
         .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
     }
 
     /// Every announced chip, one submenu per vendor.
-    private func chipMenu(_ s: GameState, title: String, replacing: String?) -> some View {
-        let catalog = HardwareCatalog.everything.filter { Economy.isAnnounced($0, s) && !ids.contains($0.id) }
-        let vendors = Vendor.allCases.filter { v in catalog.contains { $0.vendor == v } }
-        return Menu(title) {
-            ForEach(vendors) { v in
+    private func chipMenu(_ menuGroups: [(Vendor, [Accelerator])], title: String, replacing: String?) -> some View {
+        Menu(title) {
+            ForEach(menuGroups, id: \.0) { v, list in
                 Menu(v.rawValue) {
-                    ForEach(catalog.filter { $0.vendor == v }.sorted { $0.available > $1.available }) { a in
+                    ForEach(list) { a in
                         Button("\(a.name) (\(a.available.year))") {
                             if let r = replacing, let i = ids.firstIndex(of: r) { ids[i] = a.id } else if ids.count < Self.maxChips { ids.append(a.id) }
                         }

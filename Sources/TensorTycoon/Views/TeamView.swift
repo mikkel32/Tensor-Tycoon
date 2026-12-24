@@ -5,6 +5,7 @@ struct TeamView: View {
     @State private var roleFilter: Role? = nil
     @State private var firing: Employee?
     @State private var firingAll = false
+    @State private var promoting: Employee?
     @State private var driveRole: Role = .sales
 
     var body: some View {
@@ -131,22 +132,32 @@ struct TeamView: View {
                         }
                         TableColumn("Role") { e in Text(e.role.title).foregroundStyle(.secondary) }
                         TableColumn("Trait") { e in
-                            if let t = e.talent {
-                                Label(t.title, systemImage: t.symbol).font(.caption).help(t.detail)
-                            } else if s.canPromote(e) {
-                                Menu("Promote…") {
-                                    ForEach(TalentTrait.promotions(e.role)) { t in
-                                        Button("\(t.title) — \(t.detail)") { store.act("Promoted \(e.name)") { $0.promote(e.id, to: t) } }
-                                    }
+                            let promotable = s.canPromote(e)
+                            HStack(spacing: 6) {
+                                if let t = e.talent {
+                                    Label(t.title, systemImage: t.symbol)
+                                        .font(.caption)
+                                        .foregroundStyle(t == .diva ? .orange : (t == .loyal ? .green : .purple))
+                                        .lineLimit(1)
+                                        .help("\(t.short) — \(t.detail)")
                                 }
-                                .menuStyle(.borderlessButton)
-                                .fixedSize()
-                                .font(.caption)
-                            } else {
-                                Text("—").foregroundStyle(.tertiary)
+                                if promotable {
+                                    Button {
+                                        promoting = e
+                                    } label: {
+                                        Label("Promote…", systemImage: "arrow.up.circle.fill")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .tint(.accentColor)
+                                    .fixedSize()
+                                    .help(e.talent != nil ? "Promote veteran into a new trait (+3 skill, +20% salary, +15 morale)." : "Promote veteran into a chosen trait (+3 skill, +20% salary, +15 morale).")
+                                } else if e.talent == nil {
+                                    Text("—").foregroundStyle(.tertiary)
+                                }
                             }
                         }
-                        .width(140)
+                        .width(min: 190, ideal: 220)
                         TableColumn("Skill") { e in Text("\(Int(e.skill))").monospacedDigit() }.width(45)
                         TableColumn("Salary") { e in Text(Fmt.money(e.salary)).monospacedDigit() }.width(80)
                         TableColumn("vs market") { e in   // 3.9: the yardstick morale uses
@@ -168,6 +179,11 @@ struct TeamView: View {
                     }
                     .frame(minHeight: CGFloat(min(14, s.employees.count + 1)) * 26 + 30)
                 }
+            }
+        }
+        .sheet(item: $promoting) { e in
+            PromotionSheet(employee: e) {
+                promoting = nil
             }
         }
         .confirmationDialog("Let \(firing?.name ?? "them") go?", isPresented: Binding(get: { firing != nil }, set: { if !$0 { firing = nil } }),
@@ -227,9 +243,13 @@ private struct CandidateCard: View {
             }
             Text(c.bio).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
             if let t = c.talent {
-                Label("\(t.title): \(t.detail)", systemImage: t.symbol).font(.caption.weight(.semibold))
-                    .foregroundStyle(t == .diva ? .orange : .purple)
-                    .lineLimit(2)
+                HStack(spacing: 5) {
+                    Image(systemName: t.symbol)
+                    Text("\(t.title) (\(t.short)): \(t.detail)")
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(t == .diva ? .orange : (t == .loyal ? .green : .purple))
+                .lineLimit(2)
             }
             HStack {
                 VStack(alignment: .leading, spacing: 0) {
@@ -245,5 +265,86 @@ private struct CandidateCard: View {
         .padding(12)
         .background(.background.secondary, in: .rect(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(c.star ? Color.yellow.opacity(0.6) : .clear, lineWidth: 1.5))
+    }
+}
+
+private struct PromotionSheet: View {
+    @Environment(GameStore.self) private var store
+    let employee: Employee
+    let onDismiss: () -> Void
+
+    var body: some View {
+        let e = employee
+        let choices = TalentTrait.promotionChoices(for: e.role)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                Image(systemName: e.role.symbol)
+                    .font(.title2)
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Theme.roleColor(e.role).gradient, in: .rect(cornerRadius: Theme.Radius.inset))
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("Promote \(e.name)").font(.title3.weight(.bold))
+                        if e.star { Pill(text: "Star", color: .yellow, symbol: "star.fill") }
+                    }
+                    Text("\(e.role.title) · skill \(Int(e.skill)) → \(min(100, Int(e.skill) + 3)) · salary \(Fmt.money(e.salary)) → \(Fmt.money(e.salary * 1.2))/yr · morale +15")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let current = e.talent {
+                        Label("Replaces current trait: \(current.title) (\(current.short))", systemImage: current.symbol)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(current == .diva ? .orange : .secondary)
+                    }
+                }
+                Spacer()
+                Button("Cancel", action: onDismiss)
+                    .keyboardShortcut(.cancelAction)
+            }
+
+            Divider()
+
+            Text("Choose a specialization (one-time veteran promotion):").font(.subheadline.weight(.semibold))
+
+            VStack(spacing: 8) {
+                ForEach(choices) { t in
+                    let isCurrent = e.talent == t
+                    Button {
+                        let ok = store.act("Promoted \(e.name)") { $0.promote(e.id, to: t) }
+                        if ok { onDismiss() }
+                    } label: {
+                        HStack(alignment: .center, spacing: 12) {
+                            Image(systemName: t.symbol)
+                                .font(.title3)
+                                .foregroundStyle(t == .loyal ? .green : (t == .diva ? .orange : .purple))
+                                .frame(width: 30, height: 30)
+                                .background((t == .loyal ? Color.green : (t == .diva ? Color.orange : Color.purple)).opacity(0.12), in: .rect(cornerRadius: Theme.Radius.chip))
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(t.title).font(.callout.weight(.semibold))
+                                    Pill(text: t.short, color: t == .loyal ? .green : .purple)
+                                    Pill(text: "×\(Fmt.trim(t.multiplier, 2))", color: .secondary)
+                                    if isCurrent {
+                                        Pill("Current", tone: .info)
+                                    }
+                                }
+                                Text(t.detail).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(isCurrent ? Color.blue.opacity(0.4) : Theme.hairline, lineWidth: 1))
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 540)
     }
 }

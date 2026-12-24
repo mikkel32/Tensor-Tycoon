@@ -48,6 +48,50 @@ enum Progression {
         }
     }
 
+    /// Era-aware thresholds: smoothly damp post-2023 market/compute share skew for early stages (Startup and Scale-up)
+    /// so a 2026 seed lab isn't asked for ~$22M/yr & 1,500 H100e to leave the garage, while keeping Frontier Lab,
+    /// Hyperscaler and Civilisational monumental.
+    static func bar(_ st: CompanyStage, year: Double) -> Bar? {
+        guard let base = bar(st) else { return nil }
+        guard year > 2023.0 else { return base }
+        let t = clamp((year - 2023.0) / 4.0, 0, 1) // 0 in 2023, 1 by 2027+
+        switch st {
+        case .startup:
+            let damp = 1.0 / (1.0 + 19.0 * t * t) // 1.0x at 2023 -> 0.05x at 2027 (~$1M/yr, ~75 H100e)
+            return Bar(rank: base.rank, revenue: base.revenue * damp, compute: base.compute * damp, headcount: base.headcount)
+        case .scaleUp:
+            let damp = 1.0 / (1.0 + 5.67 * t * t) // 1.0x at 2023 -> 0.15x at 2027 (~$65M/yr, ~2,250 H100e)
+            return Bar(rank: base.rank, revenue: base.revenue * damp, compute: base.compute * damp, headcount: base.headcount)
+        case .garage, .frontierLab, .hyperscaler, .civilisational:
+            return base
+        }
+    }
+
+    /// One criterion of the alternative Lean / Specialist promotion path for early stages.
+    struct LeanCriterion: Identifiable, Sendable {
+        var id: String
+        var label: String
+        var value: String
+        var met: Bool
+    }
+
+    /// True while the lab is still a Garage or Startup.
+    static func isSmallLab(_ s: GameState) -> Bool {
+        s.progression.stage <= CompanyStage.startup.rawValue
+    }
+
+    /// Culture points awarded when promoted to a stage.
+    static func promotionCP(_ st: CompanyStage) -> Int {
+        switch st {
+        case .garage: 0
+        case .startup: 1
+        case .scaleUp: 2
+        case .frontierLab: 2
+        case .hyperscaler: 2
+        case .civilisational: 3
+        }
+    }
+
     /// The power each stage unlocks.
     static func power(_ st: CompanyStage) -> Power? {
         switch st {
@@ -209,8 +253,101 @@ enum Progression {
         return Leaderboard.labRank(index: best, board: all, gone: Leaderboard.goneLabs(s))
     }
 
+    /// Your lab's best rank in any single capability domain among active labs (nil before anything ships).
+    static func bestDomainRank(_ s: GameState) -> Int? {
+        guard !s.releasedModels.isEmpty, let mine = s.labDomains["player"] else { return nil }
+        let alive = Set(s.competitors.filter { $0.alive && !$0.models.isEmpty }.map(\.id))
+        let rivals = s.labDomains.filter { alive.contains($0.key) }.sorted { $0.key < $1.key }.map(\.value)
+        guard !rivals.isEmpty else { return 1 }
+        var best: Int? = nil
+        for d in CapDomain.allCases {
+            let myScore = mine[d]
+            guard myScore > 0 else { continue }
+            let ahead = rivals.filter { $0[d] > myScore }.count
+            let r = ahead + 1
+            best = best.map { min($0, r) } ?? r
+        }
+        return best
+    }
+
+    static func acceptedPaperCount(_ s: GameState) -> Int {
+        s.fun.papers.filter { $0.outcome == .poster || $0.outcome == .oral || $0.outcome == .best }.count
+    }
+
+    static func hasCompletedGrant(_ s: GameState) -> Bool {
+        s.founding.contracts.contains { $0.status == .completed }
+    }
+
+    /// Alternative Lean / Specialist OR-path criteria for Startup and Scale-up (empty for Frontier+).
+    static func leanCriteria(_ s: GameState, target: CompanyStage) -> [LeanCriterion] {
+        switch target {
+        case .startup:
+            let staff = s.employees.count
+            let shipped = !s.releasedModels.isEmpty
+            let rev = Economy.runRate(s)
+            let needRev = max(100_000, Macro.marketSize(s.year) * 0.000015)
+            let domRank = bestDomainRank(s)
+            let grantDone = hasCompletedGrant(s)
+            let indie = s.indieContestWins
+            let proofMet = indie > 0 || grantDone || rev >= needRev || (domRank.map { $0 <= 10 } ?? false)
+            let proofValue: String
+            if indie > 0 {
+                proofValue = "\(indie) indie contest win\(indie == 1 ? "" : "s")"
+            } else if grantDone {
+                proofValue = "Founding grant completed"
+            } else if rev >= needRev {
+                proofValue = "\(Fmt.money(rev))/yr"
+            } else if let dr = domRank, dr <= 10 {
+                proofValue = "Best domain rank #\(dr)"
+            } else {
+                proofValue = "Indie win, grant, \(Fmt.money(needRev))/yr, or top-10 domain"
+            }
+            return [
+                LeanCriterion(id: "lean_staff", label: "Core team", value: "\(staff) / 3 people", met: staff >= 3),
+                LeanCriterion(id: "lean_model", label: "Shipped model", value: shipped ? "\(s.releasedModels.count) released" : "None yet", met: shipped),
+                LeanCriterion(id: "lean_proof", label: "Traction proof", value: proofValue, met: proofMet),
+            ]
+        case .scaleUp:
+            let staff = s.employees.count
+            let shipped = !s.releasedModels.isEmpty
+            let indie = s.indieContestWins
+            let domRank = bestDomainRank(s)
+            let papers = acceptedPaperCount(s)
+            let rev = Economy.runRate(s)
+            let needRev = max(500_000, Macro.marketSize(s.year) * 0.0003)
+            let proofMet = indie >= 2 || (domRank.map { $0 <= 5 } ?? false) || papers >= 3
+            let proofValue: String
+            if indie >= 2 {
+                proofValue = "\(indie) indie contest wins"
+            } else if let dr = domRank, dr <= 5 {
+                proofValue = "Best domain rank #\(dr)"
+            } else if papers >= 3 {
+                proofValue = "\(papers) accepted papers"
+            } else {
+                proofValue = "\(indie)/2 indie wins · \(papers)/3 papers" + (domRank.map { " · best #\($0) (need ≤5)" } ?? "")
+            }
+            return [
+                LeanCriterion(id: "lean_staff", label: "Lean team", value: "\(staff) / 10 people", met: staff >= 10),
+                LeanCriterion(id: "lean_model", label: "Shipped model", value: shipped ? "\(s.releasedModels.count) released" : "None yet", met: shipped),
+                LeanCriterion(id: "lean_proof", label: "Specialist edge", value: proofValue, met: proofMet),
+                LeanCriterion(id: "lean_rev", label: "Revenue", value: "\(Fmt.money(rev)) / \(Fmt.money(needRev))/yr", met: rev >= needRev),
+            ]
+        case .garage, .frontierLab, .hyperscaler, .civilisational:
+            return []
+        }
+    }
+
+    /// Top 2 closest unmet criteria for inline stage-gate guidance.
+    static func closestCriteria(_ s: GameState, for feature: Feature) -> [String] {
+        let rank = playerRank(s)
+        let unmet = criteria(s, for: feature.stage, rank: rank)
+            .filter { !$0.met }
+            .sorted { $0.progress > $1.progress || ($0.progress == $1.progress && $0.id < $1.id) }
+        return Array(unmet.prefix(2).map { "\($0.label): \($0.have) / \($0.need)" })
+    }
+
     static func criteria(_ s: GameState, for st: CompanyStage, rank: Int?) -> [Criterion] {
-        guard let b = bar(st) else { return [] }
+        guard let b = bar(st, year: s.year) else { return [] }
         let y = s.year
         let market = Macro.marketSize(y)
         let industry = CompetitorCatalog.industryCompute(y)
@@ -240,7 +377,9 @@ enum Progression {
     static func share(_ v: Double) -> String { Fmt.pct(v, decimals: v < 0.0001 ? 3 : (v < 0.001 ? 2 : (v < 0.01 ? 1 : 0))) }
 
     static func qualifies(_ s: GameState, for st: CompanyStage, rank: Int?) -> Bool {
-        criteria(s, for: st, rank: rank).allSatisfy(\.met)
+        if criteria(s, for: st, rank: rank).allSatisfy(\.met) { return true }
+        let lean = leanCriteria(s, target: st)
+        return !lean.isEmpty && lean.allSatisfy(\.met)
     }
 
     // MARK: Promotions
@@ -274,14 +413,20 @@ enum Progression {
     }
 
     static func promote(_ s: inout GameState, to st: CompanyStage) {
+        let viaLean = !criteria(s, for: st, rank: s.progression.rank == 0 ? nil : s.progression.rank).allSatisfy(\.met)
+            && !leanCriteria(s, target: st).isEmpty
         s.progression.stage = st.rawValue
         s.progression.reached[st.rawValue] = s.date
         s.progression.lastPromotion = s.date
         s.brand = min(100, s.brand + 2)
+        let cp = promotionCP(st)
+        if cp > 0 { s.culturePoints += cp }
         Stakeholders.move(&s, ["investors": 3], "\(s.companyName) became a \(st.title.lowercased())")
         let p = power(st)
         let opened = features(st).map(\.title) + (slots(st) > slots(CompanyStage(rawValue: st.rawValue - 1) ?? .garage) ? ["\(slots(st)) subsidiaries"] : [])
-        let body = "\(st.blurb) Brand +2, board confidence +3."
+        let pathNote = viaLean ? " Promoted via the Lean / Specialist path." : ""
+        let cpNote = cp > 0 ? " +\(cp) culture point\(cp == 1 ? "" : "s")." : ""
+        let body = "\(st.blurb)\(pathNote) Brand +2, board confidence +3.\(cpNote)"
             + (p.map { " New power — \($0.title): \($0.text)" } ?? "")
             + (opened.isEmpty ? "" : " Now open: \(opened.joined(separator: ", ")).")
             + (st.next.map { " Next: \($0.title)." } ?? " There is no stage beyond this one.")

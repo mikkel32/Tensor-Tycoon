@@ -126,7 +126,8 @@ enum NewGame {
             s.owned = [OwnedBatch(accelID: a.id, count: starter.1, siteID: garage.id, purchased: start, unitCost: a.price ?? 1000)]
         }
 
-        // Founding team. Private starts keep their original draws and order; public servants receive salaries, not equity.
+        // Founding team. Private starts get era-fair staffing (still ≤4 of 6 garage desks); public servants receive salaries, not equity.
+        let startupCredits: Double
         if publicStart {
             func civilServant(_ role: Role, _ skill: Double) -> Employee {
                 Employee(name: "\(s.rng.pick(NameBank.first)) \(s.rng.pick(NameBank.last))", role: role, skill: skill,
@@ -135,13 +136,34 @@ enum NewGame {
             }
             s.employees = [civilServant(.researcher, 58), civilServant(.mlEngineer, 52),
                            civilServant(.data, 50), civilServant(.safety, 54)]
+            startupCredits = 0
         } else {
-            s.employees = [
-                Employee(name: "\(s.rng.pick(NameBank.first)) \(s.rng.pick(NameBank.last))", role: .researcher, skill: 58,
-                         salary: (Macro.salary(.researcher, y) * 0.8 * HQ.salaryFactor(s) / 1000).rounded() * 1000, morale: 85, hired: start, equity: 1.5),
-                Employee(name: "\(s.rng.pick(NameBank.first)) \(s.rng.pick(NameBank.last))", role: .mlEngineer, skill: 52,
-                         salary: (Macro.salary(.mlEngineer, y) * 0.8 * HQ.salaryFactor(s) / 1000).rounded() * 1000, morale: 85, hired: start, equity: 1.0),
-            ]
+            func foundingStaff(_ role: Role, _ skill: Double, equity: Double) -> Employee {
+                Employee(name: "\(s.rng.pick(NameBank.first)) \(s.rng.pick(NameBank.last))", role: role, skill: skill,
+                         salary: (Macro.salary(role, y) * 0.8 * HQ.salaryFactor(s) / 1000).rounded() * 1000,
+                         morale: 85, hired: start, equity: equity)
+            }
+            switch era.id {
+            case "2017":
+                s.employees = [foundingStaff(.researcher, 58, equity: 1.5),
+                               foundingStaff(.mlEngineer, 52, equity: 1.0)]
+                startupCredits = 100_000
+            case "2020":
+                s.employees = [foundingStaff(.researcher, 60, equity: 1.5),
+                               foundingStaff(.mlEngineer, 55, equity: 1.0)]
+                startupCredits = 150_000
+            case "2022":
+                s.employees = [foundingStaff(.researcher, 62, equity: 1.5),
+                               foundingStaff(.researcher, 54, equity: 1.0),
+                               foundingStaff(.mlEngineer, 56, equity: 1.0)]
+                startupCredits = 250_000
+            default:
+                s.employees = [foundingStaff(.researcher, 66, equity: 1.5),
+                               foundingStaff(.researcher, 60, equity: 1.0),
+                               foundingStaff(.researcher, 55, equity: 0.75),
+                               foundingStaff(.mlEngineer, 58, equity: 1.0)]
+                startupCredits = 500_000
+            }
         }
         People.refreshCandidates(&s)
 
@@ -171,7 +193,7 @@ enum NewGame {
                                      lead: lead, percent: raised / (seedPre + raised))]
             s.lastRaise = start
         }
-        s.cloudCredits = 0
+        s.cloudCredits = startupCredits
 
         BenchmarkCatalog.resetCache()
         HardwareCatalog.register([])

@@ -301,7 +301,7 @@ enum WorldMapGeo {
         "fsw": GeoPoint(120.97, 24.8), "hanseong": GeoPoint(127.11, 36.99), "columbia": GeoPoint(-112.15, 33.78), "pearl": GeoPoint(121.6, 31.2),
         "fsw_pack": GeoPoint(120.87, 24.69), "pacific_pack": GeoPoint(120.31, 22.63), "columbia_pack": GeoPoint(-112.24, 33.58),
         "hanseong_mem": GeoPoint(127.0, 37.2), "kumgang_mem": GeoPoint(127.44, 37.27), "snake_mem": GeoPoint(-116.2, 43.62),
-        "phoenix": GeoPoint(-112.07, 33.45), "ohio": GeoPoint(-82.8, 40.08), "dresden": GeoPoint(13.74, 51.05), "kumamoto": GeoPoint(130.71, 32.88),
+        "phoenix": GeoPoint(-112.07, 33.45), "ohio": GeoPoint(-82.8, 40.08), "dresden": GeoPoint(13.74, 51.05), "euro_fab": GeoPoint(13.74, 51.05), "kumamoto": GeoPoint(130.71, 32.88),
         "tainan": GeoPoint(120.27, 23.1), "pyeongtaek": GeoPoint(127.11, 36.99),
     ]
 

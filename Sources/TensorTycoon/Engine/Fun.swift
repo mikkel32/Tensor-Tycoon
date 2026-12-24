@@ -264,8 +264,19 @@ enum Conferences {
         s.fun.papers[i].outcome = oral ? .oral : .poster
         Achievements.unlock(&s, "paper_accepted")
         Hype.circuit(&s, prestige: oral ? 4 : 1.5, hype: oral ? 2 : 1, "\(v.short) accepted \"\(p.title)\"")   // 3.9: hype and prestige
+        var creditNote = ""
+        if Progression.isSmallLab(s) && s.boutiqueCreditsClaimed < 8 {
+            let amt: Double = oral ? 300_000 : 150_000
+            People.awardStartupCredits(&s, amount: amt, reason: "\(v.short) accepted-paper grant.")
+            s.boutiqueCreditsClaimed += 1
+            let rpBurst = max(10, s.rpToday * (oral ? 6 : 3))
+            if let head = s.researchQueue.first {
+                s.researchProgress[head, default: 0] += rpBurst
+            }
+            creditNote = " Small-lab bonus: +\(Fmt.money(amt)) cloud credits & +\(Int(rpBurst.rounded())) RP."
+        }
         Sim.news(&s, "\(v.short) accepts \"\(p.title)\"\(oral ? " as an oral" : "")",
-                 oral ? "One of the few papers presented to the whole conference. Your researcher gets twenty minutes on the main stage." : "A poster slot. Expect a crowd and a lot of photos of your figures.",
+                 (oral ? "One of the few papers presented to the whole conference. Your researcher gets twenty minutes on the main stage." : "A poster slot. Expect a crowd and a lot of photos of your figures.") + creditNote,
                  .research, good: true)
     }
 
@@ -391,6 +402,83 @@ enum Contests {
         Array(FunCatalog.contests.map { ($0, next($0, after: s.date)) }.sorted { $0.1 < $1.1 }.prefix(count))
     }
 
+    /// Next upcoming Indie & Efficiency Track contest for the Small-Lab Playbook UI.
+    static func nextIndieContest(_ s: GameState) -> (name: String, daysAway: Int, domain: String)? {
+        guard let (c, d) = upcoming(s, count: 1).first else { return nil }
+        let days = max(0, GameCalendar.daysBetween(s.date, d))
+        return (name: "\(c.name) (Indie)", daysAway: days, domain: c.domain.label)
+    }
+
+    static func modelTrainingH100e(_ m: AIModel) -> Double {
+        let h100 = max(1e-9, HardwareCatalog.h100.bf16)
+        let lead = Double(m.design.chips) * (HardwareCatalog.get(m.design.accelID)?.bf16 ?? 0) / h100
+        let helpers = m.design.helpers.reduce(0.0) { acc, h in
+            acc + Double(h.chips) * (HardwareCatalog.get(h.accelID)?.bf16 ?? 0) / h100
+        }
+        return lead + helpers
+    }
+
+    /// Player's best released model eligible for the Indie & Efficiency Track:
+    /// Garage/Startup labs may enter any released model; larger labs qualify with ≤16B params or ≤32 H100e compute.
+    static func indieEligibleModel(_ s: GameState) -> AIModel? {
+        let released = s.releasedModels
+        guard !released.isEmpty else { return nil }
+        if Progression.isSmallLab(s) {
+            return released.max { $0.c < $1.c || ($0.c == $1.c && $0.name < $1.name) }
+        }
+        return released
+            .filter { $0.design.paramsB <= 16.0 || modelTrainingH100e($0) <= 32.0 }
+            .max { $0.c < $1.c || ($0.c == $1.c && $0.name < $1.name) }
+    }
+
+    static func indiePurse(_ c: ContestDef, year: Double) -> Double {
+        let scale = clamp(0.85 + 0.03 * (year - 2018.0), 0.75, 1.35)
+        return clamp(((c.indieBasePurse * scale) / 5_000).rounded() * 5_000, 75_000, 250_000)
+    }
+
+    static func runIndieDivision(_ s: inout GameState, _ c: ContestDef, _ year: Int, openEntries: [ContestEntry]) {
+        guard let m = indieEligibleModel(s) else { return }
+        let rawPlayer = s.domainScores[m.id.uuidString]?[c.domain] ?? s.labDomains["player"]?[c.domain] ?? 0
+        guard rawPlayer > 0 else { return }
+        let key = "\(c.id)|\(year)"
+        let playerScore = ((rawPlayer + 6 * (Fun.roll(s, "indie|player|\(key)") - 0.5)) * 10).rounded() / 10
+        let openSorted = openEntries.map(\.score).sorted()
+        let anchor = openSorted.count >= 4 ? openSorted[openSorted.count / 4] : max(40, (openSorted.last ?? 100) - 18)
+        var indieEntries: [ContestEntry] = [
+            ContestEntry(lab: "player", model: m.name, score: playerScore),
+            ContestEntry(lab: "indie_uni", model: "University Mini-7B",
+                         score: ((anchor - 4 + 10 * Fun.roll(s, "indie|p1|\(key)")) * 10).rounded() / 10),
+            ContestEntry(lab: "indie_oss", model: "OpenBench LoRA-8B",
+                         score: ((anchor - 1 + 10 * Fun.roll(s, "indie|p2|\(key)")) * 10).rounded() / 10),
+            ContestEntry(lab: "indie_boutique", model: "Boutique Lab 14B",
+                         score: ((anchor + 2 + 10 * Fun.roll(s, "indie|p3|\(key)")) * 10).rounded() / 10),
+        ]
+        indieEntries.sort { $0.score > $1.score || ($0.score == $1.score && $0.lab < $1.lab) }
+        guard let place = indieEntries.firstIndex(where: { $0.lab == "player" }) else { return }
+        if place == 0 {
+            let prize = indiePurse(c, year: s.year)
+            Fun.payPrize(&s, prize)
+            Fun.brand(&s, 1.0)
+            People.awardStartupCredits(&s, amount: 250_000, reason: "\(c.name) Indie & Efficiency win.")
+            s.indieContestWins += 1
+            Achievements.unlock(&s, "indie_winner")
+            if s.indieContestWins >= 3 { Achievements.unlock(&s, "indie_dynasty") }
+            let firstWin = s.indieContestWins == 1
+            if firstWin { s.culturePoints += 1 }
+            Stakeholders.move(&s, ["developers": 1, "researchers": 0.5], "\(m.name) won \(c.name) Indie & Efficiency Track")
+            Hype.add(&s, 4, "\(m.name) won the \(c.name) Indie & Efficiency Track")
+            let cpNote = firstWin ? " First indie win: +1 culture point!" : ""
+            Sim.news(&s, "\(m.name) wins \(c.name) Indie & Efficiency Track",
+                     "First among \(indieEntries.count) small-lab entries (\(Fmt.trim(playerScore, 1))). \(Fmt.money(prize)) prize, +$250K cloud credits, brand +1.\(cpNote)",
+                     .company, image: c.image, important: firstWin, good: true)
+        } else if place <= 2 {
+            Fun.brand(&s, 0.25)
+            Sim.news(&s, "\(c.name) Indie & Efficiency Track: \(ordinal(place + 1)) place",
+                     "\(m.name) scored \(Fmt.trim(playerScore, 1)) against \(indieEntries.count - 1) efficiency rivals. Brand +0.25.",
+                     .company, image: c.image)
+        }
+    }
+
     /// Who would enter today, and their scores before the luck of the day (best first).
     static func field(_ s: GameState, _ c: ContestDef) -> [ContestEntry] {
         var out: [ContestEntry] = []
@@ -449,6 +537,7 @@ enum Contests {
             vars["lab"] = s.companyName
             Fun.post(&s, result.grand ? "fun.grand" : "fun.win.you", labs: ["player"], vars: vars, key: "win|\(key)", importance: result.grand ? 0.8 : 0.5,
                      count: result.grand ? 3 : 2)
+            runIndieDivision(&s, c, year, openEntries: entries)
             return
         }
         // Somebody else won.
@@ -474,6 +563,7 @@ enum Contests {
                 Fun.post(&s, "fun.win.lab", labs: [top.lab], vars: vars, key: "winlab|\(key)", importance: 0.3, count: 1)
             }
         }
+        runIndieDivision(&s, c, year, openEntries: entries)
     }
 
     static func ordinal(_ n: Int) -> String {

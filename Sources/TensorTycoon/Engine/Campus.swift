@@ -61,7 +61,7 @@ enum Campus {
 
     /// Construction cost per MW: shell, substation, cooling (chips not included).
     static func capexPerMW(_ c: Cooling, _ s: GameState) -> Double {
-        c.capexPerMW * (s.year > 2024 ? 1.15 : 1)
+        c.capexPerMW * (s.year > 2024 ? 1.15 : 1) * max(0.65, 1 - s.traits.hardwareCapex)
     }
 
     /// What building a MW costs you at `location`: less at home where your country's incentives apply (3.4 overhaul:

@@ -8,14 +8,14 @@ enum Training {
 
     // MARK: Stages
 
-    static func stages(_ d: ModelDesign, pretrain: Double, bonuses b: ResearchBonuses) -> [RunStage] {
+    static func stages(_ d: ModelDesign, pretrain: Double, bonuses b: ResearchBonuses, traits: TraitBonuses? = nil) -> [RunStage] {
         var out: [RunStage] = []
         let annealing = d.anneal && b.has(.curriculum) && d.mode == .scratch
         let preName = d.mode == .scratch ? "Pre-training" : (d.mode == .finetune ? "Fine-tuning" : "Distillation")
         out.append(RunStage(name: preName, flops: pretrain * (annealing ? 0.92 : 1), isPre: true))
         if annealing { out.append(RunStage(name: d.schedule == .wsd ? "Decay & anneal" : "Annealing", flops: pretrain * 0.08, isPre: true)) }
         let base = d.mode == .scratch ? pretrain : max(pretrain, 1e21)
-        let cut = 1 - b.postTrainCost
+        let cut = (1 - b.postTrainCost) * max(0.45, 1 - (traits?.postTrainCost ?? 0))
         func add(_ name: String, _ share: Double) {
             out.append(RunStage(name: name, flops: max(1e17, base * share), isPre: false))
         }
@@ -24,7 +24,8 @@ enum Training {
         if d.vision || d.audio { add("Multimodal", 0.03 * cut) }
         if d.video { add("Video", 0.08 * cut) }
         if d.toolUse { add(d.agentRL && b.has(.agents) ? "Agentic RL" : "Tool use", (d.agentRL ? 0.06 : 0.02) * cut) }
-        if d.reasoning && b.has(.reasoning) { add("Reasoning RL", d.effectiveRL.share * (1 - b.rlEfficiency)) }
+        let rlCut = (1 - b.rlEfficiency) * max(0.45, 1 - (traits?.rlEfficiency ?? 0))
+        if d.reasoning && b.has(.reasoning) { add("Reasoning RL", d.effectiveRL.share * rlCut) }
         if d.safetyTraining { add("Safety & red-teaming", 0.01 * cut) }
         // 3.4: quantisation-aware training (needs quantised serving) and a dangerous-capability evaluation suite.
         if d.qat && b.has(.int8Serving) { add(qatStage, 0.015 * cut) }
@@ -92,7 +93,7 @@ enum Training {
         }
         run.revealSigma = f.sigma
         run.uniqueT = TrainingExperience.validationUniqueT(run, s)   // 3.4: for the held-out loss
-        run.stages = stages(d, pretrain: run.flopsTotal, bonuses: b)
+        run.stages = stages(d, pretrain: run.flopsTotal, bonuses: b, traits: s.traits)
         run.postTrainFlops = run.stages.filter { !$0.isPre }.reduce(0) { $0 + $1.flops }
         runLogDirect(&run, s.date, run.forecastHidden ? "No forecast: without scaling laws the first eval checkpoints will tell."
                      : "Forecast: index \(Fmt.score(band.mean)) (80%: \(Fmt.score(band.low))–\(Fmt.score(band.high))) — \(run.forecast?.tier ?? "").")
@@ -316,7 +317,7 @@ enum Training {
     static func incidentDays(_ d: ModelDesign, pretrain pre: Double, perDay: Double, goodput g: Double, interval: Double, lr: LRSchedule,
                              coverage cov: Double, state s: GameState, bonuses b: ResearchBonuses) -> Double {
         guard perDay > 0, pre > 0 else { return 0 }
-        let plan = stages(d, pretrain: pre, bonuses: b)
+        let plan = stages(d, pretrain: pre, bonuses: b, traits: s.traits)
         let preDays = pre / perDay
         let totalDays = plan.reduce(0) { $0 + $1.flops } / perDay
         let ops = opsEffect(cov, s)
@@ -363,7 +364,7 @@ enum Training {
         case .heavy: rl = 1.3
         case .extreme: rl = 1.6
         }
-        return 0.16 * rl * (s.researched.contains("cot_monitoring") ? 0.35 : 1) * (s.researched.contains("verifiers") ? 0.7 : 1) * (s.researched.contains("dapo") ? 0.75 : 1) * RLGyms.rewardHackFactor(s)
+        return 0.16 * rl * (s.researched.contains("cot_monitoring") ? 0.35 : 1) * (s.researched.contains("verifiers") ? 0.7 : 1) * (s.bonuses.has(.dapo) ? 0.75 : 1) * RLGyms.rewardHackFactor(s)
     }
 
     /// The post-training risks of a design and the research that prevents them, for the Model Lab.
@@ -384,7 +385,7 @@ enum Training {
                 var missing: [String] = []
                 if !s.researched.contains("cot_monitoring") { missing.append("Chain-of-Thought Monitoring (÷3)") }
                 if !s.researched.contains("verifiers") { missing.append("Verifiable Environments at Scale (−30%)") }
-                if !s.researched.contains("dapo") && s.year >= 2026 { missing.append("DAPO Dynamic Sampling RLVR (−25%)") }
+                if !b.has(.dapo) && s.year >= 2026 { missing.append("DAPO Dynamic Sampling RLVR (−25%)") }
                 out.append("\(Int((p * 100).rounded()))% chance reasoning RL learns to game its graders"
                            + (missing.isEmpty ? "." : ". Research \(missing.joined(separator: " and ")) to cut it."))
             }
@@ -1164,6 +1165,15 @@ enum Training {
         TrainingExperience.finished(&s, run: s.runs[i], model: model, previousBest: previousBest, rank: rank)
         Families.adopt(&s, model)   // 3.5: a run named for an existing family becomes its new flagship
         TrainingSystems.recordOutcome(&s, run: s.runs[i], model: model)
+        // Completed training runs actively fuel research via fresh empirical results.
+        let runNovelty: Double = {
+            var n = d.mode == .scratch ? 1.0 : 0.65
+            if model.index > (previousBest ?? -.infinity) { n += 0.25 }
+            if delta >= 2 { n += 0.15 }
+            if run.toy { n *= 0.45 }
+            return n
+        }()
+        ResearchLab.awardRunRP(&s, computeFLOPs: run.flopsTotal, novelty: runNovelty, label: d.name)
     }
 
     // MARK: Helpers

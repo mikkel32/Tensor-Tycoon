@@ -12,8 +12,12 @@ struct BenchmarksView: View {
         let s = store.game
         let d = store.derived
         let all = d.benchmarks
+        let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let kindCounts = Dictionary(grouping: all, by: \.kind).mapValues(\.count)
         let released = d.board.filter(\.released)
         let mine = d.board.filter(\.isPlayer)
+        let generatedCount = all.filter(\.generated).count
+        let upcomingCount = all.filter { $0.introduced > s.date.ym }.count
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         let visible = all.filter { b in
             (kindFilter == nil || b.kind == kindFilter)
@@ -25,10 +29,10 @@ struct BenchmarksView: View {
         let active = all.filter { $0.isActive(s.date, saturated: s.benchSaturated) }
         Page(title: "Benchmarks", subtitle: "Real benchmarks from SQuAD to ARC-AGI-3 — knowledge, math, code, agents, vision, speech, long context, instruction following, safety and dangerous capabilities. When models from two labs pass a benchmark's saturation line it retires, and a harder successor pitched at the field appears.", screen: .benchmarks) {
             KPIRow(minWidth: 190) {
-                StatTile(title: "Benchmarks tracked", value: "\(all.count)", detail: "\(all.filter(\.generated).count) created during your game", symbol: "checklist", tint: .blue)
+                StatTile(title: "Benchmarks tracked", value: "\(all.count)", detail: "\(generatedCount) created during your game", symbol: "checklist", tint: .blue)
                 StatTile(title: "Live", value: "\(active.count)", detail: "Not yet saturated", symbol: "flame.fill", tint: .orange)
                 StatTile(title: "Saturated", value: "\(s.benchSaturated.count)", detail: "Rotate out of the index as successors arrive", symbol: "checkmark.seal.fill", tint: .green)
-                StatTile(title: "Upcoming", value: "\(all.filter { $0.introduced > s.date.ym }.count)", detail: "Announced, not released", symbol: "calendar.badge.clock", tint: .purple)
+                StatTile(title: "Upcoming", value: "\(upcomingCount)", detail: "Announced, not released", symbol: "calendar.badge.clock", tint: .purple)
             }
 
             HStack(alignment: .top, spacing: Theme.gap) {
@@ -39,7 +43,7 @@ struct BenchmarksView: View {
                         let sota = best(b, in: released)
                         let you = best(b, in: mine)
                         let retiring = s.benchSaturated[b.id] != nil
-                        Button { selected = all.first { $0.id == b.id } ?? b } label: {
+                        Button { selected = byID[b.id] ?? b } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: b.kind.symbol).foregroundStyle(b.kind.color).frame(width: 18)
                                 Text(b.name).font(.callout.weight(.medium)).lineLimit(1).frame(width: 190, alignment: .leading)
@@ -79,7 +83,7 @@ struct BenchmarksView: View {
                     HStack(spacing: 6) {
                         KindChip(label: "All", symbol: "square.grid.2x2", count: all.count, color: .accentColor, selected: kindFilter == nil) { kindFilter = nil }
                         ForEach(BenchKind.allCases, id: \.self) { k in
-                            let n = all.filter { $0.kind == k }.count
+                            let n = kindCounts[k] ?? 0
                             if n > 0 {
                                 KindChip(label: k.label, symbol: k.symbol, count: n, color: k.color, selected: kindFilter == k) {
                                     kindFilter = kindFilter == k ? nil : k
@@ -136,12 +140,12 @@ private struct KindChip: View {
             HStack(spacing: 5) {
                 Image(systemName: symbol)
                 Text(label)
-                Text("\(count)").foregroundStyle(selected ? .white.opacity(0.85) : .secondary)
+                Text("\(count)").foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
             }
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .foregroundStyle(selected ? .white : color)
+            .foregroundStyle(selected ? Color.white : color)
             .background(selected ? AnyShapeStyle(color.gradient) : AnyShapeStyle(color.opacity(0.12)), in: .capsule)
             .contentShape(.capsule)
         }
@@ -156,12 +160,21 @@ private struct FrontierSafetyCard: View {
     let mine: [Leaderboard.Entry]
 
     var body: some View {
-        let world = released.filter { !$0.isPlayer }.max { SafetyFramework.dangerX($0.profile) < SafetyFramework.dangerX($1.profile) }
-        let yours = mine.max { SafetyFramework.dangerX($0.profile) < SafetyFramework.dangerX($1.profile) }
+        let worldPair = released.filter { !$0.isPlayer }.reduce(into: (entry: Optional<Leaderboard.Entry>.none, score: -Double.infinity)) { best, e in
+            let x = SafetyFramework.dangerX(e.profile)
+            if x > best.score { best = (e, x) }
+        }
+        let yoursPair = mine.reduce(into: (entry: Optional<Leaderboard.Entry>.none, score: -Double.infinity)) { best, e in
+            let x = SafetyFramework.dangerX(e.profile)
+            if x > best.score { best = (e, x) }
+        }
+        let world = worldPair.entry
+        let yours = yoursPair.entry
         let yourModel = yours.flatMap { e in state.models.first { $0.id.uuidString == e.profile.key } }
         Card {
             CardHeader(title: "Frontier safety thresholds", symbol: "exclamationmark.shield.fill", subtitle: "Dangerous-capability evals (WMDP, Cybench, VCT…) decide what a release needs") { HelpButton(term: .safetyThresholds) }
-            DangerGauge(world: world.map { SafetyFramework.dangerX($0.profile) }, yours: yours.map { SafetyFramework.dangerX($0.profile) })
+            DangerGauge(world: world == nil ? nil : worldPair.score, yours: yours == nil ? nil : yoursPair.score)
+                .equatable()
                 .frame(height: 64)
             if let world {
                 let t = SafetyFramework.tier(world.profile)
@@ -194,41 +207,77 @@ private struct FrontierSafetyCard: View {
     }
 }
 
-private struct DangerGauge: View {
+private struct DangerGauge: View, Equatable {
     let world: Double?
     let yours: Double?
 
     var body: some View {
-        GeometryReader { g in
-            let w = g.size.width
-            ZStack(alignment: .topLeading) {
-                Capsule()
-                    .fill(LinearGradient(colors: [.green.opacity(0.5), .yellow.opacity(0.6), .orange.opacity(0.7), .red.opacity(0.8)], startPoint: .leading, endPoint: .trailing))
-                    .frame(height: 10)
-                    .offset(y: 26)
-                ForEach(SafetyFramework.thresholds, id: \.0) { t in
-                    let x = w * SafetyFramework.gauge(t.1)
-                    Rectangle().fill(.primary.opacity(0.6)).frame(width: 1.5, height: 18).position(x: x, y: 31)
-                    Text(t.0 == .earlyWarning ? "Early" : (t.0 == .high ? "ASL-3" : "ASL-4"))
-                        .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).fixedSize()
-                        .position(x: x, y: 50)
-                }
-                if let world {
-                    marker("World", color: .secondary, x: w * SafetyFramework.gauge(world), y: 10)
-                }
-                if let yours {
-                    marker("You", color: .accentColor, x: w * SafetyFramework.gauge(yours), y: 10)
-                }
+        Canvas { ctx, size in
+            let w = size.width
+            let bar = Path(roundedRect: CGRect(x: 0, y: 26, width: w, height: 10), cornerRadius: 5)
+            ctx.fill(bar, with: .linearGradient(
+                Gradient(colors: [.green.opacity(0.5), .yellow.opacity(0.6), .orange.opacity(0.7), .red.opacity(0.8)]),
+                startPoint: CGPoint(x: 0, y: 31),
+                endPoint: CGPoint(x: w, y: 31)
+            ))
+            for t in SafetyFramework.thresholds {
+                let x = w * CGFloat(SafetyFramework.gauge(t.1))
+                ctx.fill(Path(CGRect(x: x - 0.75, y: 22, width: 1.5, height: 18)),
+                         with: .color(Color.primary.opacity(0.6)))
+                let label = t.0 == .earlyWarning ? "Early" : (t.0 == .high ? "ASL-3" : "ASL-4")
+                ctx.draw(Text(label).font(.system(size: 9, weight: .semibold)).foregroundStyle(Color.secondary),
+                         at: CGPoint(x: x, y: 50), anchor: .center)
+            }
+            if let world {
+                Self.drawMarker("World", color: .secondary, x: w * CGFloat(SafetyFramework.gauge(world)), in: &ctx, width: w)
+            }
+            if let yours {
+                Self.drawMarker("You", color: .accentColor, x: w * CGFloat(SafetyFramework.gauge(yours)), in: &ctx, width: w)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Frontier safety threshold gauge")
     }
 
-    private func marker(_ text: String, color: Color, x: CGFloat, y: CGFloat) -> some View {
-        VStack(spacing: 1) {
-            Text(text).font(.system(size: 9, weight: .bold)).foregroundStyle(color).fixedSize()
-            Image(systemName: "arrowtriangle.down.fill").font(.system(size: 9)).foregroundStyle(color)
+    private static func drawMarker(_ text: String, color: Color, x: CGFloat, in ctx: inout GraphicsContext, width: CGFloat) {
+        let resolved = ctx.resolve(Text(text).font(.system(size: 9, weight: .bold)).foregroundStyle(color))
+        let halfW = resolved.measure(in: CGSize(width: width, height: 20)).width / 2
+        let textX = min(max(halfW, x), max(halfW, width - halfW))
+        ctx.draw(resolved, at: CGPoint(x: textX, y: 7), anchor: .center)
+        var tri = Path()
+        tri.move(to: CGPoint(x: x - 4, y: 14))
+        tri.addLine(to: CGPoint(x: x + 4, y: 14))
+        tri.addLine(to: CGPoint(x: x, y: 20))
+        tri.closeSubpath()
+        ctx.fill(tri, with: .color(color))
+    }
+}
+
+private struct BenchProgressBar: View, Equatable {
+    let value: Double
+    let saturation: Double
+    let saturated: Bool
+
+    var body: some View {
+        Canvas { ctx, size in
+            let w = size.width
+            let barH: CGFloat = 7
+            let barY = (size.height - barH) / 2
+            ctx.fill(Path(roundedRect: CGRect(x: 0, y: barY, width: w, height: barH), cornerRadius: barH / 2),
+                     with: .color(Color.primary.opacity(0.10)))
+            let frac = clamp(value, 0, 1)
+            if frac > 0 {
+                let fw = min(w, max(barH, w * CGFloat(frac)))
+                ctx.fill(Path(roundedRect: CGRect(x: 0, y: barY, width: fw, height: barH), cornerRadius: barH / 2),
+                         with: .color(saturated ? Color.green : Color.orange))
+            }
+            let satX = w * CGFloat(clamp(saturation, 0, 1)) - 1
+            ctx.fill(Path(CGRect(x: satX, y: 0, width: 2, height: size.height)),
+                     with: .color(Color.red.opacity(0.7)))
         }
-        .position(x: x, y: y)
+        .frame(height: 11)
+        .accessibilityElement(children: .ignore)
+        .accessibilityValue(Fmt.odds(value))
     }
 }
 
@@ -260,14 +309,12 @@ private struct BenchRow: View {
                 }
                 if !upcoming {
                     HStack(spacing: 8) {
-                        ZStack(alignment: .leading) {
-                            Meter(value: ((sota?.1 ?? 0) - b.floor) / max(1, b.ceiling - b.floor), tint: saturated != nil ? .green : .orange, height: 7)
-                            GeometryReader { g in
-                                Rectangle().fill(.red.opacity(0.7)).frame(width: 2, height: 11)
-                                    .offset(x: g.size.width * (b.saturation - b.floor) / max(1, b.ceiling - b.floor) - 1, y: -2)
-                            }
-                        }
-                        .frame(height: 7)
+                        BenchProgressBar(
+                            value: ((sota?.1 ?? 0) - b.floor) / max(1, b.ceiling - b.floor),
+                            saturation: (b.saturation - b.floor) / max(1, b.ceiling - b.floor),
+                            saturated: saturated != nil
+                        )
+                        .equatable()
                         Text(b.format(sota?.1 ?? 0)).font(.caption.monospacedDigit()).frame(width: 58, alignment: .trailing)
                     }
                     HStack {

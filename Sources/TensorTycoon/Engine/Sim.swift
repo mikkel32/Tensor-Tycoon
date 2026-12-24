@@ -345,12 +345,24 @@ enum Sim {
 
     // MARK: - Research
 
-    /// 3.8: compute research points where the people multiplier stops growing (computeRP / 10 caps at 3, i.e. 4x).
+    /// 3.8: compute research points (~88 PF) where the linear researcher multiplier transitions to a soft log tail.
     static let researchComputeCapPF = pow(7.5, 1 / 0.45)
 
-    /// 3.8: chips of one kind that alone reach the compute cap.
+    /// 3.8: chips of one kind that alone reach the compute knee.
     static func chipsForResearchCap(_ a: Accelerator) -> Int {
         a.bf16 > 0 ? Int((researchComputeCapPF * 1000 / a.bf16).rounded(.up)) : 0
+    }
+
+    /// Lean research speed edge for small teams (<= 12 staff gets +35% down to +18%, tapering smoothly to 1.0x at 30 staff).
+    static func smallLabAgility(_ s: GameState) -> Double {
+        smallLabAgility(staffCount: s.employees.count)
+    }
+
+    static func smallLabAgility(staffCount n: Int) -> Double {
+        if n <= 4 { return 1.35 }
+        if n <= 12 { return 1.35 - 0.02125 * Double(n - 4) } // ~1.18 at 12
+        if n < 30 { return 1.18 - 0.01 * Double(n - 12) }    // 1.0 at 30
+        return 1.0
     }
 
     /// 3.8: petaflops (bf16) these research chips add up to.
@@ -362,29 +374,68 @@ enum Sim {
         return pf
     }
 
-    static func researchRate(_ s: GameState, _ b: ResearchBonuses) -> Double {
-        researchRate(s, b, computePF: researchPF(s.researchChips))
+    static func researchBreakdown(_ s: GameState, _ b: ResearchBonuses) -> ResearchBreakdown {
+        researchBreakdown(s, b, computePF: researchPF(s.researchChips))
     }
 
-    static func researchRate(_ s: GameState, _ b: ResearchBonuses, computePF: Double) -> Double {
+    static func researchBreakdown(_ s: GameState, _ b: ResearchBonuses, computePF: Double) -> ResearchBreakdown {
         let people = s.staff(.researcher).reduce(0.0) { $0 + pow($1.skill / 50, 1.3) * $1.traitMultiplier * (0.6 + $1.morale / 250) }
         let t = s.traits
         let founder = 0.8 * (1 + t.founderRP)
         let computeRP = 4 * pow(max(0, computePF), 0.45)
-        // Compute is a multiplier on people, plus a little on its own.
-        let community = s.publication == .open ? 1.1 : 1.0
-        return ((founder + people) * (1 + min(3, computeRP / 10)) * (1 + b.rp) + computeRP * 0.2) * community * max(0.5, 1 + t.rp)
-            * (1 - s.security.friction)
+        // Compute scales people linearly up to the soft knee (30 computeRP / ~88 PF), then keeps rewarding mega-clusters logarithmically.
+        let computeMult = computeRP <= 30.0
+            ? (1.0 + computeRP / 10.0)
+            : (4.0 + 2.2 * log(1.0 + (computeRP - 30.0) / 30.0))
+        let computeFlat = computeRP * 0.2
+        let agility = smallLabAgility(s)
+        let openCommunity = s.publication == .open ? max(0.5, 1.1 + t.openCommunity) : 1.0
+        let bonusRP = b.rp
+        let masteryRP = ResearchCatalog.globalMasteryRPBonus(s.researched)
+        let traitRP = t.rp
+        let friction = s.security.friction
+        let foundingKitMult = FoundingKit.researchMultiplier(s)
+        let swarmRP = s.swarmRPToday
+        let rsiRP = s.rsiRPToday
+        let baseTotal = ((founder + people) * computeMult * (1 + bonusRP + masteryRP) + computeFlat)
+            * agility * openCommunity * max(0.5, 1 + traitRP) * max(0.0, 1 - friction)
+        let grandTotal = baseTotal * foundingKitMult + rsiRP + swarmRP
+        return ResearchBreakdown(
+            founder: founder,
+            people: people,
+            computePF: computePF,
+            computeRP: computeRP,
+            computeMult: computeMult,
+            computeFlat: computeFlat,
+            agility: agility,
+            openCommunity: openCommunity,
+            bonusRP: bonusRP,
+            masteryRP: masteryRP,
+            traitRP: traitRP,
+            friction: friction,
+            foundingKitMult: foundingKitMult,
+            swarmRP: swarmRP,
+            rsiRP: rsiRP,
+            baseTotal: baseTotal,
+            grandTotal: grandTotal
+        )
+    }
+
+    static func researchRate(_ s: GameState, _ b: ResearchBonuses) -> Double {
+        researchBreakdown(s, b).baseTotal
+    }
+
+    static func researchRate(_ s: GameState, _ b: ResearchBonuses, computePF: Double) -> Double {
+        researchBreakdown(s, b, computePF: computePF).baseTotal
     }
 
     static func researchCost(_ item: ResearchItem, year: Double) -> Double {
         // A lab's own secret breakthroughs never get cheaper, and ideas ahead of their time cost more.
         if item.isExotic { return item.cost * (1 + 0.15 * min(10, max(0, item.year - year))) }
-        guard year >= item.year else { return item.cost * (1 + 0.3 * (item.year - year)) }
-        // Published techniques get cheaper as code, tutorials and open checkpoints pile up.
+        guard year >= item.year else { return item.cost * min(2.4, 1 + 0.3 * (item.year - year)) }
+        // Published techniques decay smoothly as code, tutorials and open checkpoints pile up.
         let age = year - item.year
-        let discount: Double = age >= 3 ? 0.15 : (age >= 1 ? 0.3 : 0.5)
-        return item.cost * discount
+        return item.cost * max(0.12, 0.50 * exp(-0.42 * age))
     }
 
     // MARK: - Market & revenue

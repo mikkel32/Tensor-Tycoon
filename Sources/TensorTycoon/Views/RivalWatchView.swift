@@ -14,15 +14,17 @@ struct RivalWatchTab: View {
         let mine = RivalIntel.playerBest(s, set: set)
         let next = RivalIntel.playerNext(s)
         let q = RivalIntel.quality(s)
-        VStack(alignment: .leading, spacing: 18) {
+        let pretrainingCount = rows.reduce(0) { $0 + ($1.outlook.phase == .pretraining ? 1 : 0) }
+        let threatCount = rows.reduce(0) { $0 + ($1.threat == .passYou ? 1 : 0) }
+        LazyVStack(alignment: .leading, spacing: 18) {
             WatchHero(rows: rows, mine: mine)
             KPIRow {
-                StatTile(title: "In pre-training", value: "\(rows.filter { $0.outlook.phase == .pretraining }.count) of \(rows.count) labs",
+                StatTile(title: "In pre-training", value: "\(pretrainingCount) of \(rows.count) labs",
                          detail: "Burning compute right now", symbol: "flame.fill", tint: .orange)
                 StatTile(title: "Next launch", value: rows.first?.project.name ?? "—",
                          detail: rows.first.map { "\($0.lab) · \(RivalIntel.windowText($0.outlook))" } ?? "Nothing rumoured",
                          symbol: "calendar.badge.clock", tint: .indigo)
-                StatTile(title: "Threats", value: "\(rows.filter { $0.threat == .passYou }.count)",
+                StatTile(title: "Threats", value: "\(threatCount)",
                          detail: "Forecast above your best model", symbol: "exclamationmark.triangle.fill", tint: .red)
                 StatTile(title: "Intel quality", value: Fmt.pct(q, decimals: 0), detail: RivalIntel.qualityLabel(q),
                          symbol: "binoculars.fill", tint: .teal)
@@ -253,14 +255,12 @@ private struct RadarAxis: View {
     var body: some View {
         HStack(spacing: 10) {
             Color.clear.frame(width: 170, height: 1)
-            GeometryReader { geo in
-                ZStack(alignment: .topLeading) {
-                    ForEach(ticks) { t in
-                        Text(t.label)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .offset(x: t.x * geo.size.width)
-                    }
+            Canvas { ctx, size in
+                for t in ticks {
+                    let label = ctx.resolve(Text(t.label).font(.caption2).foregroundStyle(.secondary))
+                    let lw = label.measure(in: size).width
+                    let x = min(t.x * size.width, max(0, size.width - lw))
+                    ctx.draw(label, at: CGPoint(x: x, y: 0), anchor: .topLeading)
                 }
             }
             .frame(height: 14)
@@ -277,35 +277,56 @@ private struct RadarLane: View {
     let today: Double
 
     var body: some View {
+        let helpText = (spans.map(\.help) + markers.map(\.help)).joined(separator: "\n")
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(label).font(.caption.weight(.semibold)).lineLimit(1)
                 Text(sublabel).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(width: 170, alignment: .leading)
-            GeometryReader { geo in
-                let w = geo.size.width
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.quaternary.opacity(0.5)).frame(height: 3)
-                    ForEach(spans.indices, id: \.self) { k in
-                        let sp = spans[k]
-                        SpanShape(style: sp.style, color: color)
-                            .frame(width: max(5, (sp.to - sp.from) * w), height: sp.style == .window ? 18 : 10)
-                            .offset(x: sp.from * w)
-                            .help(sp.help)
+            Canvas { ctx, size in
+                let w = size.width
+                let midY = size.height / 2
+                let track = Path(roundedRect: CGRect(x: 0, y: midY - 1.5, width: w, height: 3), cornerRadius: 1.5)
+                ctx.fill(track, with: .color(Color.primary.opacity(0.10)))
+                for sp in spans {
+                    let h: CGFloat = sp.style == .window ? 18 : 10
+                    let x = w * CGFloat(sp.from)
+                    let sw = max(5, w * CGFloat(sp.to - sp.from))
+                    let rect = CGRect(x: x, y: midY - h / 2, width: sw, height: h)
+                    let path = Path(roundedRect: rect, cornerRadius: h / 2)
+                    switch sp.style {
+                    case .pretrain:
+                        ctx.fill(path, with: .linearGradient(
+                            Gradient(colors: [color, color.opacity(0.82)]),
+                            startPoint: CGPoint(x: x, y: rect.minY),
+                            endPoint: CGPoint(x: x, y: rect.maxY)
+                        ))
+                    case .posttrain:
+                        ctx.fill(path, with: .color(color.opacity(0.45)))
+                    case .window:
+                        ctx.fill(path, with: .color(color.opacity(0.2)))
+                        ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                    case .unknown:
+                        ctx.stroke(path, with: .color(Color.secondary.opacity(0.7)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                    case .yours:
+                        ctx.fill(path, with: .linearGradient(
+                            Gradient(colors: [color, color.opacity(0.82)]),
+                            startPoint: CGPoint(x: x, y: rect.minY),
+                            endPoint: CGPoint(x: x, y: rect.maxY)
+                        ))
+                        ctx.stroke(path, with: .color(.white.opacity(0.6)), lineWidth: 1)
                     }
-                    ForEach(markers.indices, id: \.self) { k in
-                        let m = markers[k]
-                        Image(systemName: m.symbol)
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(color)
-                            .offset(x: m.at * w - 5)
-                            .help(m.help)
-                    }
-                    Rectangle().fill(Color.red.opacity(0.8)).frame(width: 1.5).offset(x: today * w)
                 }
+                for m in markers {
+                    let sym = ctx.resolve(Text(Image(systemName: m.symbol)).font(.system(size: 10, weight: .bold)).foregroundStyle(color))
+                    ctx.draw(sym, at: CGPoint(x: w * CGFloat(m.at), y: midY), anchor: .center)
+                }
+                let tx = w * CGFloat(today)
+                ctx.fill(Path(CGRect(x: tx - 0.75, y: 0, width: 1.5, height: size.height)), with: .color(Color.red.opacity(0.8)))
             }
             .frame(height: 26)
+            .help(helpText)
         }
     }
 }
@@ -355,6 +376,7 @@ private struct StrategyBoardCard: View {
     var body: some View {
         let s = state
         let labs = s.competitors.filter { RivalStrategy.isActive($0, s) && !$0.play.isEmpty }
+        let lastID = labs.last?.id
         Card {
             CardHeader("What the labs are playing at", symbol: "brain.head.profile",
                        subtitle: "Every few months each lab reads its position — gap to the leader, share, cash, your lead — and picks a strategy")
@@ -385,7 +407,7 @@ private struct StrategyBoardCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, 17)
                     if expanded == c.id {
-                        VStack(alignment: .leading, spacing: 2) {
+                        LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(Array(c.playLog.enumerated()), id: \.offset) { _, line in
                                 Text(line).font(.caption2).foregroundStyle(.secondary)
                             }
@@ -393,7 +415,7 @@ private struct StrategyBoardCard: View {
                         .padding(.leading, 17)
                     }
                 }
-                if c.id != labs.last?.id { Divider() }
+                if c.id != lastID { Divider() }
             }
         }
     }
@@ -619,7 +641,9 @@ private struct RumorFeedCard: View {
     var body: some View {
         let s = state
         let labs = s.competitors.filter { RivalIntel.isActive($0, s) }
+        let compsByID = Dictionary(uniqueKeysWithValues: s.competitors.map { ($0.id, $0) })
         let items = Array(s.rumors.filter { lab == "all" || $0.labID == lab }.prefix(40))
+        let lastID = items.last?.id
         Card {
             CardHeader(title: "Rumour mill", symbol: "antenna.radiowaves.left.and.right",
                        subtitle: "Leaks, analyst notes and the occasional fabrication") {
@@ -633,9 +657,11 @@ private struct RumorFeedCard: View {
             if items.isEmpty {
                 Text("No rumours yet. They start once a lab begins its next run.").font(.callout).foregroundStyle(.secondary)
             }
-            ForEach(items) { r in
-                RumorRow(rumor: r, state: s)
-                if r.id != items.last?.id { Divider() }
+            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                ForEach(items) { r in
+                    RumorRow(rumor: r, comp: compsByID[r.labID], today: s.date)
+                    if r.id != lastID { Divider() }
+                }
             }
         }
     }
@@ -643,14 +669,14 @@ private struct RumorFeedCard: View {
 
 private struct RumorRow: View {
     let rumor: RivalRumor
-    let state: GameState
+    let comp: CompetitorState?
+    let today: Date
 
     var body: some View {
         let r = rumor
-        let comp = state.competitors.first { $0.id == r.labID }
         let color = comp.map { Theme.competitorColor($0.def.color) } ?? .secondary
         // A false rumour is exposed once the model ships (or two months pass).
-        let exposed = r.wrong && ((comp?.releaseCount ?? 0) > r.count || GameCalendar.daysBetween(r.date, state.date) > 60)
+        let exposed = r.wrong && ((comp?.releaseCount ?? 0) > r.count || GameCalendar.daysBetween(r.date, today) > 60)
         HStack(alignment: .top, spacing: 10) {
             Circle().fill(color).frame(width: 8, height: 8).padding(.top, 5)
             VStack(alignment: .leading, spacing: 3) {
@@ -685,10 +711,20 @@ private struct TrackRecordCard: View {
 
     var body: some View {
         let calls = state.watchRecord
-        let hits = calls.filter(\.hit).count
-        let n = Double(max(1, calls.count))
-        let miss = calls.map { abs($0.actual - $0.forecast) }.reduce(0, +) / n
-        let days = calls.map { Double(abs($0.dateError)) }.reduce(0, +) / n
+        let stats: (hits: Int, miss: Double, days: Double) = {
+            var h = 0, m = 0.0, d = 0.0
+            for c in calls {
+                if c.hit { h += 1 }
+                m += abs(c.actual - c.forecast)
+                d += Double(abs(c.dateError))
+            }
+            let n = Double(max(1, calls.count))
+            return (h, m / n, d / n)
+        }()
+        let hits = stats.hits
+        let miss = stats.miss
+        let days = stats.days
+        let recent = Array(calls.prefix(10))
         Card {
             CardHeader("Track record", symbol: "target", subtitle: "The rumour mill's call six weeks out vs what shipped")
             if calls.isEmpty {
@@ -698,7 +734,7 @@ private struct TrackRecordCard: View {
                 SpecRow(label: "Average capability miss", value: "\(Fmt.trim(miss, 1)) points")
                 SpecRow(label: "Average date miss", value: "\(Int(days.rounded())) days")
                 Divider()
-                ForEach(calls.prefix(10)) { c in
+                ForEach(recent) { c in
                     HStack(spacing: 8) {
                         Image(systemName: c.hit ? "checkmark.circle.fill" : "xmark.circle.fill")
                             .foregroundStyle(c.hit ? .green : .orange)

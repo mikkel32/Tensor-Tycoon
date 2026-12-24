@@ -7,7 +7,7 @@ struct RootView: View {
     var body: some View {
         @Bindable var updater = updater
         @Bindable var store = store
-        ZStack(alignment: .bottom) {
+        Group {
             if store.hasGame {
                 GameShell()
             } else {
@@ -15,14 +15,10 @@ struct RootView: View {
                     // Help ▸ Photo Credits without a game (in a game it opens the Credits screen).
                     .sheet(isPresented: $store.showPhotoCredits) { PhotoCreditsSheet() }
             }
-            if let toast = store.toast {
-                ToastView(toast: toast)
-                    .padding(.bottom, 24)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .onTapGesture { store.toast = nil }
-            }
         }
-        .animation(.spring(duration: 0.35), value: store.toast)
+        .overlay(alignment: .bottom) {
+            ToastHost()
+        }
         .sheet(isPresented: $updater.showSheet) { UpdateSheet() }
         .sheet(item: $updater.whatsNew, onDismiss: resumeAfterUpdate) { info in
             WhatsNewSheet(info: info) { updater.whatsNew = nil }
@@ -32,6 +28,23 @@ struct RootView: View {
     /// After an update relaunch, reopen the game that was running.
     private func resumeAfterUpdate() {
         if store.state == nil, let url = updater.takeResumeSave() { store.load(url) }
+    }
+}
+
+/// Isolated toast host so showing/hiding a toast never invalidates or animates `GameShell`.
+private struct ToastHost: View {
+    @Environment(GameStore.self) private var store
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            if let toast = store.toast {
+                ToastView(toast: toast)
+                    .padding(.bottom, 24)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .onTapGesture { store.toast = nil }
+            }
+        }
+        .animation(.spring(duration: 0.35), value: store.toast)
     }
 }
 
@@ -203,6 +216,20 @@ struct Sidebar: View {
     @Environment(GameStore.self) private var store
     @State private var filter = ""
 
+    private struct SearchSection {
+        let name: String
+        let lowerName: String
+        let items: [(screen: Screen, lowerTitle: String)]
+    }
+
+    private static let searchIndex: [SearchSection] = Screen.sections.map { section in
+        SearchSection(
+            name: section.0,
+            lowerName: section.0.lowercased(),
+            items: section.1.map { ($0, $0.title.lowercased()) }
+        )
+    }
+
     var body: some View {
         if store.hasGame {
             list(store.sidebar)
@@ -266,14 +293,15 @@ struct Sidebar: View {
             .padding(.vertical, 4)
             .selectionDisabled()
 
-            ForEach(Screen.sections, id: \.0) { section in
-                let visible = section.1.filter { screen in
-                    guard shown(screen, isPublic: sb.isPublicProgram) else { return false }
-                    if q.isEmpty { return true }
-                    return screen.title.lowercased().contains(q) || section.0.lowercased().contains(q)
+            ForEach(Self.searchIndex, id: \.name) { section in
+                let sectionMatches = !q.isEmpty && section.lowerName.contains(q)
+                let visible: [Screen] = section.items.compactMap { item in
+                    guard shown(item.screen, isPublic: sb.isPublicProgram) else { return nil }
+                    if q.isEmpty || sectionMatches || item.lowerTitle.contains(q) { return item.screen }
+                    return nil
                 }
                 if !visible.isEmpty {
-                    Section(section.0) {
+                    Section(section.name) {
                         ForEach(visible) { screen in
                             let count = sb.badges[screen] ?? 0
                             if screen == .publicFunding {

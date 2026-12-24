@@ -150,11 +150,15 @@ enum SemiCatalog {
                   blurb: "Two dies stitched on one interposer: big-chip performance with mid-chip yields, but it eats packaging capacity."),
         DieOption(id: "quad", name: "Four chiplets (4 × 450 mm²)", area: 450, dies: 4, slots: 2.4, overhead: 0.12, from: 2025,
                   blurb: "A rack-scale part on one package. Yields stay good; packaging becomes the whole game."),
+        DieOption(id: "glass_cpo", name: "Glass-substrate CPO (4 × 650 mm²)", area: 650, dies: 4, slots: 3.0, overhead: 0.06, from: 2028,
+                  blurb: "Four large chiplets bonded on a low-warpage glass core with co-packaged optical engines. Lower link overhead and huge scale-up reach, at heavy packaging cost."),
+        DieOption(id: "wafer_scale", name: "Wafer-scale engine (16 × 650 mm²)", area: 650, dies: 16, slots: 8.0, overhead: 0.14, from: 2030,
+                  blurb: "A full reticle-stitched wafer as one compute package: staggering on-chip bandwidth and SRAM, extreme power delivery, and brutal packaging bottlenecks."),
     ]
     static let dieByID: [String: DieOption] = Dictionary(uniqueKeysWithValues: dies.map { ($0.id, $0) })
     static func die(_ id: String) -> DieOption { dieByID[id] ?? dies[0] }
 
-    static let stackChoices = [4, 6, 8, 12]
+    static let stackChoices = [4, 6, 8, 12, 16]
 
     static let foundries: [Foundry] = [
         Foundry(id: "fsw", name: "Formosa Silicon Works", region: .japanKorea, place: "Hsinchu, Taiwan", lag: 0, priceFactor: 1.0, d0Factor: 1.0, capFactor: 1.0,
@@ -163,6 +167,8 @@ enum SemiCatalog {
                 leadDays: 100, quake: 0.15, blurb: "Close behind on nodes and keen for customers: cheaper wafers and room to grow, weaker yields."),
         Foundry(id: "columbia", name: "Columbia Fab Alliance", region: .us, place: "Phoenix, Arizona", lag: 1.5, priceFactor: 1.25, d0Factor: 1.15, capFactor: 0.7,
                 leadDays: 120, quake: 0.05, blurb: "Onshore capacity. Pricier and a node behind, but safe from earthquakes and strait politics."),
+        Foundry(id: "euro_fab", name: "EuroFoundry Dresden", region: .eu, place: "Dresden, Germany", lag: 1.8, priceFactor: 1.3, d0Factor: 1.12, capFactor: 0.65,
+                leadDays: 125, quake: 0.02, blurb: "Backed by European Chips Act grants. Higher wafer costs and a step behind the bleeding edge, but insulated from Pacific strait risk and export shocks."),
         Foundry(id: "pearl", name: "Pearl River Semiconductor", region: .china, place: "Shanghai, China", lag: 3.2, priceFactor: 0.7, d0Factor: 1.6, capFactor: 1.6,
                 leadDays: 75, quake: 0.05, blurb: "Cheap, plentiful and well behind the frontier. Export rules can freeze it overnight."),
     ]

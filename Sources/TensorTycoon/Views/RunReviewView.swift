@@ -161,8 +161,15 @@ struct RunReviewSheet: View {
     }
 
     private func forecastCard(_ r: TrainingExperience.Review, _ s: GameState, _ d: Derived) -> some View {
-        let top = d.board.filter { $0.released && !$0.isPlayer }.map(\.index).max() ?? 0
-        let mine = d.board.filter(\.isPlayer).map(\.index).max()
+        var top = 0.0
+        var mine: Double? = nil
+        for entry in d.board {
+            if entry.isPlayer {
+                if let m = mine { mine = max(m, entry.index) } else { mine = entry.index }
+            } else if entry.released && entry.index > top {
+                top = entry.index
+            }
+        }
         let sigma = r.est.forecast.sigma
         return Card {
             CardHeader(title: "Forecast", symbol: "sparkles", subtitle: r.known ? "Scaling-law prediction · 80% interval" : "No scaling laws yet") {
@@ -215,7 +222,8 @@ struct RunReviewSheet: View {
                 Text(r.finish == nil ? "It never finishes as planned." : "No rival release the Rival Watch expects before then beats its forecast.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
-                ForEach(Array(r.rivalsAhead.prefix(4).enumerated()), id: \.offset) { _, a in
+                let upcoming = Array(r.rivalsAhead.prefix(4))
+                ForEach(Array(upcoming.enumerated()), id: \.offset) { _, a in
                     HStack {
                         Image(systemName: "binoculars.fill").font(.caption2).foregroundStyle(.orange)
                         Text("\(a.lab) \(a.model)").font(.caption.weight(.semibold))
@@ -404,17 +412,31 @@ struct ComputeBar: View, Equatable {
         let shown = slices.filter { $0.share > 0.0005 }
         let total = max(shown.reduce(0) { $0 + $1.share }, 1e-9)
         VStack(alignment: .leading, spacing: 6) {
-            GeometryReader { g in
-                HStack(spacing: 1) {
-                    ForEach(shown) { sl in
-                        Rectangle().fill(Self.color(sl.kind).gradient)
-                            .frame(width: max(1, g.size.width * CGFloat(sl.share / total)))
-                            .help("\(sl.label): \(Fmt.pct(sl.share, decimals: 1)) — \(sl.about)")
-                    }
+            Canvas { ctx, size in
+                let clip = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 5)
+                ctx.clip(to: clip)
+                let gap: CGFloat = shown.count > 1 ? 1 : 0
+                let usable = max(1, size.width - gap * CGFloat(max(0, shown.count - 1)))
+                var x: CGFloat = 0
+                for (idx, sl) in shown.enumerated() {
+                    guard x < size.width else { break }
+                    let w = idx == shown.count - 1
+                        ? max(1, size.width - x)
+                        : max(1, usable * CGFloat(sl.share / total))
+                    let c = Self.color(sl.kind)
+                    ctx.fill(
+                        Path(CGRect(x: x, y: 0, width: w, height: size.height)),
+                        with: .linearGradient(
+                            Gradient(colors: [c, c.opacity(0.78)]),
+                            startPoint: CGPoint(x: x, y: 0),
+                            endPoint: CGPoint(x: x, y: size.height)
+                        )
+                    )
+                    x += w + gap
                 }
-                .clipShape(.rect(cornerRadius: 5))
             }
             .frame(height: compact ? 10 : 16)
+            .help(shown.map { "\($0.label): \(Fmt.pct($0.share, decimals: 1))" }.joined(separator: " · "))
             if !compact {
                 LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 3) {
                     ForEach(shown) { sl in

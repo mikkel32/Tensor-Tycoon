@@ -3,12 +3,12 @@ import Foundation
 /// Static data for alien discoveries: names, what each kind does, ventures and mega-projects.
 enum XenoCatalog {
     static let names: [XenoKind: [String]] = [
-        .optimizer: ["Gradient Tide", "Silent Descent", "The Long Fall", "Curvature Bloom", "Basin Song"],
-        .codec: ["Folded Light", "Whisper Codec", "Dense Echo", "Crystal Stream", "Null Weave"],
-        .materials: ["Cold Lattice", "Stillwater Alloy", "Meissner Glass", "Quiet Iron", "Halcyon Ceramic"],
-        .mathematics: ["The Unwritten Lemma", "Orchard Proofs", "Infinite Ledger", "Shadow Algebra", "Glass Topology"],
-        .biology: ["Folding Garden", "Living Key", "Thousand Cures", "Green Cipher", "Patient Spiral"],
-        .cognition: ["The Other Mind", "Deep Current", "Lantern", "Second Voice", "Pale Choir"],
+        .optimizer: ["Gradient Tide", "Silent Descent", "The Long Fall", "Curvature Bloom", "Basin Song", "Zero-Drift Step", "Phantom Momentum", "Symplectic Grace", "Stiefel Whisper"],
+        .codec: ["Folded Light", "Whisper Codec", "Dense Echo", "Crystal Stream", "Null Weave", "Harmonic Lattice", "Mirage Quant", "Hollow Carrier", "Spectral Thread"],
+        .materials: ["Cold Lattice", "Stillwater Alloy", "Meissner Glass", "Quiet Iron", "Halcyon Ceramic", "Amber Superlattice", "Mirror Copper", "Starlight Foil", "Velvet Diamond"],
+        .mathematics: ["The Unwritten Lemma", "Orchard Proofs", "Infinite Ledger", "Shadow Algebra", "Glass Topology", "The Seventh Axiom", "Woven Conjecture", "Braided Invariant", "Glass Abacus"],
+        .biology: ["Folding Garden", "Living Key", "Thousand Cures", "Green Cipher", "Patient Spiral", "Quiet Helix", "Second Metabolism", "Loom Enzyme", "Pearl Vector"],
+        .cognition: ["The Other Mind", "Deep Current", "Lantern", "Second Voice", "Pale Choir", "Mirror Observer", "Still Horizon", "Third Hemisphere", "Braided Dream"],
     ]
 
     /// Base strength of a first find of each kind.
@@ -58,6 +58,14 @@ enum XenoCatalog {
                      effects: [.safety(-10)], blurb: ""),
         ResearchItem(id: "xeno:contact", name: "Contact Protocol", category: .frontier, year: 0, cost: 0, prereqs: [],
                      effects: [.rp(0.5), .algo(0.1), .insight(1.0)], blurb: ""),
+        ResearchItem(id: "xeno:chrono_cache", name: "Non-Causal Memory Vault", category: .frontier, year: 0, cost: 0, prereqs: [],
+                     effects: [.kvMemory(0.20), .tps(0.18), .thinkingEfficiency(0.12)], blurb: ""),
+        ResearchItem(id: "xeno:manifold_vault", name: "Invariant Proof Archive", category: .frontier, year: 0, cost: 0, prereqs: [],
+                     effects: [.rp(0.25), .forecast(0.18), .bugGuard(0.18), .skill(.reasoning, 0.06)], blurb: ""),
+        ResearchItem(id: "xeno:biosphere_ark", name: "Adaptive Biosphere Foundry", category: .frontier, year: 0, cost: 0, prereqs: [],
+                     effects: [.safety(6), .enterpriseDemand(0.08), .consumerDemand(0.06)], blurb: ""),
+        ResearchItem(id: "xeno:null_spire", name: "Quiet-Noise Containment Spire", category: .frontier, year: 0, cost: 0, prereqs: [],
+                     effects: [.safety(10), .agentSafety(0.22), .legibility(0.15), .securityCost(0.25)], blurb: ""),
     ]
 
     /// Effects of one unit of each kind, in words (for cards).
@@ -148,6 +156,22 @@ enum XenoCatalog {
              blurb: "Stop reverse-engineering and start asking: a channel to the minds that keep producing these designs.",
              effect: "Alien insight doubles, research +50%, +0.1 log compute on every run, and a path to Alien Tech Mastery.",
              requirement: "Four alien discoveries and Project Babel", costShare: 0.008, minCost: 5e9, days: 365),
+        Mega(id: "chrono_cache", name: "Non-Causal Memory Vault", symbol: "memorychip.fill",
+             blurb: "Fold an alien compression codec around an alien optimizer to store live reasoning states in constant energy.",
+             effect: "−20% KV-cache memory, +18% decode speed, and −12% reasoning tokens per answer.",
+             requirement: "Alien codec and alien optimizer", costShare: 0.0035, minCost: 2.2e9, days: 300),
+        Mega(id: "manifold_vault", name: "Invariant Proof Archive", symbol: "books.vertical.fill",
+             blurb: "A self-indexing library of alien lemmas translated straight into machine-checked proofs and forecast priors.",
+             effect: "+25% research speed, +18% tighter forecasts, −18% silent bugs, and +0.06 reasoning.",
+             requirement: "Alien mathematics and Project Babel", costShare: 0.0025, minCost: 1.5e9, days: 270),
+        Mega(id: "biosphere_ark", name: "Adaptive Biosphere Foundry", symbol: "leaf.circle.fill",
+             blurb: "Pair alien biology with room-temperature alloys to grow self-healing materials, enzymes and medical scaffolds at industrial scale.",
+             effect: "+6 safety, +8% enterprise demand, +6% consumer demand, and global public goodwill.",
+             requirement: "Alien biology and alien materials", costShare: 0.0045, minCost: 2.8e9, days: 420),
+        Mega(id: "null_spire", name: "Quiet-Noise Containment Spire", symbol: "shield.lefthalf.filled.badge.checkmark",
+             blurb: "A shielded verification campus built from translated alien interpretability primitives — isolating minds you don't yet trust.",
+             effect: "+10 safety, −22% swarm drift, +15 legibility, and −25% weight-security cost.",
+             requirement: "Alien cognition and Project Babel", costShare: 0.0055, minCost: 3.5e9, days: 360),
     ]
 
     static let megaByID: [String: Mega] = Dictionary(uniqueKeysWithValues: megaProjects.map { ($0.id, $0) })

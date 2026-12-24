@@ -217,6 +217,19 @@ struct ResearchItem: Identifiable, Sendable {
 }
 
 /// Aggregated effects from everything researched, scaled by how well each result turned out in your lab.
+struct CategoryMastery: Sendable, Identifiable {
+    var id: String { category.rawValue }
+    let category: ResearchCategory
+    let done: Int
+    let total: Int
+    var fraction: Double { total > 0 ? Double(done) / Double(total) : 0 }
+    /// 0 (<25%), 1 (25%+), 2 (50%+), 3 (75%+), 4 (100%)
+    let tier: Int
+    var speedBonus: Double { [0.0, 0.06, 0.14, 0.24, 0.35][tier] }
+    var rpBonus: Double { [0.0, 0.005, 0.012, 0.02, 0.035][tier] }
+    var nextThreshold: Double? { [0.25, 0.50, 0.75, 1.0, nil][tier] }
+}
+
 struct ResearchBonuses: Sendable {
     var algo = 0.0
     var dataAlgo = 0.0
@@ -722,6 +735,53 @@ enum ResearchCatalog {
           [.safety(6), .securityCost(0.15), .enterpriseDemand(0.06)],
           "Late 2026 (Claude Mythos 5.2, DeepMind cyber models): gated vulnerability-discovery pipelines that verify and ship OS patches before adversaries find them."),
 
+        // MARK: 2024–2027 modern techniques (3.9)
+        r("radix_attention", "RadixAttention (Prefix-Tree KV Sharing)", .inference, 2024.1, 1_500, ["continuous_batching"],
+          [.throughput(0.18), .kvMemory(0.10), .apiDemand(0.05)],
+          "SGLang (Jan 2024): store KV caches in a shared radix tree so multi-turn chats, tool loops and branching searches reuse overlapping prefixes automatically."),
+        r("snapkv", "SnapKV & PyramidKV Eviction", .inference, 2024.4, 1_700, ["attention_sinks"],
+          [.kvMemory(0.15), .tps(0.08)],
+          "Apr 2024: cluster salient prompt heads and evict low-attention tokens layer by layer (PyramidKV). Long-context batches shrink sharply with near-identical recall."),
+        r("mid_training", "Mid-Training Phase", .optimization, 2024.8, 2_600, ["curriculum", "long_docs"],
+          [.algo(0.04), .skill(.longctx, 0.05), .skill(.reasoning, 0.03), .skill(.code, 0.03)],
+          "Late 2024: insert a dedicated high-signal bridge between pre-training and SFT focused on long-context recall, math proofs and repositories — cheaper and stronger than pushing everything into annealing."),
+        r("complete_p", "CompleteP (Depth & MoE μP Transfer)", .optimization, 2025.5, 3_400, ["mup"],
+          [.forecast(0.20), .algo(0.03), .stability(0.06)],
+          "May 2025: extend μP across depth and sparse expert widths so learning rates, residuals and init scales transfer cleanly from 1B proxies to trillion-parameter MoEs."),
+        r("async_grpo", "Async Off-Policy RL (Dr. GRPO / GSPO / CISPO)", .reasoning, 2025.6, 3_800, ["grpo", "reasoning_rl"],
+          [.rl(0.05), .rlEfficiency(0.15), .stability(0.06)],
+          "Mid 2025: remove length bias and stabilise stale-rollout importance weights (Dr. GRPO, GSPO, CISPO) so decoupled generator/learner RL clusters stay saturated without collapse."),
+        r("c2pa_provenance", "C2PA Cryptographic Provenance", .safety, 2025.9, 2_400, ["watermarking"],
+          [.safety(3), .enterpriseDemand(0.04), .consumerDemand(0.02)],
+          "Sep 2025: attach signed Content Credentials manifests to generated images, audio and video so platforms and regulators can verify origin at the hardware boundary."),
+        r("deception_probes", "Deception & Scheming Probes", .safety, 2026.2, 4_200, ["interpretability", "model_organisms"],
+          [.safety(7), .agentSafety(0.12), .bugGuard(0.08)],
+          "Feb 2026: linear and sparse-feature probes monitor hidden activations during evaluation and deployment to flag sandbagging, strategic deception and evaluation awareness."),
+        r("repo_ast_agents", "Repo-Scale AST Editing Harnesses", .agents, 2026.4, 3_900, ["swe_agent", "agent_skills"],
+          [.skill(.code, 0.05), .skill(.agent, 0.04), .agentQuality(0.06)],
+          "Apr 2026: give coding agents symbol graphs, tree-sitter structural edits and incremental type-check loops instead of fragile line diffs across million-line monorepos."),
+        r("mxfp4_activations", "MXFP4 / NVFP4 Mixed Activations", .systems, 2026.5, 4_100, ["fp4_training"],
+          [.mfu(0.025), .throughput(0.12)],
+          "May 2026: micro-exponent block scaling quantises both weights and activations to 4-bit blocks with stochastic rounding, cutting activation bandwidth and raising effective tensor-core throughput."),
+        r("scion_opt", "Scion Operator-Norm Optimizers", .optimization, 2026.6, 4_400, ["muon"],
+          [.muonAlgo(0.03), .algo(0.02), .forecast(0.10)],
+          "Jun 2026: unify spectral, sign and row-normalised updates under layer-specific operator norms, yielding cleaner hyperparameter transfer across embeddings, attention and MLPs."),
+        r("dual_path_attention", "Dual-Path Sparse + Linear Attention", .architecture, 2026.8, 4_800, ["linear_attention", "sparse_attention"],
+          [.skill(.longctx, 0.10), .kvMemory(0.12), .tps(0.10)],
+          "Aug 2026: pair a fast recurrent linear path for bulk streaming context with exact sparse-retrieval routing for critical tokens, keeping needle accuracy sharp past 1M tokens."),
+        r("climate_fm_v2", "Coupled Earth-System Climate Models", .science, 2027.1, 7_500, ["graphcast"],
+          [.forecast(0.10), .enterpriseDemand(0.06), .rp(0.04)],
+          "2027: coupled atmosphere–ocean–cryosphere foundation models run kilometre-scale seasonal ensembles in minutes, opening sovereign, energy and reinsurance markets."),
+        r("auto_rtl_verify", "Autonomous RTL & Formal Silicon Verification", .systems, 2027.3, 8_500, ["ai_chip_design", "formal_verification"],
+          [.chipDesign(0.18), .bugGuard(0.12), .mfu(0.015)],
+          "2027: multi-agent verification pipelines write SystemVerilog, generate formal equivalence proofs and catch microarchitectural deadlocks before tape-out."),
+        r("block_diffusion_decode", "Block-Diffusion Speculative Decoding", .inference, 2027.6, 9_500, ["eagle", "mtp"],
+          [.tps(0.28), .throughput(0.14)],
+          "2027: draft entire multi-token blocks in parallel with a lightweight denoiser while keeping autoregressive verification exact — major latency drops on code and agent loops."),
+        r("cpo_fabric", "Co-Packaged Optics Rack Fabrics", .systems, 2027.8, 10_500, ["optical_switching", "dsx_modular"],
+          [.scaleOut(0.14), .failureCost(0.12), .throughput(0.08)],
+          "2027: silicon-photonic engines sit directly beside switch ASICs inside liquid-cooled racks, cutting copper loss and boosting all-to-all bandwidth for trillion-parameter MoEs."),
+
         // MARK: More of the field, 2016–2026 (added in 3.3 from a sourced survey)
         r("activation_ckpt", "Activation Checkpointing", .systems, 2016.3, 60, [],
           [.mfu(0.01)],
@@ -903,13 +963,13 @@ enum ResearchCatalog {
           "May 2026: a multi-agent maths workbench scored 48% on FrontierMath Tier 4 and helped mathematicians crack open problems."),
 
         // MARK: Frontier (speculative future)
-        r("continual_learning", "Continual Learning", .frontier, 2027.3, 12_000, ["agents", "nested_learning"],
+        r("continual_learning", "Continual Learning", .frontier, 2027.3, 9_500, ["agents", "nested_learning"],
           [.algo(0.10), .skill(.agent, 0.06)],
           "Models that keep learning after deployment without catastrophic forgetting."),
-        r("world_models", "World Models", .frontier, 2027.8, 16_000, ["video"],
+        r("world_models", "World Models", .frontier, 2027.8, 11_500, ["video"],
           [.algo(0.08), .skill(.vis, 0.1), .consumerDemand(0.15)],
           "Learned simulators of the physical world for robotics and planning."),
-        r("auto_research", "Automated AI Research", .frontier, 2028.3, 25_000, ["continual_learning"],
+        r("auto_research", "Automated AI Research", .frontier, 2028.3, 17_500, ["continual_learning"],
           [.rp(1.0), .algo(0.08), .forecast(0.4), .unlock(.autoResearch)],
           "Your agents run experiments around the clock. Research doubles, forecasts sharpen, and the Self-Improvement Lab opens."),
         r("unified_arch", "Unified Cognitive Architecture", .frontier, 2029.0, 50_000, ["auto_research", "world_models"],
@@ -1008,7 +1068,7 @@ enum ResearchCatalog {
           "Event-driven spiking execution: only the neurons that change do any work. Serving gets absurdly cheap.",
           tradeoff: "Spiking conversion loses a little quality.",
           rival: RivalBoost(tps: 1.5, price: 0.4)),
-        r("x_holographic", "Holographic Weight Compression", .exotic, 2029.0, 26_000, ["x_bitnet"],
+        r("x_holographic", "Holographic Weight Compression", .exotic, 2029.0, 26_000, ["kv_quant", "fp4_qat"],
           [.kvMemory(0.5), .throughput(0.5), .tps(0.3)],
           "Store weights as interference patterns in a compressed basis. Models run in a quarter of the memory.",
           rival: RivalBoost(tps: 1.4, price: 0.6)),
@@ -1153,6 +1213,47 @@ enum ResearchCatalog {
         + Science.virtualItems   // 3.6: science labs
 
     static let virtualByID: [String: ResearchItem] = Dictionary(uniqueKeysWithValues: virtual.map { ($0.id, $0) })
+
+    // MARK: Category Mastery (3.9)
+
+    static let masteryItems: [ResearchItem] = core + lateGame + capabilityTech
+    static let masteryItemsByCategory: [ResearchCategory: [ResearchItem]] = Dictionary(grouping: masteryItems, by: \.category)
+
+    static func mastery(for category: ResearchCategory, researched: Set<String>) -> CategoryMastery {
+        let items = masteryItemsByCategory[category] ?? []
+        let total = items.count
+        let done = items.reduce(0) { $0 + (researched.contains($1.id) ? 1 : 0) }
+        let frac = total > 0 ? Double(done) / Double(total) : 0
+        let tier: Int
+        if total > 0 && done >= total { tier = 4 }
+        else if frac >= 0.75 { tier = 3 }
+        else if frac >= 0.50 { tier = 2 }
+        else if frac >= 0.25 { tier = 1 }
+        else { tier = 0 }
+        return CategoryMastery(category: category, done: done, total: total, tier: tier)
+    }
+
+    static func categoryMastery(_ researched: Set<String>) -> [CategoryMastery] {
+        ResearchCategory.allCases.filter { $0 != .exotic }.map { mastery(for: $0, researched: researched) }
+    }
+
+    static func masterySpeedBonus(for item: ResearchItem, researched: Set<String>) -> Double {
+        guard !item.isExotic else { return 0 }
+        return mastery(for: item.category, researched: researched).speedBonus
+    }
+
+    static func globalMasteryRPBonus(_ researched: Set<String>) -> Double {
+        let masteries = categoryMastery(researched)
+        let catBonus = masteries.reduce(0.0) { $0 + $1.rpBonus }
+        let count = masteries.reduce(0) { $0 + $1.done }
+        let milestone: Double
+        if count >= 150 { milestone = 0.08 }
+        else if count >= 100 { milestone = 0.06 }
+        else if count >= 50 { milestone = 0.04 }
+        else if count >= 25 { milestone = 0.02 }
+        else { milestone = 0.0 }
+        return min(0.50, catBonus + milestone)
+    }
 
     // MARK: Aggregation
 

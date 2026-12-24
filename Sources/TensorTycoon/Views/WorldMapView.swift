@@ -10,12 +10,52 @@ struct WorldMapView: View {
     @Environment(GameStore.self) private var store
     @State private var lastLook: Date? = nil
     @State private var looked = false
+    @State private var cachedSnap: MapSnapshot? = nil
 
     static let replaySeconds = 12.0
 
+    private struct SnapKey: Equatable {
+        let date: Date
+        let hqCountry: String
+        let hqCity: String
+        let sitesCount: Int
+        let totalCapacityKW: Double
+        let ordersCount: Int
+        let powerContractsCount: Int
+        let satellitesCount: Int
+        let partnersCount: Int
+        let fabsCount: Int
+        let designsCount: Int
+        let programmesCount: Int
+        let engaged: Bool
+        let logCount: Int
+        let competitorsCount: Int
+    }
+
+    private func snapKey(_ s: GameState) -> SnapKey {
+        SnapKey(
+            date: s.date,
+            hqCountry: s.hqCountry,
+            hqCity: s.hqCity,
+            sitesCount: s.sites.count,
+            totalCapacityKW: s.sites.reduce(0) { $0 + $1.capacityKW },
+            ordersCount: s.orders.count,
+            powerContractsCount: s.powerContracts.count,
+            satellitesCount: s.hq.satellites.count,
+            partnersCount: s.hq.partners.count,
+            fabsCount: s.semi.fabs.count,
+            designsCount: s.semi.designs.count,
+            programmesCount: s.advanced.programmes.count,
+            engaged: s.advanced.engaged,
+            logCount: s.worldMap.log.count,
+            competitorsCount: s.competitors.count
+        )
+    }
+
     var body: some View {
         let s = store.game
-        let snap = WorldMap.snapshot(s)
+        let key = snapKey(s)
+        let snap = WorldMapRender.offscreen ? WorldMap.snapshot(s) : (cachedSnap ?? WorldMap.snapshot(s))
         Group {
             if WorldMapRender.offscreen {
                 // ImageRenderer doesn't draw scroll views: the render check lays the page out flat.
@@ -29,9 +69,16 @@ struct WorldMapView: View {
             }
         }
         .onAppear {
+            if !WorldMapRender.offscreen && cachedSnap == nil {
+                cachedSnap = snap
+            }
             guard !looked else { return }
             looked = true
             lastLook = s.worldMap.lastLook
+        }
+        .onChange(of: key) { _, _ in
+            guard !WorldMapRender.offscreen else { return }
+            cachedSnap = WorldMap.snapshot(store.game)
         }
         .onDisappear {
             // Pins newer than this lose their "New" tag next time; use mutateUI so leaving the map never stalls.
@@ -329,22 +376,38 @@ private struct MapStageHost: View {
     let now: Date
     let company: Color
 
+    @State private var canvasSize: CGSize = .zero
+
+    private static var offscreenSize: CGSize {
+        let w: CGFloat = 1320 - 2 * Theme.pagePadding - 2 * Theme.Space.m
+        return CGSize(width: w, height: w / (MapProjection.aspect * 0.98))
+    }
+
     var body: some View {
-        GeometryReader { geo in
-            if let replayStart {
-                TimelineView(.animation) { tl in
-                    let t = min(1, tl.date.timeIntervalSince(replayStart) / WorldMapView.replaySeconds)
-                    let eased = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
-                    stage(geo.size, replay: start.addingTimeInterval(now.timeIntervalSince(start) * eased))
-                }
-            } else {
-                stage(geo.size, replay: nil)
+        let resolvedSize = (canvasSize.width > 1 && canvasSize.height > 1)
+            ? canvasSize
+            : (WorldMapRender.offscreen ? Self.offscreenSize : .zero)
+        Color.clear
+            .aspectRatio(MapProjection.aspect * 0.98, contentMode: .fit)
+            .frame(minHeight: 300)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
+                if newSize != canvasSize { canvasSize = newSize }
             }
-        }
-        .aspectRatio(MapProjection.aspect * 0.98, contentMode: .fit)
-        .frame(minHeight: 300)
-        .clipShape(.rect(cornerRadius: Theme.Radius.inset))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(Theme.hairline, lineWidth: 0.5))
+            .overlay {
+                if resolvedSize.width > 1 && resolvedSize.height > 1 {
+                    if let replayStart {
+                        TimelineView(.animation) { tl in
+                            let t = min(1, tl.date.timeIntervalSince(replayStart) / WorldMapView.replaySeconds)
+                            let eased = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
+                            stage(resolvedSize, replay: start.addingTimeInterval(now.timeIntervalSince(start) * eased))
+                        }
+                    } else {
+                        stage(resolvedSize, replay: nil)
+                    }
+                }
+            }
+            .clipShape(.rect(cornerRadius: Theme.Radius.inset))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(Theme.hairline, lineWidth: 0.5))
     }
 
     private func stage(_ size: CGSize, replay: Date?) -> some View {
@@ -386,6 +449,7 @@ private struct MapStage: View, Animatable {
         let dark = scheme == .dark
         let pins = visiblePins
         let placed = MapLayout.spread(pins, proj)
+        let labeled = placed.filter { showsLabel($0.pin) }
         let calm = reduceMotion || store.reduceAnimations
         let tints = zoneTints
         ZStack(alignment: .topLeading) {
@@ -400,7 +464,7 @@ private struct MapStage: View, Animatable {
                     .position(item.at)
             }
             // Labels above every pin, so a neighbour never covers one.
-            ForEach(placed.filter { showsLabel($0.pin) }, id: \.pin.id) { item in
+            ForEach(labeled, id: \.pin.id) { item in
                 Text(item.pin.kind == .hq ? "\(item.pin.title) HQ" : item.pin.title)
                     .font(.system(size: 10, weight: .semibold))
                     .lineLimit(1)
@@ -868,7 +932,8 @@ private struct MapZoneLabels: View {
     let proj: MapProjection
 
     var body: some View {
-        ForEach(zones.filter { $0.level >= 40 || !$0.targets.isEmpty }) { z in
+        let visibleZones = zones.filter { $0.level >= 40 || !$0.targets.isEmpty }
+        ForEach(visibleZones) { z in
             HStack(spacing: 4) {
                 Image(systemName: z.hitsYou ? "exclamationmark.triangle.fill" : "shippingbox.and.arrow.backward.fill")
                 Text("\(z.region.short) \(Int(z.level.rounded()))")
@@ -969,14 +1034,16 @@ private struct MapExposureCard: View {
             if snap.exposure.isEmpty {
                 Text("Nothing to worry about yet: you don't have enough on the map.").font(.callout).foregroundStyle(.secondary)
             }
-            ForEach(snap.exposure) { e in
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: e.symbol)
-                        .foregroundStyle(e.good.map { $0 ? Theme.good : Theme.warning } ?? .secondary)
-                        .frame(width: 20)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(e.title).font(.callout.weight(.semibold))
-                        Text(e.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(snap.exposure) { e in
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: e.symbol)
+                            .foregroundStyle(e.good.map { $0 ? Theme.good : Theme.warning } ?? .secondary)
+                            .frame(width: 20)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(e.title).font(.callout.weight(.semibold))
+                            Text(e.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             }
@@ -991,11 +1058,13 @@ private struct MapZonesCard: View {
     let focus: (Region) -> Void
 
     var body: some View {
+        let sortedZones = snap.zones.sorted { $0.level > $1.level }
         Card {
             CardHeader(title: "Export controls", symbol: "shippingbox.and.arrow.backward.fill", subtitle: "Who keeps chips, tools and minerals from whom (0–100)") {
                 Button("Nations") { store.open(.nations) }.buttonStyle(.link).font(.caption)
             }
-            ForEach(snap.zones.sorted { $0.level > $1.level }) { z in
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(sortedZones) { z in
                 Button { focus(z.region) } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
@@ -1013,6 +1082,7 @@ private struct MapZonesCard: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                }
             }
         }
     }
@@ -1027,10 +1097,12 @@ private struct MapExpansionCard: View {
         let log = state.worldMap.log
         Card {
             CardHeader("Your expansion", symbol: "point.topleft.down.to.point.bottomright.curvepath.fill", subtitle: "Every new place you've opened, newest first. Tap one to fly there.")
-            ForEach(log.prefix(10)) { m in
-                row(date: m.date, text: m.text, symbol: symbol(m.kind), point: GeoPoint(m.lon, m.lat))
+            LazyVStack(alignment: .leading, spacing: 6) {
+                ForEach(log.prefix(10)) { m in
+                    row(date: m.date, text: m.text, symbol: symbol(m.kind), point: GeoPoint(m.lon, m.lat))
+                }
+                row(date: state.startDate, text: "Founded \(state.companyName) in \(HQ.city(state).name)", symbol: "star.fill", point: hq)
             }
-            row(date: state.startDate, text: "Founded \(state.companyName) in \(HQ.city(state).name)", symbol: "star.fill", point: hq)
             if log.isEmpty {
                 Text("New campuses, offices and fabs appear here at the month end after they open.").font(.caption).foregroundStyle(.secondary)
             } else if log.count > 10 {
@@ -1070,42 +1142,46 @@ private struct MapPlacesCard: View {
     var body: some View {
         let campuses = snap.pins.filter { $0.kind == .campus }.sorted { $0.size > $1.size }
         let top = campuses.first?.size ?? 1
+        let others = snap.pins.filter { $0.layer == .yours && $0.kind != .campus && $0.kind != .hq }
         Card {
             CardHeader("Your places", symbol: "building.columns.fill", subtitle: "Campuses by planned megawatts, then everything else of yours")
             if campuses.isEmpty {
                 Text("No datacenters yet: your chips live in the server room at headquarters. Build or lease a site on Datacenters & Power.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(campuses.prefix(8)) { p in
-                Button { select(p) } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text(p.title).font(.callout.weight(.semibold))
-                            if p.building { Pill(text: "Building", color: MapPalette.building) }
-                            Spacer()
-                            Text(Fmt.watts(p.size * 1e6)).font(.callout.monospacedDigit())
-                        }
-                        Meter(value: p.size / max(0.001, top), tint: p.building ? MapPalette.building : MapPalette.mine, height: 4)
-                        Text(p.subtitle).font(.caption).foregroundStyle(.secondary)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-            let others = snap.pins.filter { $0.layer == .yours && $0.kind != .campus && $0.kind != .hq }
-            if !others.isEmpty {
-                Divider()
-                ForEach(others.prefix(8)) { p in
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(campuses.prefix(8)) { p in
                     Button { select(p) } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: p.symbol).foregroundStyle(MapPalette.color(p.tone)).frame(width: 18)
-                            Text(p.title).font(.callout).lineLimit(1)
-                            Spacer()
-                            Text(p.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(p.title).font(.callout.weight(.semibold))
+                                if p.building { Pill(text: "Building", color: MapPalette.building) }
+                                Spacer()
+                                Text(Fmt.watts(p.size * 1e6)).font(.callout.monospacedDigit())
+                            }
+                            Meter(value: p.size / max(0.001, top), tint: p.building ? MapPalette.building : MapPalette.mine, height: 4)
+                            Text(p.subtitle).font(.caption).foregroundStyle(.secondary)
                         }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                }
+            }
+            if !others.isEmpty {
+                Divider()
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(others.prefix(8)) { p in
+                        Button { select(p) } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: p.symbol).foregroundStyle(MapPalette.color(p.tone)).frame(width: 18)
+                                Text(p.title).font(.callout).lineLimit(1)
+                                Spacer()
+                                Text(p.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
         }

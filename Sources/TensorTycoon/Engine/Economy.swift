@@ -215,7 +215,9 @@ enum Economy {
     /// Chips two months of rent your cash, credits and revenue can cover.
     static func rentalCreditCap(_ a: Accelerator, _ s: GameState) -> Double {
         let monthlyPerChip = (rent(a, s) ?? 1) * 24 * 30.4
-        return (max(0, s.cash) + s.cloudCredits + 2 * (s.history.last?.revenue ?? 0)) / max(1, 2 * monthlyPerChip)
+        // Garage and Startup labs get a 25% Startup Cloud Partner buffer on cloud credits for credit checks only.
+        let credits = max(0, s.cloudCredits) * (s.progression.stage <= CompanyStage.startup.rawValue ? 1.25 : 1.0)
+        return (max(0, s.cash) + credits + 2 * (s.history.last?.revenue ?? 0)) / max(1, 2 * monthlyPerChip)
     }
 
     /// Chips of this type you rent today.
@@ -388,6 +390,14 @@ enum Economy {
         }
         // 3.8: per 1M tokens sold; a reasoning model also generates its thinking tokens (Families.thinkingTokens).
         return cap > 0 ? cost / cap * 1e6 * Families.thinkingTokens(m, b) : 0
+    }
+
+    /// Effective IT power capacity (kW) of a site, respecting the upgraded garage circuit (`garagePowerKW`).
+    static func siteCapacityKW(_ site: Site, _ s: GameState) -> Double {
+        if site.kind == .garage && s.garagePowerKW > 0 {
+            return max(site.capacityKW, s.garagePowerKW)
+        }
+        return site.capacityKW
     }
 
     static func siteLoadKW(_ s: GameState, _ siteID: UUID) -> Double {

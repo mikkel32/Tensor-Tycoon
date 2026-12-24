@@ -55,8 +55,12 @@ private struct PowerDashboard: View {
 
     var body: some View {
         let s = state
-        let rent = s.sites.reduce(0) { $0 + $1.monthlyFee }
-        let sublease = s.sites.reduce(0) { $0 + $1.subleasedKW * $1.subleaseRate }
+        let totals = s.sites.reduce(into: (rent: 0.0, sublease: 0.0)) { acc, site in
+            acc.rent += site.monthlyFee
+            acc.sublease += site.subleasedKW * site.subleaseRate
+        }
+        let rent = totals.rent
+        let sublease = totals.sublease
         VStack(alignment: .leading, spacing: 12) {
             KPIRow {
                 StatTile(title: "Online", value: Fmt.watts(p.onlineKW * 1000),
@@ -442,14 +446,22 @@ private struct PhaseRow: View {
                 Spacer()
                 Text("\(Fmt.watts(online * 1000)) of \(Fmt.watts(total * 1000)) online").font(.caption.monospacedDigit())
             }
-            GeometryReader { geo in
-                let w = geo.size.width
-                let a = online / max(total, 1)
-                let b = (site.expanding + (site.isReady(state.date) ? 0 : site.capacityKW)) / max(total, 1)
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.quaternary)
-                    Capsule().fill(Color.orange.opacity(0.5)).frame(width: max(0, (a + b) * w))
-                    Capsule().fill(Color.green.gradient).frame(width: max(0, a * w))
+            Canvas { ctx, size in
+                let denom = max(total, 1)
+                let a = CGFloat(clamp(online / denom, 0, 1))
+                let b = CGFloat(clamp((site.expanding + (site.isReady(state.date) ? 0 : site.capacityKW)) / denom, 0, 1))
+                let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
+                ctx.clip(to: track)
+                ctx.fill(track, with: .color(Color.primary.opacity(0.08)))
+                if a + b > 0 {
+                    let bw = min(size.width, max(0, (a + b) * size.width))
+                    ctx.fill(Path(roundedRect: CGRect(x: 0, y: 0, width: bw, height: size.height), cornerRadius: size.height / 2),
+                             with: .color(Color.orange.opacity(0.5)))
+                }
+                if a > 0 {
+                    let aw = min(size.width, max(0, a * size.width))
+                    ctx.fill(Path(roundedRect: CGRect(x: 0, y: 0, width: aw, height: size.height), cornerRadius: size.height / 2),
+                             with: .color(Color.green))
                 }
             }
             .frame(height: 8)
@@ -628,14 +640,18 @@ private struct MoveChipsPanel: View {
         let s = state
         let a = HardwareCatalog.get(batch.accelID)
         let targets = s.sites.filter { $0.id != batch.siteID && $0.kind != .garage }
-        let limit = destID.flatMap { id in s.sites.first { $0.id == id } }.map { fit(to: $0, s) }
+        let targetInfos = targets.map { t in
+            let load = Economy.siteLoadKW(s, t.id)
+            return (site: t, free: max(0, t.capacityKW - load), fit: fit(to: t, s, siteLoad: load))
+        }
+        let limit = destID.flatMap { id in targetInfos.first { $0.site.id == id }?.fit }
         VStack(alignment: .leading, spacing: 10) {
             Text("Move \(a?.name ?? batch.accelID)").font(.title3.weight(.bold))
             Picker("To", selection: $destID) {
                 Text("Choose a site…").tag(UUID?.none)
-                ForEach(targets) { t in
-                    let free = t.capacityKW - Economy.siteLoadKW(s, t.id)
-                    Text("\(t.name) — \(Fmt.watts(max(0, free) * 1000)) free · fits \(Fmt.int(fit(to: t, s).n))\(t.isReady(s.date) ? "" : " (opens \(t.ready.gameShort))")").tag(UUID?.some(t.id))
+                ForEach(targetInfos, id: \.site.id) { info in
+                    let t = info.site
+                    Text("\(t.name) — \(Fmt.watts(info.free * 1000)) free · fits \(Fmt.int(info.fit.n))\(t.isReady(s.date) ? "" : " (opens \(t.ready.gameShort))")").tag(UUID?.some(t.id))
                 }
             }
             HStack {
@@ -672,12 +688,13 @@ private struct MoveChipsPanel: View {
 
     /// 3.9: how many of this batch can move to `dest` (what moveHardware accepts): cooling, free power, idle chips
     /// for a site not open yet, and cash for the trucking.
-    private func fit(to dest: Site, _ s: GameState) -> (n: Int, why: String) {
+    private func fit(to dest: Site, _ s: GameState, siteLoad: Double? = nil) -> (n: Int, why: String) {
         guard let a = HardwareCatalog.get(batch.accelID) else { return (0, "unknown chip") }
         if a.tdpW > dest.maxChipTDP { return (0, "\(dest.name) can't power \(Int(a.tdpW)) W parts") }
         if a.liquid && !dest.cooling.supportsLiquidChips { return (0, "\(dest.name) is air-cooled") }
         var out = (n: batch.count, why: "")
-        let power = Int(max(0, dest.capacityKW - Economy.siteLoadKW(s, dest.id)) / max(0.001, Economy.chipKW(a)))
+        let load = siteLoad ?? Economy.siteLoadKW(s, dest.id)
+        let power = Int(max(0, dest.capacityKW - load) / max(0.001, Economy.chipKW(a)))
         if power < out.n { out = (power, "power free there") }
         let fromReady = s.sites.first { $0.id == batch.siteID }?.isReady(s.date) ?? false
         if fromReady && !dest.isReady(s.date) {
@@ -937,25 +954,28 @@ private struct ContractsCard: View {
     var body: some View {
         let s = state
         let list = s.powerContracts.filter { $0.kind != .interconnect }
+        let siteNames = Dictionary(uniqueKeysWithValues: s.sites.map { ($0.id, $0.name) })
         Card {
             CardHeader("Power contracts", symbol: "list.bullet.rectangle.fill", subtitle: "Energy from contracts replaces grid power at the contract price; anything your sites don't use is sold back at a discount.")
             if list.isEmpty { Text("No power deals yet. Your sites buy from the grid at the local rate.").font(.callout).foregroundStyle(.secondary) }
-            ForEach(list) { c in
-                HStack {
-                    Image(systemName: c.kind.symbol).foregroundStyle(c.kind.green ? .green : .secondary).frame(width: 20)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("\(Fmt.watts(c.mw * 1e6)) \(c.kind.rawValue.lowercased())").font(.callout)
-                        Text("\(c.siteID.flatMap { id in s.sites.first { $0.id == id }?.name } ?? c.location.name)\(c.kind.suppliesEnergy ? " · \(Fmt.money(c.priceMWh))/MWh" : "")\(c.end.map { " · until \($0.gameShort)" } ?? "")")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if c.isOnline(s.date) {
-                        Pill("Online", tone: .good)
-                    } else {
-                        Pill(text: "Online \(c.online.gameShort)", color: .orange)
-                    }
-                    if !(c.isOnline(s.date) && c.kind.onSite) {
-                        CancelPowerButton(contract: c, state: s, title: c.isOnline(s.date) ? "Break…" : "Cancel…")
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(list) { c in
+                    HStack {
+                        Image(systemName: c.kind.symbol).foregroundStyle(c.kind.green ? .green : .secondary).frame(width: 20)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("\(Fmt.watts(c.mw * 1e6)) \(c.kind.rawValue.lowercased())").font(.callout)
+                            Text("\(c.siteID.flatMap { siteNames[$0] } ?? c.location.name)\(c.kind.suppliesEnergy ? " · \(Fmt.money(c.priceMWh))/MWh" : "")\(c.end.map { " · until \($0.gameShort)" } ?? "")")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if c.isOnline(s.date) {
+                            Pill("Online", tone: .good)
+                        } else {
+                            Pill(text: "Online \(c.online.gameShort)", color: .orange)
+                        }
+                        if !(c.isOnline(s.date) && c.kind.onSite) {
+                            CancelPowerButton(contract: c, state: s, title: c.isOnline(s.date) ? "Break…" : "Cancel…")
+                        }
                     }
                 }
             }
@@ -970,6 +990,7 @@ private struct QueueCard: View {
     var body: some View {
         let s = state
         let queued = s.powerContracts.filter { $0.kind == .interconnect }
+        let siteNames = Dictionary(uniqueKeysWithValues: s.sites.map { ($0.id, $0.name) })
         Card {
             CardHeader("Grid interconnection queue", symbol: "point.3.connected.trianglepath.dotted",
                        subtitle: "How long the utilities make you wait for a bigger connection this year (for 500 MW). Join from the power-deal form with a campus picked.")
@@ -985,13 +1006,15 @@ private struct QueueCard: View {
                     .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
                 }
             }
-            ForEach(queued) { c in
-                HStack {
-                    Text("\(Fmt.watts(c.mw * 1e6)) for \(c.siteID.flatMap { id in s.sites.first { $0.id == id }?.name } ?? c.location.name)").font(.callout)
-                    Spacer()
-                    Text(c.isOnline(s.date) ? "Connected" : "Connects \(c.online.gameShort)").font(.caption).foregroundStyle(.secondary)
-                    if !c.isOnline(s.date) {
-                        CancelPowerButton(contract: c, state: s, title: "Leave queue…")
+            LazyVStack(alignment: .leading, spacing: 6) {
+                ForEach(queued) { c in
+                    HStack {
+                        Text("\(Fmt.watts(c.mw * 1e6)) for \(c.siteID.flatMap { siteNames[$0] } ?? c.location.name)").font(.callout)
+                        Spacer()
+                        Text(c.isOnline(s.date) ? "Connected" : "Connects \(c.online.gameShort)").font(.caption).foregroundStyle(.secondary)
+                        if !c.isOnline(s.date) {
+                            CancelPowerButton(contract: c, state: s, title: "Leave queue…")
+                        }
                     }
                 }
             }

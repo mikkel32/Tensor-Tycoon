@@ -252,6 +252,7 @@ struct TechTreeView: View {
     @State private var category: ResearchCategory? = nil
     @State private var statusFilter: StatusFilter = .all
     @State private var hideResearched = false
+    @State private var hideXeno = false
     @State private var blocker: String? = nil
     @State private var query = ""
     @State private var zoom: CGFloat = 0.8
@@ -265,31 +266,6 @@ struct TechTreeView: View {
 
     private static let zoomRange: ClosedRange<CGFloat> = 0.35...1.6
 
-    /// Lightweight Equatable snapshot so unrelated daily ticks don't re-layout 165 nodes.
-    private struct Snapshot: Equatable {
-        let researched: Set<String>
-        let researchQueue: [String]
-        let directorQueued: Set<String>
-        let exoticOwned: [String]
-        let yearBucket: Int
-        let progressSteps: [String: Int]
-        let xenoKey: String
-
-        static func make(_ s: GameState) -> Snapshot {
-            var steps: [String: Int] = [:]
-            for (k, v) in s.researchProgress where v > 0 {
-                guard let item = ResearchCatalog.byID[k] else { continue }
-                let cost = Sim.researchCost(item, year: s.year)
-                steps[k] = Int((min(1, v / max(cost, 1)) * 50).rounded())
-            }
-            let xenoKey = s.xenoArtifacts.map { $0.kind.rawValue }.sorted().joined(separator: ",")
-                + "|" + s.alienArchs.map(\.id.uuidString).sorted().joined(separator: ",")
-            return Snapshot(researched: s.researched, researchQueue: s.researchQueue,
-                            directorQueued: s.directorQueued, exoticOwned: s.exoticOwned,
-                            yearBucket: Int(s.year * 10), progressSteps: steps, xenoKey: xenoKey)
-        }
-    }
-
     var body: some View {
         let s = state
         let layout = TechTreeLayout.shared
@@ -299,10 +275,17 @@ struct TechTreeView: View {
         let childSet = selected.map { Set(layout.children[$0]) } ?? []
         let blockerIndex = blocker.flatMap { layout.index[$0] }
         let blocked: Set<Int> = blockerIndex.map { Set(layout.descendants[$0]) } ?? []
+        let totalRP = ResearchLab.totalDailyRP(s, store.derived.bonuses)
+        let qRate = ResearchLab.queueRate(s, total: totalRP)
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let xenoGated: [Bool] = layout.nodes.map { n in
+            n.item.id.hasPrefix("xeno_") && !XenoScience.researchUnlocked(n.item.id, s)
+        }
+        let hasXenoGated = xenoGated.contains(true)
         let visible: [Bool] = layout.nodes.indices.map { i in
             let it = layout.nodes[i].item
             if hideResearched && statuses[i] == .researched { return false }
+            if hideXeno && xenoGated[i] { return false }
             if let category, it.category != category { return false }
             switch statusFilter {
             case .all: break
@@ -316,15 +299,15 @@ struct TechTreeView: View {
             if !q.isEmpty && !it.name.lowercased().contains(q) && !it.blurb.lowercased().contains(q) { return false }
             return true
         }
-        let filtering = hideResearched || category != nil || statusFilter != .all || blockerIndex != nil || !q.isEmpty
+        let filtering = hideResearched || hideXeno || category != nil || statusFilter != .all || blockerIndex != nil || !q.isEmpty
         let shown = visible.filter { $0 }.count
 
         VStack(alignment: .leading, spacing: Theme.Space.m) {
-            controls(s, layout: layout, shown: shown, filtering: filtering)
+            controls(s, layout: layout, shown: shown, filtering: filtering, hasXenoGated: hasXenoGated)
             eraJumpBar(layout: layout, currentYear: Int(s.year))
             legend(year: s.year, layout: layout)
             if let i = selected {
-                TechDetailPanel(index: i, path: path, statuses: statuses, state: s) { id in
+                TechDetailPanel(index: i, path: path, statuses: statuses, state: s, queueRate: qRate) { id in
                     select(id)
                     scrollTarget = id
                 }
@@ -332,7 +315,7 @@ struct TechTreeView: View {
                 Text("Click any technique to see prerequisites and downstream unlocks. Double-click an available technique to queue it, or right-click for instant actions.")
                     .font(TypeRamp.caption).foregroundStyle(.secondary)
             }
-            graph(layout: layout, statuses: statuses, selected: selected, path: path, childSet: childSet, visible: visible, filtering: filtering)
+            graph(layout: layout, statuses: statuses, selected: selected, path: path, childSet: childSet, visible: visible, xenoGated: xenoGated, filtering: filtering, queueRate: qRate)
         }
         .onAppear {
             refreshBlockersIfNeeded(s, layout: layout, statuses: statuses)
@@ -348,7 +331,7 @@ struct TechTreeView: View {
         .onChange(of: store.focusTechID) { _, newID in
             if let newID { consumeFocusTech(newID) }
         }
-        .onChange(of: Snapshot.make(s)) { _, _ in
+        .onChange(of: s.researched.count) { _, _ in
             refreshBlockersIfNeeded(state, layout: layout, statuses: layout.nodes.map { TechStatus.of($0.item, state) })
         }
     }
@@ -381,7 +364,7 @@ struct TechTreeView: View {
     // MARK: Controls
 
     @ViewBuilder
-    private func controls(_ s: GameState, layout: TechTreeLayout, shown: Int, filtering: Bool) -> some View {
+    private func controls(_ s: GameState, layout: TechTreeLayout, shown: Int, filtering: Bool, hasXenoGated: Bool) -> some View {
         let blockers = cachedBlockers
         HStack(spacing: Theme.Space.s) {
             TextField("Search techniques", text: $query)
@@ -415,9 +398,21 @@ struct TechTreeView: View {
             Toggle("Hide researched", isOn: $hideResearched)
                 .toggleStyle(.switch)
                 .controlSize(.small)
+            if hasXenoGated || hideXeno {
+                Button {
+                    hideXeno.toggle()
+                } label: {
+                    Pill(text: hideXeno ? "Show xeno" : "Hide alien-gated",
+                         color: hideXeno ? .mint : .orange,
+                         symbol: hideXeno ? "eye" : "eye.slash")
+                }
+                .buttonStyle(.plain)
+                .help("Dim or show alien-gated xeno_* frontier techniques when you have no alien artifacts.")
+            }
             if filtering {
                 Button("Clear") {
                     hideResearched = false
+                    hideXeno = false
                     category = nil
                     statusFilter = .all
                     blocker = nil
@@ -503,15 +498,33 @@ struct TechTreeView: View {
 
     // MARK: Graph
 
-    private func graph(layout: TechTreeLayout, statuses: [TechStatus], selected: Int?, path: Set<Int>, childSet: Set<Int>, visible: [Bool], filtering: Bool) -> some View {
+    private func graph(layout: TechTreeLayout, statuses: [TechStatus], selected: Int?, path: Set<Int>, childSet: Set<Int>, visible: [Bool], xenoGated: [Bool], filtering: Bool, queueRate: Double) -> some View {
         let z = zoom
         let onPath: Set<Int> = selected.map { path.union([$0]) } ?? []
+        let masteries = Dictionary(uniqueKeysWithValues: ResearchCatalog.categoryMastery(state.researched).map { ($0.category, $0) })
         let edgeState: [TechEdgeLayer.EdgeStyle] = layout.edges.map { e in
             if onPath.contains(e.to) && onPath.contains(e.from) { return .path }
             if let selected, e.from == selected && childSet.contains(e.to) { return .unlockPath }
             if filtering && !(visible[e.from] && visible[e.to]) { return .faded }
             if statuses[e.from] == .researched && statuses[e.to] == .researched { return .done }
             return .normal
+        }
+        // Precompute per-node cost, progress, missing prereqs, and ETA once instead of redundantly inside ForEach.
+        let nodeMeta: [(etaDays: Double?, progress: Double, missing: Int, isAuto: Bool)] = layout.nodes.indices.map { i in
+            let item = layout.nodes[i].item
+            let id = item.id
+            let st = statuses[i]
+            let done = state.researchProgress[id] ?? 0
+            let cost = (st != .researched || done > 0) ? Sim.researchCost(item, year: state.year) : 0
+            let prog = done > 0 ? (min(1, done / max(cost, 1)) * 50).rounded() / 50 : 0
+            let etaDays: Double? = {
+                guard st != .researched, queueRate > 0.01 else { return nil }
+                let mult = ResearchLab.itemSpeedMultiplier(state, item)
+                let raw = max(0, (cost - done) / max(0.1, mult)) / queueRate
+                return raw < 10 ? (raw * 2).rounded() / 2 : raw.rounded()
+            }()
+            let missing = st == .locked ? item.prereqs.reduce(0) { $0 + (state.researched.contains($1) ? 0 : 1) } : 0
+            return (etaDays, prog, missing, state.directorQueued.contains(id))
         }
         return ScrollViewReader { proxy in
             ScrollView([.horizontal, .vertical]) {
@@ -529,33 +542,45 @@ struct TechTreeView: View {
                             .accessibilityHidden(true)
                     }
                     ForEach(layout.lanes, id: \.category) { lane in
-                        Label(lane.category.rawValue, systemImage: lane.category.symbol)
-                            .font(TypeRamp.label)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .frame(width: TechTreeLayout.laneGutter - 16, alignment: .leading)
-                            .scaleEffect(z, anchor: .leading)
-                            .position(x: (TechTreeLayout.laneGutter - 16) / 2 + 6 * z, y: (lane.top + 18) * z)
-                            .id("lane-\(lane.category.rawValue)")
-                            .accessibilityAddTraits(.isHeader)
+                        let m = masteries[lane.category]
+                        VStack(alignment: .leading, spacing: 3) {
+                            Label(lane.category.rawValue, systemImage: lane.category.symbol)
+                                .font(TypeRamp.label)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                            if let m {
+                                let pct = Int((m.fraction * 100).rounded())
+                                let spd = Int((m.speedBonus * 100).rounded())
+                                let label = m.tier > 0 ? "\(pct)% · +\(spd)%" : "\(pct)%"
+                                Pill(text: label, color: masteryColor(m.tier))
+                            }
+                        }
+                        .frame(width: TechTreeLayout.laneGutter - 16, alignment: .leading)
+                        .scaleEffect(z, anchor: .leading)
+                        .position(x: (TechTreeLayout.laneGutter - 16) / 2 + 6 * z, y: (lane.top + 28) * z)
+                        .id("lane-\(lane.category.rawValue)")
+                        .accessibilityAddTraits(.isHeader)
                     }
                     ForEach(layout.nodes.indices, id: \.self) { i in
                         let n = layout.nodes[i]
                         let id = n.item.id
                         let st = statuses[i]
+                        let meta = nodeMeta[i]
                         TechNodeView(name: n.item.name, category: n.item.category, year: n.item.year, status: st,
-                                     isAuto: state.directorQueued.contains(id),
-                                     progress: progress(n.item),
+                                     isAuto: meta.isAuto,
+                                     progress: meta.progress,
                                      selected: selected == i, onPath: path.contains(i),
                                      isChild: childSet.contains(i),
                                      dimmed: filtering && !visible[i] && selected != i && !path.contains(i) && !childSet.contains(i),
-                                     missing: st == .locked ? n.item.prereqs.filter { !state.researched.contains($0) }.count : 0) {
+                                     missing: meta.missing,
+                                     etaDays: meta.etaDays,
+                                     isXenoGated: xenoGated[i]) {
                             select(selectedID == id ? nil : id)
                         }
                         .equatable()
                         .simultaneousGesture(TapGesture(count: 2).onEnded {
                             guard st != .researched, !ResearchLab.blocked(state, id) else { return }
-                            if st == .available || st == .locked || state.directorQueued.contains(id) {
+                            if st == .available || st == .locked || meta.isAuto {
                                 store.act("Queued \(n.item.name)") { $0.queueResearch(id) }
                             }
                         })
@@ -565,7 +590,7 @@ struct TechTreeView: View {
                                     Button("Research now", systemImage: "play.fill") {
                                         store.act("Started \(n.item.name) now") { $0.prioritizeResearch(id) }
                                     }
-                                    if st == .available || st == .locked || state.directorQueued.contains(id) {
+                                    if st == .available || st == .locked || meta.isAuto {
                                         Button("Add to queue", systemImage: "text.badge.plus") {
                                             store.act("Queued \(n.item.name)") { $0.queueResearch(id) }
                                         }
@@ -612,10 +637,14 @@ struct TechTreeView: View {
         }
     }
 
-    private func progress(_ item: ResearchItem) -> Double {
-        guard let p = state.researchProgress[item.id], p > 0 else { return 0 }
-        let cost = Sim.researchCost(item, year: state.year)
-        return (min(1, p / max(cost, 1)) * 50).rounded() / 50   // 2% steps: nodes redraw only when it visibly moves
+    private func masteryColor(_ tier: Int) -> Color {
+        switch tier {
+        case 1: .teal
+        case 2: .blue
+        case 3: .purple
+        case 4: .orange
+        default: .secondary
+        }
     }
 
     private func scroll(_ proxy: ScrollViewProxy, to id: String, anchor: UnitPoint) {
@@ -717,11 +746,14 @@ private struct TechNodeView: View, Equatable {
     var isChild: Bool = false
     let dimmed: Bool
     let missing: Int
+    var etaDays: Double? = nil
+    var isXenoGated: Bool = false
     let action: () -> Void
 
     static func == (a: TechNodeView, b: TechNodeView) -> Bool {
         a.name == b.name && a.status == b.status && a.isAuto == b.isAuto && a.progress == b.progress && a.selected == b.selected
             && a.onPath == b.onPath && a.isChild == b.isChild && a.dimmed == b.dimmed && a.missing == b.missing
+            && a.etaDays == b.etaDays && a.isXenoGated == b.isXenoGated
     }
 
     var body: some View {
@@ -744,7 +776,10 @@ private struct TechNodeView: View, Equatable {
                 HStack(spacing: 4) {
                     Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     Spacer(minLength: 0)
-                    Image(systemName: category.symbol).font(.caption2).foregroundStyle(.tertiary).accessibilityHidden(true)
+                    Image(systemName: isXenoGated ? "sparkles" : category.symbol)
+                        .font(.caption2)
+                        .foregroundStyle(isXenoGated ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.tertiary))
+                        .accessibilityHidden(true)
                 }
                 .padding(.leading, 17)
             }
@@ -785,16 +820,36 @@ private struct TechNodeView: View, Equatable {
 
     private var subtitle: String {
         let era = year >= 2027 ? "Future" : "\(Int(year))"
+        let eta = etaDays.map { Self.shortDays($0) }
         switch status {
-        case .locked: return missing > 0 ? "\(era) · needs \(missing)" : "\(era) · locked"
-        case .researching: return "\(era) · \(isAuto ? "Auto " : "")\(Int((progress * 100).rounded()))%"
-        case .queued(let n): return "\(era) · \(isAuto ? "Auto" : "Queued") #\(n + 1)"
-        default: return "\(era) · \(status.word)"
+        case .locked:
+            if isXenoGated { return "\(era) · Alien" }
+            return missing > 0 ? "\(era) · needs \(missing)" : "\(era) · locked"
+        case .researching:
+            let pct = Int((progress * 100).rounded())
+            return eta.map { "\(era) · \(isAuto ? "Auto " : "")\(pct)% · \($0)" } ?? "\(era) · \(isAuto ? "Auto " : "")\(pct)%"
+        case .queued(let n):
+            return eta.map { "\(era) · #\(n + 1) · \($0)" } ?? "\(era) · \(isAuto ? "Auto" : "Queued") #\(n + 1)"
+        case .available:
+            return eta.map { "\(era) · \($0)" } ?? "\(era) · \(status.word)"
+        case .researched:
+            return "\(era) · \(status.word)"
         }
     }
 
+    private static func shortDays(_ d: Double) -> String {
+        if d.isInfinite || d.isNaN { return "∞" }
+        if d >= 730 { return "\(Fmt.trim(d / 365, 1))y" }
+        if d >= 60 { return "\(Fmt.trim(d / 30.4, 1))mo" }
+        return "\(Int(d.rounded(.up)))d"
+    }
+
     private var help: String {
-        "\(name) — \(status.word)" + (missing > 0 ? ". \(missing) prerequisite\(missing == 1 ? "" : "s") still to research." : "")
+        var text = "\(name) — \(status.word)"
+        if let etaDays { text += " (~\(Fmt.days(etaDays)) at current speed)" }
+        if isXenoGated { text += ". Requires an alien artifact to unlock." }
+        else if missing > 0 { text += ". \(missing) prerequisite\(missing == 1 ? "" : "s") still to research." }
+        return text
     }
 }
 
@@ -807,6 +862,7 @@ private struct TechDetailPanel: View {
     let path: Set<Int>
     let statuses: [TechStatus]
     let state: GameState
+    let queueRate: Double
     let onSelect: (String?) -> Void
 
     var body: some View {
@@ -826,7 +882,7 @@ private struct TechDetailPanel: View {
         }()
         let unlocks = layout.children[index].map { layout.nodes[$0].item }
         HStack(alignment: .top, spacing: Theme.gap) {
-            ResearchCard.make(item, state: s, showActions: false).equatable()
+            ResearchCard.make(item, state: s, showActions: false, queueRate: queueRate).equatable()
                 .frame(maxWidth: 380)
             Card {
                 CardHeader(title: "Path to here", symbol: "point.topleft.down.to.point.bottomright.curvepath.fill",
@@ -841,30 +897,40 @@ private struct TechDetailPanel: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if !steps.isEmpty {
+                    let itemCost = status == .researched ? 0 : Sim.researchCost(item, year: s.year)
+                    let stepRows: [(idx: Int, item: ResearchItem, cost: Double, effective: Double)] = steps.map { idx in
+                        let stItem = layout.nodes[idx].item
+                        let c = Sim.researchCost(stItem, year: s.year)
+                        let doneRP = s.researchProgress[stItem.id] ?? 0
+                        let mult = ResearchLab.itemSpeedMultiplier(s, stItem)
+                        return (idx, stItem, c, max(0, (c - doneRP) / max(0.1, mult)))
+                    }
+                    let shownSteps = Array(stepRows.prefix(12))
+                    let total = stepRows.reduce(itemCost) { $0 + $1.cost }
+                    let itemEff = status == .researched ? 0 : max(0, (itemCost - (s.researchProgress[item.id] ?? 0)) / max(0.1, ResearchLab.itemSpeedMultiplier(s, item)))
+                    let pathEffective = stepRows.reduce(itemEff) { $0 + $1.effective }
+                    let etaNote = queueRate > 0.01 ? " · ~\(Fmt.days(pathEffective / queueRate)) at current speed" : ""
                     VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                        ForEach(Array(steps.prefix(12).enumerated()), id: \.element) { n, i in
-                            let step = layout.nodes[i].item
-                            Button { onSelect(step.id) } label: {
+                        ForEach(Array(shownSteps.enumerated()), id: \.element.idx) { n, row in
+                            Button { onSelect(row.item.id) } label: {
                                 HStack(spacing: 6) {
                                     Text("\(n + 1).").font(TypeRamp.captionNumber).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
-                                    Image(systemName: statuses[i].symbol).foregroundStyle(statuses[i].color).font(.caption)
+                                    Image(systemName: statuses[row.idx].symbol).foregroundStyle(statuses[row.idx].color).font(.caption)
                                         .accessibilityHidden(true)
-                                    Text(step.name).font(TypeRamp.caption).lineLimit(1)
+                                    Text(row.item.name).font(TypeRamp.caption).lineLimit(1)
                                     Spacer(minLength: 0)
-                                    Text("\(Fmt.count(Sim.researchCost(step, year: s.year))) RP").font(TypeRamp.captionNumber).foregroundStyle(.secondary)
+                                    Text("\(Fmt.count(row.cost)) RP").font(TypeRamp.captionNumber).foregroundStyle(.secondary)
                                 }
                                 .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("Step \(n + 1): \(step.name), \(statuses[i].word)")
+                            .accessibilityLabel("Step \(n + 1): \(row.item.name), \(statuses[row.idx].word)")
                         }
                         if steps.count > 12 {
                             Text("…and \(steps.count - 12) more").font(TypeRamp.micro).foregroundStyle(.secondary)
                         }
                     }
-                    let total = steps.reduce(0.0) { $0 + Sim.researchCost(layout.nodes[$1].item, year: s.year) }
-                        + (status == .researched ? 0 : Sim.researchCost(item, year: s.year))
-                    Text("About \(Fmt.count(total)) RP to get here from what you know today.")
+                    Text("About \(Fmt.count(total)) RP to get here from what you know today\(etaNote).")
                         .font(TypeRamp.micro).foregroundStyle(.secondary)
                 }
                 if !unlocks.isEmpty {

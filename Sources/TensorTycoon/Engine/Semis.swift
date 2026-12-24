@@ -918,6 +918,9 @@ enum Semis {
         note(&s, i, "Qualified for production: \(Fmt.count(ultra.bf16)) TFLOPS BF16, \(Fmt.trim(perf, 2))× \(ref.name) today (Ultra bin).", tone: 1)
         log(&s, "\(d.name) qualified: \(Fmt.count(ultra.bf16)) TFLOPS, \(Fmt.trim(perf, 2))× \(ref.name).", tone: 1)
         Achievements.unlock(&s, "silicon")
+        if d.stacks >= 16 { Achievements.unlock(&s, "hbm_16hi") }
+        if d.die == "glass_cpo" { Achievements.unlock(&s, "glass_cpo_chip") }
+        if d.die == "wafer_scale" { Achievements.unlock(&s, "wafer_scale_chip") }
         let supplied = s.semi.bookings.contains { $0.designID == d.id && $0.end > s.date } || s.semi.fabs.contains { $0.designID == d.id }
         Sim.news(&s, "\(d.name) is in production",
                  "Your \(SemiCatalog.node(d.node).short) chip qualified: the Ultra bin is \(Fmt.trim(perf, 2))× \(ref.name) at \(Int(ultra.tdpW)) W with \(Fmt.memory(ultra.memoryGB)) \(ultra.memoryType). Dies sort into Ultra, Standard and Lite parts."

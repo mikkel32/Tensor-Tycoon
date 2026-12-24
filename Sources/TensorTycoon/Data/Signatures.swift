@@ -3,7 +3,7 @@ import Foundation
 /// Your lab's signature secret: a proprietary research programme only you have, live from the first day of any era.
 /// It grows through five levels as you pour research into it, and levels 3 and 5 unlock capstone abilities.
 enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
-    case cortex, oracle, ouroboros, lodestar, mirror, forge, atlas, keel, antenna, manifold, fabric
+    case cortex, oracle, ouroboros, lodestar, mirror, forge, atlas, keel, antenna, manifold, fabric, commons, artisan, codesign
 
     var id: String { rawValue }
 
@@ -20,6 +20,9 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
         case .antenna: "Xeno Resonance"
         case .manifold: "Stiefel Manifold Engine"
         case .fabric: "Optical Disaggregation Fabric"
+        case .commons: "Open-Weights Commons"
+        case .artisan: "Distillation Craft"
+        case .codesign: "Silicon Co-Design"
         }
     }
 
@@ -39,6 +42,9 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
         case .antenna: "dot.radiowaves.left.and.right"
         case .manifold: "function"
         case .fabric: "point.3.connected.trianglepath.dotted"
+        case .commons: "arrow.triangle.branch"
+        case .artisan: "flask.fill"
+        case .codesign: "cpu.fill"
         }
     }
 
@@ -55,6 +61,9 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
         case .antenna: "A strange knack for hearing what alien designs are trying to say."
         case .manifold: "Post-AdamW geometry: orthogonalised updates along curved weight manifolds."
         case .fabric: "Photonic KV interconnects splitting prefill and decode at line rate."
+        case .commons: "Ship open weights and let the whole world debug, extend and amplify your lab."
+        case .artisan: "Surgical teacher-to-student compression: frontier punch in tiny, blisteringly fast models."
+        case .codesign: "Draw the loss function and the silicon reticle on the same whiteboard."
         }
     }
 
@@ -82,6 +91,12 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
             "A closed-form Riemannian optimizer that constrains every matrix update to its natural spectral manifold. Zero gradient blow-ups and dramatic sample efficiency on post-AdamW runs."
         case .fabric:
             "A silicon-photonics serving fabric built to stream compressed KV blocks between compute-dense prefill racks and ultra-wideband decode engines with near-zero tail latency."
+        case .commons:
+            "A founding pact to publish weights, evals and recipes in the open. Community researchers file bugs before your rivals see them, and developers adopt you by default — though rivals can distil what you publish."
+        case .artisan:
+            "A small-lab discipline obsessed with information density: every teacher run is harvested into lean, ultra-fast student models that slash serving bills and think in half the tokens."
+        case .codesign:
+            "Kernel hackers, architecture theorists and chip designers working as one table. Every precision format and sparsity pattern is shaped around the exact die you plan to tape out."
         }
     }
 
@@ -99,6 +114,9 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
         case .antenna: [.insight(0.2), .legibility(0.04)]
         case .manifold: [.algo(0.05), .muonAlgo(0.03), .stability(0.08)]
         case .fabric: [.throughput(0.10), .tps(0.12), .kvMemory(0.06), .scaleOut(0.05)]
+        case .commons: [.rp(0.14), .bugGuard(0.08), .dataAlgo(0.02), .consumerDemand(0.03), .apiDemand(0.025), .distillGuard(-0.06)]
+        case .artisan: [.distill(0.08), .thinkingEfficiency(0.07), .tps(0.10), .postTrainCost(0.06), .skill(.code, 0.02)]
+        case .codesign: [.chipDesign(0.10), .mfu(0.025), .scaleOut(0.05), .kvMemory(0.04)]
         }
     }
 
@@ -116,6 +134,9 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
         case .antenna: []
         case .manifold: [.mfu(0.03)]
         case .fabric: [.tps(0.15)]
+        case .commons: [.safety(4), .contaminationGuard(0.18)]
+        case .artisan: [.throughput(0.15), .kvMemory(0.08)]
+        case .codesign: [.throughput(0.14), .failureCost(0.12)]
         }
     }
 
@@ -133,6 +154,9 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
         case .antenna: [.legibility(0.1)]
         case .manifold: [.algo(0.13)]
         case .fabric: [.throughput(0.20)]
+        case .commons: [.rp(0.25), .enterpriseDemand(0.08)]
+        case .artisan: [.distill(0.20), .tps(0.25), .skill(.reasoning, 0.05)]
+        case .codesign: [.mfu(0.05), .chipDesign(0.20), .algo(0.06)]
         }
     }
 
@@ -150,6 +174,9 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
         case .antenna: "Alien search works with a model a step below the frontier."
         case .manifold: "Zero loss spikes on Muon and Muon² runs, plus +3 pts MFU."
         case .fabric: "Disaggregated prefill/decode gains +12% extra capacity and +15% faster decode."
+        case .commons: "Many-eyes auditing: +4 safety and −18% benchmark contamination incidents."
+        case .artisan: "Pocket frontier: +15% serving throughput and −8% KV-cache memory."
+        case .codesign: "Taped-out synergy: +14% serving throughput and −12% hardware failure downtime."
         }
     }
 
@@ -167,6 +194,9 @@ enum SignatureSecret: String, CaseIterable, Identifiable, Codable, Sendable {
         case .antenna: "+10 legibility, and every alien discovery arrives one generation stronger."
         case .manifold: "Full geometric preconditioning: another ×1.35 effective compute on every run."
         case .fabric: "Optical KV routing: +20% serving capacity and +20% decode speed across every model."
+        case .commons: "Global commons flywheel: +25% research speed and +8% enterprise deal flow."
+        case .artisan: "Zero-waste distillation: +20% closer student transfer, +25% decode speed and +0.05 reasoning."
+        case .codesign: "Unified reticle-to-loss stack: +5 pts MFU, +20% custom-chip efficiency and +0.06 log effective compute."
         }
     }
 

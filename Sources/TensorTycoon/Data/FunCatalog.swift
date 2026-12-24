@@ -37,6 +37,8 @@ struct ContestDef: Identifiable, Sendable {
     let task: String
     let grandGoal: String
     let symbol: String
+    /// Base purse for the Indie & Efficiency Track (era-scaled within $75K–$250K).
+    var indieBasePurse: Double = 100_000
 
     /// A photo for this (fictional) challenge: robots for the robotics one, a stage for the rest.
     var image: String { ImagePicker.pick(domain == .robotics ? .robotics : .events, seed: id) }
@@ -110,25 +112,25 @@ enum FunCatalog {
     static let contests: [ContestDef] = [
         ContestDef(id: "turing", name: "Turing Showdown", domain: .social, month: 3, day: 14, opens: 2021, purse: 100_000, grandPrize: 1_000_000,
                    bar: 170, barStep: 40, task: "A live debate against a human champion, judged by an audience that doesn't know which side is the machine.",
-                   grandGoal: "Win the audience vote by a landslide", symbol: "person.2.wave.2.fill"),
+                   grandGoal: "Win the audience vote by a landslide", symbol: "person.2.wave.2.fill", indieBasePurse: 75_000),
         ContestDef(id: "euler", name: "Euler Medal", domain: .math, month: 7, day: 18, opens: 2019, purse: 200_000, grandPrize: 1_500_000,
                    bar: 160, barStep: 40, task: "This year's olympiad paper under exam rules, with the proofs marked by the same graders as the students.",
-                   grandGoal: "Score a perfect paper", symbol: "function"),
+                   grandGoal: "Score a perfect paper", symbol: "function", indieBasePurse: 120_000),
         ContestDef(id: "codeolympiad", name: "Open Code Olympiad", domain: .coding, month: 8, day: 21, opens: 2018, purse: 150_000, grandPrize: 1_000_000,
                    bar: 158, barStep: 40, task: "Six hours, ten problems and a judge that doesn't care how confident the code sounds.",
-                   grandGoal: "Outscore every human finalist", symbol: "chevron.left.forwardslash.chevron.right"),
+                   grandGoal: "Outscore every human finalist", symbol: "chevron.left.forwardslash.chevron.right", indieBasePurse: 100_000),
         ContestDef(id: "longhaul", name: "Long Haul", domain: .agents, month: 9, day: 24, opens: 2024, purse: 250_000, grandPrize: 2_000_000,
                    bar: 190, barStep: 40, task: "Run a small online shop for 30 days on a $1,000 float with no human help.",
-                   grandGoal: "Turn the float into $100,000", symbol: "figure.walk.motion"),
+                   grandGoal: "Turn the float into $100,000", symbol: "figure.walk.motion", indieBasePurse: 150_000),
         ContestDef(id: "kitchen", name: "Kitchen Robot Challenge", domain: .robotics, month: 11, day: 5, opens: 2024, purse: 250_000, grandPrize: 3_000_000,
                    bar: 175, barStep: 40, task: "Make breakfast in a stranger's kitchen: find the eggs, work the stove, wash up.",
-                   grandGoal: "Cook a breakfast the judges would pay for", symbol: "frying.pan.fill"),
+                   grandGoal: "Cook a breakfast the judges would pay for", symbol: "frying.pan.fill", indieBasePurse: 150_000),
         ContestDef(id: "abstraction", name: "Abstraction Prize", domain: .reasoning, month: 12, day: 2, opens: 2019, purse: 300_000, grandPrize: 2_500_000,
                    bar: 185, barStep: 40, task: "Grid puzzles no model has seen, each solvable by a curious ten-year-old.",
-                   grandGoal: "Beat the average human on the private set", symbol: "square.grid.3x3.fill"),
+                   grandGoal: "Beat the average human on the private set", symbol: "square.grid.3x3.fill", indieBasePurse: 175_000),
         ContestDef(id: "discovery", name: "Discovery Cup", domain: .science, month: 2, day: 20, opens: 2025, purse: 500_000, grandPrize: 5_000_000,
                    bar: 200, barStep: 40, task: "Propose an experiment, run it in a robot lab and report a real finding.",
-                   grandGoal: "Make a finding a top journal would publish", symbol: "atom"),
+                   grandGoal: "Make a finding a top journal would publish", symbol: "atom", indieBasePurse: 250_000),
     ]
 
     static let contestByID: [String: ContestDef] = Dictionary(uniqueKeysWithValues: contests.map { ($0.id, $0) })

@@ -216,6 +216,7 @@ private struct CountryDetails: View {
         let us = country.id == "us"
         let grants = country.expectedGrantsAtStart(year)
         let contracts = PowerKind.allCases.filter { k in k.locations?.contains(country.homeLocation) ?? false }
+        let affinityIDs = Array(Set((country.affinities + city.affinities).map(\.product))).sorted()
         VStack(alignment: .leading, spacing: 12) {
             Text(country.overview).font(.caption).fixedSize(horizontal: false, vertical: true)
             CountryPhotoStrip(keys: ImagePicker.countryPhotos(country: country.id, city: city.id, skyline: city.image))
@@ -285,7 +286,7 @@ private struct CountryDetails: View {
                         }
                     }
                 }
-                ForEach(Array(Set((country.affinities + city.affinities).map(\.product))).sorted(), id: \.self) { id in
+                ForEach(affinityIDs, id: \.self) { id in
                     Label("Partners give \(ProductLines.name(id)) a head start", systemImage: "gearshape.2.fill").font(.caption)
                 }
             }
@@ -410,6 +411,10 @@ private struct CountryComparison: View {
     var body: some View {
         let rows: [(HQCountry, HQCity)] = CountryCatalog.all.flatMap { c in c.cities.map { (c, $0) } }
         let ms = metrics
+        let bests: [Double?] = ms.map { m in
+            let vals = rows.map { m.value($0.0, $0.1) }
+            return m.lower ? vals.min() : vals.max()
+        }
         ScrollView(.horizontal) {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
                 GridRow {
@@ -426,7 +431,7 @@ private struct CountryComparison: View {
                     GridRow {
                         Button { choose(c.id, city.id) } label: {
                             HStack(spacing: 6) {
-                                FlagView(id: c.id).frame(width: 21, height: 14)
+                                FlagView(id: c.id).equatable().frame(width: 21, height: 14)
                                 Text(city.name).font(.caption.weight(picked ? .bold : .regular)).lineLimit(1)
                                 if picked { Image(systemName: "checkmark.circle.fill").font(.caption2).foregroundStyle(Color.accentColor).accessibilityLabel("Selected") }
                             }
@@ -437,9 +442,7 @@ private struct CountryComparison: View {
                         .buttonStyle(.plain)
                         ForEach(ms.indices, id: \.self) { i in
                             let m = ms[i]
-                            let values = rows.map { m.value($0.0, $0.1) }
-                            let best = m.lower ? values.min() : values.max()
-                            let isBest = m.value(c, city) == best
+                            let isBest = m.value(c, city) == bests[i]
                             HStack(spacing: 2) {
                                 if isBest { Image(systemName: Tone.good.symbol).font(.caption2).foregroundStyle(Theme.good).accessibilityLabel("Best") }
                                 Text(m.text(c, city)).font(.caption.monospacedDigit().weight(isBest ? .bold : .regular))
@@ -563,12 +566,13 @@ private enum CountryText {
         return t
     }
 
-    static func satellite(_ s: GameState, _ o: SatelliteOffice, staff: Int) -> String {
+    static func satellite(_ s: GameState, _ o: SatelliteOffice, staff: Int, candidates: Int? = nil) -> String {
         let c = CountryCatalog.get(o.country)
         let key = o.id.uuidString
         let rent = Double(o.seats) * HQ.seatRent(country: o.country, city: o.city)
         var t = "\(staff)/\(o.seats) desks · pay ×" + Fmt.trim(c.pay(c.city(o.city)), 2) + " · rent " + Fmt.money(rent) + "/mo"
-        t += " · \(s.candidates.filter { $0.office == key }.count) candidates"
+        let count = candidates ?? s.candidates.filter { $0.office == key }.count
+        t += " · \(count) candidates"
         if o.country != s.hqCountry { t += " · outside the home R&D relief" }
         return t
     }
@@ -608,7 +612,7 @@ private enum CountryText {
 // MARK: - Flags
 
 /// Drawn national flags (simplified proportions), so they look the same everywhere.
-struct FlagView: View {
+struct FlagView: View, Equatable {
     let id: String
 
     var body: some View {
@@ -631,28 +635,25 @@ struct FlagView: View {
     }
 
     private var denmark: some View {
-        GeometryReader { g in
-            let w = g.size.width, h = g.size.height, bar = h * 0.14
-            ZStack(alignment: .topLeading) {
-                Color(red: 0.78, green: 0.06, blue: 0.18)
-                Rectangle().fill(.white).frame(width: w, height: bar).offset(y: (h - bar) / 2)
-                Rectangle().fill(.white).frame(width: bar, height: h).offset(x: w * 0.36 - bar / 2)
-            }
+        Canvas { ctx, size in
+            let w = size.width, h = size.height, bar = h * 0.14
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(red: 0.78, green: 0.06, blue: 0.18)))
+            ctx.fill(Path(CGRect(x: 0, y: (h - bar) / 2, width: w, height: bar)), with: .color(.white))
+            ctx.fill(Path(CGRect(x: w * 0.36 - bar / 2, y: 0, width: bar, height: h)), with: .color(.white))
         }
     }
 
     private var usa: some View {
-        GeometryReader { g in
-            let w = g.size.width, h = g.size.height
-            ZStack(alignment: .topLeading) {
-                VStack(spacing: 0) {
-                    ForEach(0..<7, id: \.self) { i in
-                        Color(red: 0.7, green: 0.13, blue: 0.2).frame(height: h / 13)
-                        if i < 6 { Color.white.frame(height: h / 13) }
-                    }
-                }
-                Color(red: 0.24, green: 0.23, blue: 0.43).frame(width: w * 0.4, height: h * 7 / 13)
+        Canvas { ctx, size in
+            let w = size.width, h = size.height
+            let stripeH = h / 13
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.white))
+            var redStripes = Path()
+            for i in 0..<7 {
+                redStripes.addRect(CGRect(x: 0, y: CGFloat(i * 2) * stripeH, width: w, height: stripeH))
             }
+            ctx.fill(redStripes, with: .color(Color(red: 0.7, green: 0.13, blue: 0.2)))
+            ctx.fill(Path(CGRect(x: 0, y: 0, width: w * 0.4, height: stripeH * 7)), with: .color(Color(red: 0.24, green: 0.23, blue: 0.43)))
         }
     }
 }
@@ -668,7 +669,7 @@ struct HQSummaryLine: View {
         let city = HQ.city(state)
         if !HQ.isDefault(state) {
             HStack(spacing: 6) {
-                FlagView(id: c.id).frame(width: 18, height: 12)
+                FlagView(id: c.id).equatable().frame(width: 18, height: 12)
                 Text(CountryText.summary(state, c, city))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
@@ -698,27 +699,31 @@ struct SatelliteOfficesCard: View {
             if s.hq.satellites.isEmpty {
                 Text("No satellite offices yet.").font(.callout).foregroundStyle(.secondary)
             }
-            ForEach(s.hq.satellites) { o in
-                let key = o.id.uuidString
-                let c = CountryCatalog.get(o.country)
-                let staff = HQ.staffCount(s, office: key)
-                HStack(spacing: 8) {
-                    FlagView(id: c.id).frame(width: 21, height: 14)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(c.city(o.city).name), \(c.name)").font(.callout.weight(.semibold))
-                        Text(CountryText.satellite(s, o, staff: staff))
-                            .font(.caption).foregroundStyle(.secondary)
-                        Meter(value: Double(staff) / Double(max(1, o.seats)), tint: staff >= o.seats ? Theme.warning : Theme.good, height: 4)
+            let candidatesByOffice = Dictionary(grouping: s.candidates, by: \.office).mapValues(\.count)
+            let staffByOffice = Dictionary(grouping: s.employees, by: \.office).mapValues(\.count)
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(s.hq.satellites) { o in
+                    let key = o.id.uuidString
+                    let c = CountryCatalog.get(o.country)
+                    let staff = staffByOffice[key] ?? 0
+                    HStack(spacing: 8) {
+                        FlagView(id: c.id).equatable().frame(width: 21, height: 14)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(c.city(o.city).name), \(c.name)").font(.callout.weight(.semibold))
+                            Text(CountryText.satellite(s, o, staff: staff, candidates: candidatesByOffice[key] ?? 0))
+                                .font(.caption).foregroundStyle(.secondary)
+                            Meter(value: Double(staff) / Double(max(1, o.seats)), tint: staff >= o.seats ? Theme.warning : Theme.good, height: 4)
+                        }
+                        Spacer()
+                        Button("+\(HQ.satelliteStep) desks (\(Fmt.money(HQ.satelliteExpandCost(o))))") {
+                            store.act("Office expanded") { $0.expandSatellite(o.id) }
+                        }
+                        .font(.caption)
+                        .disabled(o.seats >= HQ.satelliteMaxSeats)
+                        Button("Close…") { closing = o }   // 3.9: asks first
+                            .buttonStyle(.borderless).font(.caption)
+                            .help(staff > 0 ? "Lets the \(staff) people there go with severance." : "Hands the desks back.")
                     }
-                    Spacer()
-                    Button("+\(HQ.satelliteStep) desks (\(Fmt.money(HQ.satelliteExpandCost(o))))") {
-                        store.act("Office expanded") { $0.expandSatellite(o.id) }
-                    }
-                    .font(.caption)
-                    .disabled(o.seats >= HQ.satelliteMaxSeats)
-                    Button("Close…") { closing = o }   // 3.9: asks first
-                        .buttonStyle(.borderless).font(.caption)
-                        .help(staff > 0 ? "Lets the \(staff) people there go with severance." : "Hands the desks back.")
                 }
             }
             if let chosen {
@@ -771,8 +776,11 @@ struct NationalPartnershipsCard: View {
     var body: some View {
         let s = state
         let all: [(HQCountry, HQCity)] = CountryCatalog.all.flatMap { c in c.cities.map { (c, $0) } }
+        let hiredKeys: Set<String> = Set(
+            ["\(s.hqCountry)|\(s.hqCity)"] + s.hq.satellites.map { "\($0.country)|\($0.city)" }
+        )
         // 3.9: cities you hire in first; a chair anywhere else does nothing for hiring.
-        let cities = all.filter { CountryText.hiresIn(s, country: $0.0.id, city: $0.1.id) } + all.filter { !CountryText.hiresIn(s, country: $0.0.id, city: $0.1.id) }
+        let cities = all.filter { hiredKeys.contains("\($0.0.id)|\($0.1.id)") } + all.filter { !hiredKeys.contains("\($0.0.id)|\($0.1.id)") }
         let key = place.isEmpty ? "\(s.hqCountry)|\(s.hqCity)" : place
         let parts = key.split(separator: "|").map(String.init)
         let chosen = cities.first { $0.0.id == parts.first && $0.1.id == parts.last } ?? cities[0]
@@ -801,13 +809,14 @@ struct NationalPartnershipsCard: View {
             .pickerStyle(.segmented)
             Picker("Where", selection: Binding(get: { key }, set: { place = $0 })) {
                 ForEach(cities.indices, id: \.self) { i in
-                    let yours = CountryText.hiresIn(s, country: cities[i].0.id, city: cities[i].1.id)
-                    Text("\(cities[i].1.name), \(cities[i].0.name)\(yours ? " (you hire here)" : "")").tag("\(cities[i].0.id)|\(cities[i].1.id)")
+                    let cityKey = "\(cities[i].0.id)|\(cities[i].1.id)"
+                    let yours = hiredKeys.contains(cityKey)
+                    Text("\(cities[i].1.name), \(cities[i].0.name)\(yours ? " (you hire here)" : "")").tag(cityKey)
                 }
             }
             .frame(maxWidth: 340)
             Text(kind.effect).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if kind == .universityChair && !CountryText.hiresIn(s, country: chosen.0.id, city: chosen.1.id) {
+            if kind == .universityChair && !hiredKeys.contains("\(chosen.0.id)|\(chosen.1.id)") {
                 ToneLabel(text: "You have no office in \(chosen.1.name), so the bigger candidate pool and skill bonus won't reach you until you open one there. The standing and the January review push still count.",
                           tone: .warning, font: .caption)
                     .fixedSize(horizontal: false, vertical: true)

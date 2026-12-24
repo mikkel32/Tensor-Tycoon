@@ -24,6 +24,7 @@ enum Recipe: String, CaseIterable, Identifiable {
     case moe = "Frontier MoE"
     case reasoning = "Reasoning model"
     case finetune = "Fine-tune open model"
+    case boutiqueLora = "Boutique LoRA"
 
     var id: String { rawValue }
 
@@ -35,6 +36,7 @@ enum Recipe: String, CaseIterable, Identifiable {
         case .moe: "square.stack.3d.up.fill"
         case .reasoning: "lightbulb.max.fill"
         case .finetune: "wand.and.stars"
+        case .boutiqueLora: "wand.and.rays"
         }
     }
 
@@ -46,6 +48,7 @@ enum Recipe: String, CaseIterable, Identifiable {
         case .moe: .purple
         case .reasoning: .pink
         case .finetune: .green
+        case .boutiqueLora: .mint
         }
     }
 
@@ -57,6 +60,7 @@ enum Recipe: String, CaseIterable, Identifiable {
         case .moe: "Sparse experts + your best optimizer and attention. DeepSeek-V3-style efficiency."
         case .reasoning: "Chat + preference tuning + heavy reasoning RL + tools. Math and coding beast."
         case .finetune: "The best open-weights model that fits your chips, made yours in ~10 days."
+        case .boutiqueLora: "Small-GPU specialist fine-tune on an open base. Targets one domain for upside without pre-training cost."
         }
     }
 }
@@ -250,6 +254,7 @@ struct ModelLabView: View {
     @ViewBuilder
     private func blueprintStrip(_ s: GameState) -> some View {
         let selected = selectedBlueprintID.flatMap { id in s.blueprints.first(where: { $0.id == id }) }
+        let sortedBlueprints = s.blueprints.sorted(by: { $0.name < $1.name })
         Card {
             HStack(spacing: 12) {
                 Image(systemName: "shippingbox.and.arrow.backward.fill").font(.title2).foregroundStyle(.indigo)
@@ -261,11 +266,11 @@ struct ModelLabView: View {
                 }
                 Spacer()
                 Menu("Load blueprint") {
-                    ForEach(s.blueprints.sorted(by: { $0.name < $1.name })) { bp in
+                    ForEach(sortedBlueprints) { bp in
                         Button("\(bp.name) · \(Fmt.params(bp.design.paramsB))") { loadBlueprint(bp) }
                     }
                 }
-                .disabled(s.blueprints.isEmpty)
+                .disabled(sortedBlueprints.isEmpty)
                 Button("Save current as blueprint") { editingBlueprint = .draft(design: design, date: s.date) }
                 if var selected {
                     Button("Update from current form") {
@@ -300,10 +305,11 @@ struct ModelLabView: View {
     // MARK: Recipes
 
     private func recipeStrip(_ s: GameState, _ b: ResearchBonuses) -> some View {
-        ScrollView(.horizontal) {
+        let hasOpenModels = !Physics.openModels(s).isEmpty
+        return ScrollView(.horizontal) {
             HStack(spacing: 10) {
                 ForEach(Recipe.allCases) { r in
-                    let locked = (r == .moe && !b.has(.moe)) || (r == .reasoning && !b.has(.reasoning)) || (r == .finetune && Physics.openModels(s).isEmpty)
+                    let locked = (r == .moe && !b.has(.moe)) || (r == .reasoning && !b.has(.reasoning)) || ((r == .finetune || r == .boutiqueLora) && !hasOpenModels)
                     Button { apply(r, s) } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
@@ -425,6 +431,20 @@ struct ModelLabView: View {
             }
             lr = .conservative
             interval = 0.25
+        case .boutiqueLora:
+            design.chips = max(1, min(usable(design.accelID), 16))
+            guard pickFinetuneBase(s) else {
+                store.show("No open model fits your cluster's memory. Rent bigger chips or research model parallelism.", error: true)
+                return
+            }
+            design.objective = .coding
+            design.dataMix = .code
+            design.instruct = b.has(.chat)
+            design.rlhf = false
+            design.tokensT = clamp(design.tokensT, 0.005, 0.03)
+            lr = .conservative
+            interval = 0.25
+            note = "Coding specialist focus enabled for domain-adaptation boost."
         }
         store.show("Recipe applied: \(r.rawValue)" + (note.map { ". \($0)" } ?? ""))
     }
@@ -495,6 +515,7 @@ struct ModelLabView: View {
                         }
                         Text("Download open weights and fine-tune on your data. Cheap and fast, but less differentiated.").font(.caption).foregroundStyle(.secondary)
                     }
+                    finetuneSpecialistCallout(s)
                 case .distill:
                     if !b.has(.distillation) {
                         Label("Research Knowledge Distillation to unlock.", systemImage: "lock.fill").font(.caption).foregroundStyle(.orange)
@@ -579,6 +600,8 @@ struct ModelLabView: View {
                         Text("8K").tag(8)
                         Text("32K").tag(32).disabled(!b.has(.context32k))
                         Text("128K").tag(128).disabled(!b.has(.context128k))
+                        Text("256K").tag(256).disabled(!b.has(.context128k))
+                        Text("512K").tag(512).disabled(!b.has(.context1m))
                         Text("1M").tag(1000).disabled(!b.has(.context1m))
                     }
                     .pickerStyle(.segmented)
@@ -613,7 +636,7 @@ struct ModelLabView: View {
                     }
                     let avail = Physics.uniqueTokensT(design, state: s)   // 3.6: includes held datasets
                     Text("Unique data available: \(Fmt.tokens(avail)) — more on the Training Data page").font(.caption)
-                        .foregroundStyle(design.tokensT > avail * 4 && design.mode == .scratch ? .orange : .secondary)
+                        .foregroundStyle(design.tokensT > avail * 4 && design.mode == .scratch ? Color.orange : Color.secondary)
                     LabeledPicker(title: "Mixture", selection: $design.dataMix, options: DataMix.allCases, enabled: { _ in true })
                     Text(design.dataMix.detail).font(.caption).foregroundStyle(.secondary)
                     if advanced {
@@ -628,7 +651,7 @@ struct ModelLabView: View {
                             Slider(value: $design.syntheticShare, in: 0...0.5, step: 0.05)
                                 .accessibilityLabel("Synthetic share").accessibilityValue("\(Int(design.syntheticShare * 100)) percent")
                             Text("\(Int(design.syntheticShare * 100))%").monospacedDigit().frame(width: 40, alignment: .trailing)
-                                .foregroundStyle(design.syntheticShare > 0.3 ? .orange : .primary)
+                                .foregroundStyle(design.syntheticShare > 0.3 ? Color.orange : Color.primary)
                         }
                     }
                     DataPlanPanel(design: design, state: s)   // 3.6: data economy
@@ -765,6 +788,48 @@ struct ModelLabView: View {
 
     // MARK: Helpers
 
+    /// Inline LoRA & specialist domain trade-off callout shown when `design.mode == .finetune`.
+    @ViewBuilder
+    private func finetuneSpecialistCallout(_ s: GameState) -> some View {
+        let hasLora = s.researched.contains("lora")
+        let hasMultiLora = s.researched.contains("multi_lora")
+        let hasDistillTrait = s.traits.distill > 0
+        let taxRemoved = hasLora || hasDistillTrait
+        let targeted = design.dataMix != .balanced || design.objective != .general
+        let boost = targeted ? min(0.10, 0.04 + (hasLora ? 0.02 : 0) + (hasMultiLora ? 0.02 : 0) + min(0.02, max(0, s.traits.distill) * 0.2)) : 0
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: hasLora ? "checkmark.seal.fill" : "sparkles").foregroundStyle(hasLora ? .green : .mint)
+                Text(taxRemoved ? "Zero general-capability tax" : "LoRA / specialist fine-tuning").font(.caption.weight(.semibold))
+                Spacer()
+                if targeted {
+                    Pill(text: "+\(Fmt.trim(boost, 2)) domain", color: .mint)
+                }
+            }
+            Text(taxRemoved
+                 ? "Your \(hasLora ? "LoRA & QLoRA research" : "distillation trait") removes the −0.02 general penalty on open-weights fine-tunes."
+                 : "Without LoRA & QLoRA (or a distillation trait), open-weights fine-tunes carry a −0.02 general-capability tax.")
+                .font(.caption2).foregroundStyle(.secondary)
+            Text(targeted
+                 ? "Specialist boost active (+\(Fmt.trim(boost, 2)) on targeted skills\(hasMultiLora ? ", with Multi-LoRA bonus" : "")). Pick a non-General objective or focused data mix to target the skills that matter."
+                 : "Pick a non-General objective above or a focused data mix below to earn a +0.04 to +0.10 specialist domain boost instead of a flat general run.")
+                .font(.caption2).foregroundStyle(targeted ? Color.primary : Color.orange)
+            LabeledPicker(title: "Data mix", selection: $design.dataMix, options: DataMix.allCases, enabled: { _ in true })
+                .font(.caption)
+            if !hasLora {
+                Button("Open Research for LoRA & QLoRA") {
+                    store.researchTab = .tree
+                    store.open(.research)
+                }
+                .buttonStyle(.link)
+                .font(.caption2)
+            }
+        }
+        .padding(10)
+        .background(Color.mint.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.inset))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(Color.mint.opacity(0.28), lineWidth: 0.7))
+    }
+
     /// 3.9: chips of a type a run can start on: idle plus leased out (starting recalls the leases, as the planner assumes).
     private func usable(_ accelID: String) -> Int {
         store.derived.free(accelID) + (store.game.leases[accelID] ?? 0)
@@ -799,7 +864,7 @@ struct ModelLabView: View {
         let now = Training.goodput(chips: chips, coverage: cov, state: s, bonuses: b, spares: design.spares)
         let full = Training.goodput(chips: chips, coverage: 1, state: s, bonuses: b, spares: design.spares)
         return HStack(spacing: 8) {
-            Image(systemName: "wrench.and.screwdriver.fill").foregroundStyle(cov >= 0.9 ? .green : (cov >= 0.5 ? .orange : .secondary))
+            Image(systemName: "wrench.and.screwdriver.fill").foregroundStyle(cov >= 0.9 ? Color.green : (cov >= 0.5 ? Color.orange : Color.secondary))
             VStack(alignment: .leading, spacing: 1) {
                 Text("Ops-agent coverage \(Fmt.pct(cov, decimals: 0)) · goodput \(Fmt.pct(now, decimals: 0))").font(.callout)
                 Text(full - now > 0.02 ? "Full coverage would reach \(Fmt.pct(full, decimals: 0)). A run needs one engineer-equivalent per 600 chips."
@@ -925,17 +990,26 @@ struct ForecastPanel: View {
         let b = derived.bonuses
         if let est = Physics.estimate(design, state: s, lr: lr, interval: interval) {
             let f = est.forecast
+            let adjF = adjusted(f)
             let known = b.has(.scalingLaws)
             let set = derived.indexSet
-            let band = ForecastEngine.indexBand(adjusted(f), design: design, set: set)
-            let top = derived.board.filter { $0.released && !$0.isPlayer }.map(\.index).max() ?? 0
-            let mine = derived.board.filter(\.isPlayer).map(\.index).max()
+            let band = ForecastEngine.indexBand(adjF, design: design, set: set)
+            let profile = ForecastEngine.profile(adjF, design: design, key: "pred")
+            let top = derived.board.reduce(0.0) { acc, e in (e.released && !e.isPlayer) ? max(acc, e.index) : acc }
+            let mine: Double? = {
+                var best: Double?
+                for e in derived.board where e.isPlayer {
+                    best = max(best ?? e.index, e.index)
+                }
+                return best
+            }()
             let tier = ForecastEngine.tier(index: band.mean, top: top)
             let comparable = RealModels.closest(index: band.mean, set: set)
             let days = est.days
             let advice = Training.goodputAdvice(chips: design.allChips, coverage: est.coverage, running: false, state: s, bonuses: b)
             let blocked = advice?.blocked ?? false
             let noBase = design.mode != .scratch && design.baseModelRef == nil   // 3.9: Start used to fail only after recalling leases
+            let postRisks = Training.postTrainingRisks(design, toy: est.toy, state: s)
             VStack(alignment: .leading, spacing: 14) {
                 Card {
                     CardHeader(title: "Forecast", symbol: "sparkles", subtitle: known ? "Scaling-law prediction · 80% interval" : "Research Neural Scaling Laws for real forecasts") {
@@ -950,23 +1024,24 @@ struct ForecastPanel: View {
                                 if let comparable {
                                     Text("Comparable to \(comparable.name) (\(comparable.lab), \(comparable.date.label))").font(.caption.weight(.semibold))
                                 }
-                                Text("Final loss ≈ \(String(format: "%.3f", f.finalLoss)) · task horizon ≈ \(BenchmarkCatalog.formatHorizon(BenchmarkCatalog.taskHorizonMinutes(ForecastEngine.profile(adjusted(f), design: design, key: "h"))))")
+                                Text("Final loss ≈ \(String(format: "%.3f", f.finalLoss)) · task horizon ≈ \(BenchmarkCatalog.formatHorizon(BenchmarkCatalog.taskHorizonMinutes(profile)))")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         BandStrip(low: band.low, mean: band.mean, high: band.high, top: top, mine: mine)
+                            .equatable()
                             .frame(height: 34)
                         DriverList(drivers: f.drivers, c: f.c)
                         ForEach(f.notes, id: \.self) { n in
                             Label(n, systemImage: n.hasPrefix("Scaling ladder validated") ? "checkmark.seal.fill" : "scope").font(.caption)
-                                .foregroundStyle(n.hasPrefix("Scaling ladder validated") ? .green : .secondary)
+                                .foregroundStyle(n.hasPrefix("Scaling ladder validated") ? Color.green : Color.secondary)
                         }
                         HStack(spacing: 14) {
                             Label("±\(Fmt.trim(f.sigma, 2)) uncertainty (×\(Fmt.trim(pow(10, f.sigma), 2)) effective compute)", systemImage: "plusminus.circle")
                             if est.toy {
                                 Label("Experiment-sized: no bugs or other mid-run incidents", systemImage: "checkmark.shield").foregroundStyle(.secondary)
                             } else {
-                                Label("\(Int(f.bugRisk * 100))% chance of a silent bug", systemImage: "ladybug").foregroundStyle(f.bugRisk > 0.2 ? .orange : .secondary)
+                                Label("\(Int(f.bugRisk * 100))% chance of a silent bug", systemImage: "ladybug").foregroundStyle(f.bugRisk > 0.2 ? Color.orange : Color.secondary)
                             }
                         }
                         .font(.caption)
@@ -978,14 +1053,14 @@ struct ForecastPanel: View {
                             .help("Five proxy runs at up to 2% of this compute. Halves the uncertainty, tunes hyperparameters and catches most bugs — like OpenAI did before GPT-4.")
                         }
                         DisclosureGroup("Benchmark predictions") {
-                            let p = ForecastEngine.profile(adjusted(f), design: design, key: "pred")
+                            let predRows = set.map { (bm: $0, score: $0.score(profile, noise: false)) }
                             VStack(spacing: 4) {
-                                ForEach(set) { bm in
+                                ForEach(predRows, id: \.bm.id) { row in
                                     HStack {
-                                        Image(systemName: bm.kind.symbol).font(.caption2).foregroundStyle(bm.kind.color).frame(width: 14)
-                                        Text(bm.name).font(.caption).frame(width: 160, alignment: .leading).lineLimit(1)
-                                        Meter(value: bm.score(p, noise: false) / 100, tint: bm.kind.color, height: 7)
-                                        Text(bm.format(bm.score(p, noise: false))).font(.caption.monospacedDigit()).frame(width: 52, alignment: .trailing)
+                                        Image(systemName: row.bm.kind.symbol).font(.caption2).foregroundStyle(row.bm.kind.color).frame(width: 14)
+                                        Text(row.bm.name).font(.caption).frame(width: 160, alignment: .leading).lineLimit(1)
+                                        Meter(value: row.score / 100, tint: row.bm.kind.color, height: 7)
+                                        Text(row.bm.format(row.score)).font(.caption.monospacedDigit()).frame(width: 52, alignment: .trailing)
                                     }
                                 }
                                 HStack {
@@ -1004,11 +1079,11 @@ struct ForecastPanel: View {
                     ForEach(f.penalties, id: \.self) { pen in
                         Label(pen, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
                     }
-                    ForEach(Training.postTrainingRisks(design, toy: est.toy, state: s), id: \.self) { risk in
+                    ForEach(postRisks, id: \.self) { risk in
                         Label(risk, systemImage: "exclamationmark.shield").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                if known { DesignDomainsCard(profile: ForecastEngine.profile(adjusted(f), design: design, key: "domains"), design: design, state: s) }   // 3.4
+                if known { DesignDomainsCard(profile: profile, design: design, state: s) }   // 3.4
 
                 Card {
                     CardHeader("Compute budget", symbol: "bolt.fill")
@@ -1113,7 +1188,7 @@ func tierColor(_ tier: String) -> Color {
 }
 
 /// The forecast interval on a 0–100 strip, with the world's best and your best marked.
-struct BandStrip: View {
+struct BandStrip: View, Equatable {
     let low: Double
     let mean: Double
     let high: Double
@@ -1121,29 +1196,46 @@ struct BandStrip: View {
     let mine: Double?
 
     var body: some View {
-        GeometryReader { g in
-            let w = g.size.width
+        Canvas { ctx, size in
+            let w = size.width
             let x: (Double) -> CGFloat = { v in w * CGFloat(clamp(v, 0, 100) / 100) }
-            ZStack(alignment: .topLeading) {
-                Capsule().fill(.quaternary).frame(height: 8).offset(y: 12)
-                Capsule().fill(LinearGradient(colors: [.indigo.opacity(0.35), .indigo, .indigo.opacity(0.35)], startPoint: .leading, endPoint: .trailing))
-                    .frame(width: max(6, x(high) - x(low)), height: 8)
-                    .offset(x: x(low), y: 12)
-                Circle().fill(.indigo).frame(width: 14, height: 14).overlay(Circle().strokeBorder(.white, lineWidth: 2))
-                    .position(x: x(mean), y: 16)
-                marker(x: x(top), label: "World #1 \(Fmt.score(top))", color: .orange)
-                if let mine { marker(x: x(mine), label: "Your best \(Fmt.score(mine))", color: .green, below: true) }
+            let trackY: CGFloat = 13
+            let trackH: CGFloat = 8
+            ctx.fill(Path(roundedRect: CGRect(x: 0, y: trackY, width: w, height: trackH), cornerRadius: trackH / 2),
+                     with: .color(Color.secondary.opacity(0.22)))
+            let loX = x(low)
+            let hiX = x(high)
+            let bandW = max(6, hiX - loX)
+            ctx.fill(Path(roundedRect: CGRect(x: loX, y: trackY, width: bandW, height: trackH), cornerRadius: trackH / 2),
+                     with: .linearGradient(
+                         Gradient(colors: [.indigo.opacity(0.35), .indigo, .indigo.opacity(0.35)]),
+                         startPoint: CGPoint(x: loX, y: trackY + trackH / 2),
+                         endPoint: CGPoint(x: loX + bandW, y: trackY + trackH / 2)
+                     ))
+            Self.drawMarker(x: x(top), label: "World #1 \(Fmt.score(top))", color: .orange, below: false, in: &ctx, size: size)
+            if let mine {
+                Self.drawMarker(x: x(mine), label: "Your best \(Fmt.score(mine))", color: .green, below: true, in: &ctx, size: size)
             }
+            let meanX = x(mean)
+            let dotRect = CGRect(x: meanX - 6, y: 11, width: 12, height: 12)
+            ctx.fill(Path(ellipseIn: dotRect), with: .color(.indigo))
+            ctx.stroke(Path(ellipseIn: dotRect), with: .color(.white), lineWidth: 2)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Forecast band \(Fmt.score(low)) to \(Fmt.score(high)), mean \(Fmt.score(mean))")
     }
 
-    private func marker(x: CGFloat, label: String, color: Color, below: Bool = false) -> some View {
-        VStack(spacing: 1) {
-            if !below { Text(label).font(.system(size: 9, weight: .semibold)).foregroundStyle(color).fixedSize() }
-            Rectangle().fill(color).frame(width: 2, height: 14)
-            if below { Text(label).font(.system(size: 9, weight: .semibold)).foregroundStyle(color).fixedSize() }
+    private static func drawMarker(x: CGFloat, label: String, color: Color, below: Bool, in ctx: inout GraphicsContext, size: CGSize) {
+        let resolved = ctx.resolve(Text(label).font(.system(size: 9, weight: .semibold)).foregroundStyle(color))
+        let halfW = resolved.measure(in: CGSize(width: size.width, height: 16)).width / 2
+        let textX = min(max(halfW, x), max(halfW, size.width - halfW))
+        if below {
+            ctx.fill(Path(CGRect(x: x - 1, y: 13, width: 2, height: 12)), with: .color(color))
+            ctx.draw(resolved, at: CGPoint(x: textX, y: size.height), anchor: .bottom)
+        } else {
+            ctx.draw(resolved, at: CGPoint(x: textX, y: 0), anchor: .top)
+            ctx.fill(Path(CGRect(x: x - 1, y: 11, width: 2, height: 12)), with: .color(color))
         }
-        .position(x: x, y: below ? 24 : 6)
     }
 }
 
@@ -1166,24 +1258,33 @@ struct DriverList: View {
                 HStack(spacing: 8) {
                     Text(d.name).font(.caption).frame(width: 190, alignment: .leading).lineLimit(1)
                         .help(d.detail)
-                    GeometryReader { g in
-                        let mid = g.size.width / 2
-                        let len = min(mid, CGFloat(abs(d.value)) / 0.6 * mid)
-                        Rectangle().fill(d.value >= 0 ? Color.green.gradient : Color.orange.gradient)
-                            .frame(width: max(2, len), height: 7)
-                            .offset(x: d.value >= 0 ? mid : mid - len, y: 3)
-                        Rectangle().fill(.quaternary).frame(width: 1, height: 13).offset(x: mid)
-                    }
-                    .frame(height: 13)
+                    DriverBar(value: d.value).equatable()
                     Text(d.kind == .skill ? "+\(Fmt.trim(d.value, 2))" : "×\(Fmt.trim(d.multiplier, d.multiplier < 10 ? 2 : 0))")
                         .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(d.value >= 0 ? .green : .orange)
+                        .foregroundStyle(d.value >= 0 ? Color.green : Color.orange)
                         .frame(width: 52, alignment: .trailing)
                 }
             }
         }
         .padding(10)
         .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
+    }
+}
+
+private struct DriverBar: View, Equatable {
+    let value: Double
+
+    var body: some View {
+        Canvas { ctx, size in
+            let mid = size.width / 2
+            let len = min(mid, CGFloat(abs(value)) / 0.6 * mid)
+            let rect = CGRect(x: value >= 0 ? mid : mid - len, y: 3, width: max(2, len), height: 7)
+            let tint: Color = value >= 0 ? .green : .orange
+            ctx.fill(Path(rect), with: .color(tint))
+            ctx.fill(Path(CGRect(x: mid, y: 0, width: 1, height: size.height)),
+                     with: .color(Color.secondary.opacity(0.3)))
+        }
+        .frame(height: 13)
     }
 }
 
@@ -1302,7 +1403,7 @@ struct FeatureToggle: View {
                     Text(title)
                     if !enabled { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary) }
                 }
-                Text(enabled ? detail : "Locked — research required").font(.caption).foregroundStyle(warning ? .orange : .secondary)
+                Text(enabled ? detail : "Locked — research required").font(.caption).foregroundStyle(warning ? Color.orange : Color.secondary)
             }
             Spacer()
             Toggle(title, isOn: $isOn)

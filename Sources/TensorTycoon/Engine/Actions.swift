@@ -847,12 +847,13 @@ extension GameState {
         guard let i = employees.firstIndex(where: { $0.id == id }) else { return "Not found." }
         let e = employees[i]
         if !canPromote(e) { return "\(e.name) needs a year here and skill 65+ to be promoted (once)." }
-        if !TalentTrait.promotions(e.role).contains(trait) { return "That isn't a path for a \(e.role.title.lowercased())." }
+        if !TalentTrait.promotionChoices(for: e.role).contains(trait) { return "That isn't a path for a \(e.role.title.lowercased())." }
         employees[i].trait = trait.rawValue
         employees[i].promoted = true
         employees[i].salary *= 1.2
         employees[i].skill = min(100, e.skill + 3)
         employees[i].morale = min(100, e.morale + 15)
+        Achievements.unlock(&self, "veteran_promoted")
         Sim.news(&self, "\(e.name) promoted: \(trait.title)", "\(trait.detail) Salary +20%.", .company, good: true)
         return nil
     }
@@ -861,6 +862,52 @@ extension GameState {
         guard let i = employees.firstIndex(where: { $0.id == id }) else { return }
         employees[i].salary *= 1.15
         employees[i].morale = min(100, employees[i].morale + 15)
+    }
+
+    mutating func upgradeGaragePower() -> String? {
+        guard let gi = sites.firstIndex(where: { $0.kind == .garage }) else { return "You no longer operate a garage." }
+        if garagePowerKW >= 16 || sites[gi].capacityKW >= 16 { return "Your garage circuit is already upgraded to 16 kW." }
+        let cost = 45_000.0
+        if cost > cash { return "Upgrading the garage circuit costs \(Fmt.money(cost)); you have \(Fmt.money(max(0, cash)))." }
+        cash -= cost
+        month.capex += cost
+        garagePowerKW = 16
+        sites[gi].capacityKW = 16
+        Achievements.unlock(&self, "garage_power_up")
+        Sim.news(&self, "Garage upgraded to 16 kW", "An electrician installed a dedicated 240 V subpanel (\(Fmt.money(cost))). Room for a serious starter rig.",
+                 .company, image: "garage", good: true)
+        return nil
+    }
+
+    mutating func respecCulturePerk(_ id: String) -> String? {
+        guard let p = CultureCatalog.byID[id] else { return "Unknown perk." }
+        guard perks.contains(id) else { return "\(p.name) isn't part of your culture." }
+        guard CultureCatalog.canRespec(p, perks: perks) else {
+            return "Respec higher-tier \(p.branch.rawValue) perks first."
+        }
+        let refund = CultureCatalog.respecRefund(perk: p)
+        perks.remove(id)
+        culturePoints += refund
+        cultureRespecCount += 1
+        Achievements.unlock(&self, "culture_respec")
+        Sim.news(&self, "Culture pivot: dropped \(p.name)",
+                 "Refunded \(refund) culture point\(refund == 1 ? "" : "s") (respec fee: \(CultureCatalog.respecCost)). Reinvest them on Strategy & Traits.",
+                 .company)
+        return nil
+    }
+
+    mutating func respecCultureBranch(_ branch: CultureBranch) -> String? {
+        let owned = CultureCatalog.all.filter { $0.branch == branch && perks.contains($0.id) }.sorted { $0.tier > $1.tier }
+        guard !owned.isEmpty else { return "No \(branch.rawValue) perks adopted." }
+        let refund = CultureCatalog.branchRespecRefund(branch, perks: perks)
+        for p in owned { perks.remove(p.id) }
+        culturePoints += refund
+        cultureRespecCount += 1
+        Achievements.unlock(&self, "culture_respec")
+        Sim.news(&self, "Culture pivot: reset \(branch.rawValue)",
+                 "Dropped \(owned.count) perk\(owned.count == 1 ? "" : "s") and refunded \(refund) culture point\(refund == 1 ? "" : "s") (respec fee: \(CultureCatalog.respecCost)).",
+                 .company)
+        return nil
     }
 
     mutating func upgradeOffice() -> String? {

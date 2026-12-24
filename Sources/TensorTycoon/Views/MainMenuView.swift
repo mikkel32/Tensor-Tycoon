@@ -16,14 +16,24 @@ struct MainMenuView: View {
         ZStack {
             Photo(key: "supercomputer", thumb: false)
                 .ignoresSafeArea()
-                .overlay(Color.black.opacity(0.55))
-                .overlay(LinearGradient(colors: [.black.opacity(0.2), .black.opacity(0.85)], startPoint: .top, endPoint: .bottom))
-                .blur(radius: 2)
+                .overlay(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black.opacity(0.45), location: 0.0),
+                            .init(color: .black.opacity(0.62), location: 0.45),
+                            .init(color: .black.opacity(0.90), location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .ignoresSafeArea()
+                )
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
                     header
                     UpdateBanner()
+                        .animation(.spring(duration: 0.4), value: updater.updateAvailable)
                     HStack(alignment: .top, spacing: 22) {
                         newCompanyCard
                         if !saves.isEmpty { continueCard.frame(width: 340) }
@@ -50,7 +60,6 @@ struct MainMenuView: View {
         } message: {
             Text("Its autosaves go too. You can restore the file from the Trash.")
         }
-        .animation(.spring(duration: 0.4), value: updater.updateAvailable)
     }
 
     private var header: some View {
@@ -176,9 +185,10 @@ struct MainMenuView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Home region").font(.subheadline.weight(.semibold))
                     if settings.hqCountry == "us" {
+                        let usLocations = LocationCatalog.all.filter { Region.us.locations.contains($0.id) }
                         // 3.4 overhaul: a US headquarters picks among US sites; elsewhere the garage follows the country.
                         Picker("Region", selection: $settings.locationID) {
-                            ForEach(LocationCatalog.all.filter { Region.us.locations.contains($0.id) }) { l in Text(l.name).tag(l.id) }
+                            ForEach(usLocations) { l in Text(l.name).tag(l.id) }
                         }
                         .labelsHidden()
                         .frame(maxWidth: 260)
@@ -200,6 +210,8 @@ struct MainMenuView: View {
             SignaturePicker(signature: $settings.signature)
 
             FoundingKitPicker(kit: $settings.kit, mode: $settings.kitMode, difficulty: settings.difficulty, allowMoney: settings.origin == .startup)   // 3.5
+
+            BuildSynergyPreview(doctrine: settings.doctrine, background: settings.background, kit: settings.kit)
 
             LegacyPerkPicker(perks: $settings.legacyPerks)   // 3.9: New Game+
 
@@ -254,31 +266,33 @@ struct MainMenuView: View {
     private var continueCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Continue").font(.title2.weight(.bold))
-            ForEach(saves) { save in
-                HStack {
-                    Button {
-                        store.load(save.url)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text(save.company).font(.headline)
-                                if save.over { Pill("Ended", tone: .bad) }
+            LazyVStack(alignment: .leading, spacing: 12) {
+                ForEach(saves) { save in
+                    HStack {
+                        Button {
+                            store.load(save.url)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack {
+                                    Text(save.company).font(.headline)
+                                    if save.over { Pill("Ended", tone: .bad) }
+                                }
+                                Text("\(save.date.gameShort) · \(Fmt.money(save.cash)) cash · \(Fmt.money(save.valuation)) valuation")
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
-                            Text("\(save.date.gameShort) · \(Fmt.money(save.cash)) cash · \(Fmt.money(save.valuation)) valuation")
-                                .font(.caption).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
+                        .buttonStyle(.bordered)
+                        Button {
+                            deleting = save
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Move save to Trash")
+                        .accessibilityLabel("Move save to Trash")
                     }
-                    .buttonStyle(.bordered)
-                    Button {
-                        deleting = save
-                    } label: {
-                        Image(systemName: "trash")
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Move save to Trash")
-                    .accessibilityLabel("Move save to Trash")
                 }
             }
         }
@@ -344,12 +358,12 @@ private struct TraitPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Lab doctrine").font(.subheadline.weight(.semibold))
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 8)], spacing: 8) {
                 ForEach(LabDoctrine.allCases) { d in
                     Button { doctrine = d } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Image(systemName: d.symbol).font(.title3).foregroundStyle(doctrine == d ? Color.accentColor : .secondary)
-                            Text(d.title).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                            Text(d.title).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -363,11 +377,26 @@ private struct TraitPicker: View {
             TraitSummary(title: doctrine.title, blurb: doctrine.tagline, pros: doctrine.pros, cons: doctrine.cons)
 
             Text("Your background").font(.subheadline.weight(.semibold)).padding(.top, 4)
-            Picker("Background", selection: $background) {
-                ForEach(FounderBackground.choosable) { b in Label(b.title, systemImage: b.symbol).tag(b) }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 8)], spacing: 8) {
+                ForEach(FounderBackground.choosable) { b in
+                    Button { background = b } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Image(systemName: b.symbol).font(.title3).foregroundStyle(background == b ? Color.accentColor : .secondary)
+                            Text(b.title).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
+                            Text(b.perks.prefix(2).joined(separator: " · "))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2, reservesSpace: true)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(background == b ? Color.accentColor.opacity(0.18) : Color.white.opacity(0.05), in: .rect(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(background == b ? Color.accentColor : .clear, lineWidth: 1.5))
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            .labelsHidden()
-            .frame(maxWidth: 320)
             TraitSummary(title: background.title, blurb: background.blurb, pros: background.perks, cons: [])
         }
     }
@@ -406,8 +435,9 @@ private struct SignaturePicker: View {
                 Text(signature.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(alignment: .top, spacing: 18) {
                     VStack(alignment: .leading, spacing: 2) {
+                        let perkLines = signature.perLevel.map { ResearchCatalog.describe($0) }
                         Text("Every level (1–5)").font(.caption.weight(.semibold))
-                        ForEach(signature.perLevel.map { ResearchCatalog.describe($0) }, id: \.self) { line in
+                        ForEach(perkLines, id: \.self) { line in
                             Label(line, systemImage: "plus.circle.fill").font(.caption).foregroundStyle(.green)
                         }
                     }
@@ -422,6 +452,81 @@ private struct SignaturePicker: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.white.opacity(0.04), in: .rect(cornerRadius: 10))
         }
+    }
+}
+
+private struct BuildSynergyPreview: View {
+    let doctrine: LabDoctrine
+    let background: FounderBackground
+    let kit: [String]
+
+    var body: some View {
+        let active = TraitSynergies.active(doctrine: doctrine, background: background, perks: [], kit: kit)
+        let nearMiss = TraitSynergies.nearMiss(doctrine: doctrine, background: background, perks: [], kit: kit)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Label("Build synergy preview", systemImage: "bolt.shield.fill")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if !active.isEmpty {
+                    Pill("\(active.count) unlocked on day 1", tone: .good)
+                } else if !nearMiss.isEmpty {
+                    Pill("\(nearMiss.count) almost unlocked", tone: .warning)
+                } else {
+                    Text("\(TraitSynergies.all.count) synergies available").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+
+            if !active.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 8)], spacing: 8) {
+                    ForEach(active) { syn in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Image(systemName: syn.symbol).foregroundStyle(Theme.good)
+                                Text(syn.name).font(.callout.weight(.semibold))
+                                Spacer()
+                                Pill("Active", tone: .good)
+                            }
+                            Text(syn.summary).font(.caption2).foregroundStyle(.primary)
+                        }
+                        .padding(9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.good.opacity(0.14), in: .rect(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.good.opacity(0.5), lineWidth: 1))
+                    }
+                }
+            }
+
+            if !nearMiss.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 8)], spacing: 8) {
+                    ForEach(nearMiss) { syn in
+                        let p = syn.progress(doctrine, background, [], kit)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Image(systemName: syn.symbol).foregroundStyle(.orange)
+                                Text(syn.name).font(.callout.weight(.semibold))
+                                Spacer()
+                                Text("\(p.met)/\(p.total)").font(.caption2.monospacedDigit().weight(.bold)).foregroundStyle(.orange)
+                            }
+                            Text(syn.requirements).font(.caption2).foregroundStyle(.secondary)
+                            Text("Unlocks: \(syn.summary)").font(.caption2).foregroundStyle(.tertiary)
+                        }
+                        .padding(9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.08), in: .rect(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.orange.opacity(0.35), lineWidth: 1))
+                    }
+                }
+            }
+
+            if active.isEmpty && nearMiss.isEmpty {
+                Text("Pair a matching doctrine, founder background and founding kit card — or unlock the final piece later via culture perks.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.05), in: .rect(cornerRadius: 12))
     }
 }
 

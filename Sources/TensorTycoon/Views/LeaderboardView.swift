@@ -39,7 +39,7 @@ struct LeaderboardView: View {
                     .frame(width: 430)
             }
             DomainRaceCard()   // 3.4: you vs the best rival, per capability domain
-            controls(filter)
+            controls(filter, set: set)
             if showLabs {
                 LabTable(lines: lines(labs, filter), leader: leader, now: s.date, colors: colors, expanded: $expanded)
             } else {
@@ -49,7 +49,7 @@ struct LeaderboardView: View {
         }
     }
 
-    private func controls(_ filter: Leaderboard.Filter) -> some View {
+    private func controls(_ filter: Leaderboard.Filter, set: [Benchmark]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 14) {
                 Picker("Show", selection: $showLabs) {
@@ -59,7 +59,7 @@ struct LeaderboardView: View {
                 .pickerStyle(.segmented)
                 .frame(width: 220)
                 Spacer()
-                sortPicker
+                sortPicker(set: set)
             }
             HStack(spacing: 14) {
                 Picker("Weights", selection: $weights) {
@@ -79,7 +79,7 @@ struct LeaderboardView: View {
     }
 
     @ViewBuilder
-    private var sortPicker: some View {
+    private func sortPicker(set: [Benchmark]) -> some View {
         if showLabs {
             Picker("Sort by", selection: $labSort) {
                 Text("Rank").tag("rank")
@@ -94,7 +94,7 @@ struct LeaderboardView: View {
             Picker("Sort by", selection: $sortKey) {
                 Text("Intelligence Index").tag("index")
                 Text("Capability").tag("capability")
-                ForEach(store.derived.indexSet) { b in Text(b.name).tag(b.id) }
+                ForEach(set) { b in Text(b.name).tag(b.id) }
                 Text("LMArena Elo").tag("arena")
                 Text("Task horizon").tag("horizon")
                 Text("Newest").tag("date")
@@ -335,12 +335,15 @@ private struct LabTable: View {
                     Text("No lab has a model that matches these filters.")
                         .font(.callout).foregroundStyle(.secondary)
                         .padding(14)
-                }
-                ForEach(lines) { line in
-                    LabRowView(line: line, leader: leader, now: now, color: colors[line.id] ?? Color.gray, isExpanded: expanded.contains(line.id)) {
-                        if expanded.contains(line.id) { expanded.remove(line.id) } else { expanded.insert(line.id) }
+                } else {
+                    LazyVStack(spacing: 0) {
+                        ForEach(lines) { line in
+                            LabRowView(line: line, leader: leader, now: now, color: colors[line.id] ?? Color.gray, isExpanded: expanded.contains(line.id)) {
+                                if expanded.contains(line.id) { expanded.remove(line.id) } else { expanded.insert(line.id) }
+                            }
+                            Divider()
+                        }
                     }
-                    Divider()
                 }
             }
         }
@@ -472,7 +475,7 @@ private struct ModelHistory: View {
     let now: Date
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        LazyVStack(alignment: .leading, spacing: 4) {
             ForEach(models.prefix(12)) { m in
                 HStack(spacing: 10) {
                     Text(m.model).font(.caption.weight(.medium)).lineLimit(1).frame(width: 170, alignment: .leading)

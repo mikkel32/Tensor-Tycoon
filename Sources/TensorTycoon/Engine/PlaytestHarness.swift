@@ -952,7 +952,13 @@ enum PTPlay {
             + " · staff \(HQ.staffCount(s, office: "")) at HQ\(sats.isEmpty ? "" : ", offices: " + sats.joined(separator: ", ")) · safety \(Int(s.safetyScore))"
     }
 
-    static let perkOrder = ["r1", "c1", "p1", "r2", "p2", "c2", "f1", "r3", "p3", "c3", "r4", "p4", "c4", "f2", "f3", "f4", "s1", "s2", "s3", "s4"]
+    static let perkOrder = [
+        "r1", "c1", "p1", "d1", "o1", "f1", "s1", "a1", "h1",
+        "r2", "p2", "c2", "d2", "o2", "f2", "s2", "a2", "h2",
+        "r3", "p3", "c3", "d3", "o3", "f3", "s3", "a3", "h3",
+        "r4", "p4", "c4", "d4", "o4", "f4", "s4", "a4", "h4",
+        "r5", "p5", "c5", "d5", "o5", "f5", "s5", "a5", "h5",
+    ]
 
     static func perks(_ s: inout GameState) {
         for id in perkOrder where !s.perks.contains(id) {

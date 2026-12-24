@@ -10,15 +10,18 @@ struct SemiconductorsView: View {
         let s = store.game
         let last = s.semi.history.first
         let inDesign = s.semi.designs.filter { $0.phase.rawValue < SemiPhase.production.rawValue }.count
-        let making = s.semi.designs.filter(\.inProduction).count
-        let readyChips = Int(s.semi.designs.filter(\.inProduction).reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
+        let makingDesigns = s.semi.designs.filter(\.inProduction)
+        let making = makingDesigns.count
+        let readyChips = Int(makingDesigns.reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
+        let teamEngineers = s.semi.teams.reduce(0) { $0 + $1.engineers }
+        let activeShocks = Semis.activeShocks(s)
         Page(title: "Semiconductors",
              subtitle: "Design your own accelerators, tape them out at a process node, book balanced wafer/packaging/HBM kits or build a fab, and sell what you make — or deploy every chip straight into your fleet.", screen: .semiconductors) {
             HeroBanner(image: "fab_cleanroom", height: 150) {
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Your chip business").font(.title2.weight(.bold))
-                        Text("\(s.semi.teams.reduce(0) { $0 + $1.engineers }) chip engineers · \(inDesign) design\(inDesign == 1 ? "" : "s") under way · \(making) in production · \(s.semi.fabs.count) fab\(s.semi.fabs.count == 1 ? "" : "s")")
+                        Text("\(teamEngineers) chip engineers · \(inDesign) design\(inDesign == 1 ? "" : "s") under way · \(making) in production · \(s.semi.fabs.count) fab\(s.semi.fabs.count == 1 ? "" : "s")")
                             .font(.callout)
                         HStack(spacing: 6) {
                             PhotoPill(text: "Illustrative photo", symbol: "photo")
@@ -52,9 +55,9 @@ struct SemiconductorsView: View {
                          detail: "Chips shipped (\(Fmt.count(s.semi.shipped))) and software", symbol: "star.fill", tint: .orange)
                 StatTile(title: "Software maturity", value: Fmt.pct(s.semi.software, decimals: 0),
                          detail: "Compiler, kernels, drivers · \(s.semi.compilerEngineers) engineers", symbol: "chevron.left.forwardslash.chevron.right", tint: .purple)
-                StatTile(title: "Supply shocks", value: "\(Semis.activeShocks(s).count)",
-                         detail: Semis.activeShocks(s).first?.title ?? "Packaging \(Semis.tightWords(Semis.tightness("pack", s.year))), HBM \(Semis.tightWords(Semis.tightness("hbm", s.year)))",
-                         symbol: "exclamationmark.triangle.fill", tint: Semis.activeShocks(s).isEmpty ? .teal : .red)
+                StatTile(title: "Supply shocks", value: "\(activeShocks.count)",
+                         detail: activeShocks.first?.title ?? "Packaging \(Semis.tightWords(Semis.tightness("pack", s.year))), HBM \(Semis.tightWords(Semis.tightness("hbm", s.year)))",
+                         symbol: "exclamationmark.triangle.fill", tint: activeShocks.isEmpty ? .teal : .red)
             }
             SectionTabs(selection: $store.semiTab, options: SemiTab.allCases)
             switch store.semiTab {
@@ -84,7 +87,7 @@ enum SemiStyle {
 }
 
 /// A caption that says where a number comes from.
-private struct Why: View {
+private struct Why: View, Equatable {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
@@ -92,7 +95,7 @@ private struct Why: View {
     }
 }
 
-private struct EventLine: View {
+private struct EventLine: View, Equatable {
     let e: SemiEvent
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -116,12 +119,13 @@ private struct SemiDesignTab: View {
     var body: some View {
         let s = state
         let locked = !store.derived.bonuses.has(.customSilicon) || Progression.blocker(s, .chipTeams) != nil
-        VStack(alignment: .leading, spacing: 16) {
+        let reversedDesigns = Array(s.semi.designs.reversed())
+        LazyVStack(alignment: .leading, spacing: 16) {
             if locked { SemiUnlockRoadmapCard(state: s) }
             SemiTeamsCard(state: s)
             SoftwareStackCard(state: s)
             if !s.semi.teams.isEmpty { NewDesignCard(state: s) }
-            ForEach(s.semi.designs.reversed()) { d in DesignCard(design: d, state: s) }
+            ForEach(reversedDesigns) { d in DesignCard(design: d, state: s) }
         }
     }
 }
@@ -135,27 +139,36 @@ private struct SemiTeamsCard: View {
         let s = state
         let perEng = Semis.engineerCost(s.year)
         let teamBlocker = Progression.blocker(s, .chipTeams)
+        let busyByTeam: [UUID: SemiDesign] = Dictionary(
+            s.semi.designs.compactMap { d in
+                guard d.phase.rawValue <= SemiPhase.physical.rawValue, let tid = d.teamID else { return nil }
+                return (tid, d)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
         Card {
             CardHeader("Design teams", symbol: "person.3.fill",
                        subtitle: "Architects, verification and physical-design engineers. Bigger teams finish sooner (time ∝ 1/√size, the phase under way included); every tape-out a team ships makes its next one safer and better.")
             if let teamBlocker, store.derived.bonuses.has(.customSilicon) {
-                FabUnlockNotice(text: teamBlocker)
+                FabUnlockNotice(text: teamBlocker, feature: .chipTeams, state: s)
             }
-            ForEach(s.semi.teams) { t in
-                HStack(spacing: 10) {
-                    Image(systemName: "person.3.sequence.fill").foregroundStyle(.indigo).frame(width: 24)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(t.name).font(.callout.weight(.semibold))
-                        let busy = Semis.teamBusy(s, t.id)
-                        Text("\(t.engineers) engineers · \(t.experience) tape-out\(t.experience == 1 ? "" : "s") shipped · \(Fmt.money(Double(t.engineers) * perEng))/yr · \(busy.map { "designing \($0.name)" } ?? "free")")
-                            .font(.caption).foregroundStyle(.secondary)
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(s.semi.teams) { t in
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.3.sequence.fill").foregroundStyle(.indigo).frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(t.name).font(.callout.weight(.semibold))
+                            let busy = busyByTeam[t.id]
+                            Text("\(t.engineers) engineers · \(t.experience) tape-out\(t.experience == 1 ? "" : "s") shipped · \(Fmt.money(Double(t.engineers) * perEng))/yr · \(busy.map { "designing \($0.name)" } ?? "free")")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("−50") { store.act("Team resized") { $0.resizeChipTeam(t.id, engineers: t.engineers - 50) } }
+                            .help("Lay off 50 (severance a quarter of a year's cost)")
+                        Button("+50") { store.act("Team resized") { $0.resizeChipTeam(t.id, engineers: t.engineers + 50) } }
+                            .help("Hire 50 (recruiting a quarter of a year's cost)")
+                        Button("Disband") { store.act("Team disbanded") { $0.disbandChipTeam(t.id) } }
                     }
-                    Spacer()
-                    Button("−50") { store.act("Team resized") { $0.resizeChipTeam(t.id, engineers: t.engineers - 50) } }
-                        .help("Lay off 50 (severance a quarter of a year's cost)")
-                    Button("+50") { store.act("Team resized") { $0.resizeChipTeam(t.id, engineers: t.engineers + 50) } }
-                        .help("Hire 50 (recruiting a quarter of a year's cost)")
-                    Button("Disband") { store.act("Team disbanded") { $0.disbandChipTeam(t.id) } }
                 }
             }
             HStack {
@@ -209,6 +222,14 @@ private struct NewDesignCard: View {
         let estUnitCost = Semis.unitCost(probe, foundry: fsw, s).total
         let ref = Silicon.reference(s)
         let estQualDate = GameCalendar.addDays(s.date, Int(p.phaseDays.reduce(0, +)))
+        let eligibleDies = SemiCatalog.dies.filter { $0.from <= s.year }
+        let eligibleLinks = ChipLink.allCases.filter { $0.from <= s.year }
+        let stackGB = Semis.stackGB(s.year)
+        let stackTBs = Semis.stackTBs(s.year)
+        let busyTeamIDs: Set<UUID> = Set(s.semi.designs.compactMap { d in
+            d.phase.rawValue <= SemiPhase.physical.rawValue ? d.teamID : nil
+        })
+        let nextGen = Semis.nextGeneration(focus, s)
 
         Card {
             CardHeader("Silicon Studio — new chip design", symbol: "pencil.and.ruler.fill",
@@ -239,14 +260,14 @@ private struct NewDesignCard: View {
                         GridRow {
                             Text("Die").font(.callout)
                             Picker("Die", selection: $die) {
-                                ForEach(SemiCatalog.dies.filter { $0.from <= s.year }) { d in Text(d.name).tag(d.id) }
+                                ForEach(eligibleDies) { d in Text(d.name).tag(d.id) }
                             }.labelsHidden()
                         }
                         GridRow {
                             Text("HBM stacks").font(.callout)
                             Picker("HBM", selection: $stacks) {
                                 ForEach(SemiCatalog.stackChoices, id: \.self) { k in
-                                    Text("\(k) × \(Fmt.memory(Semis.stackGB(s.year))) = \(Fmt.memory(Double(k) * Semis.stackGB(s.year))), \(Fmt.trim(Double(k) * Semis.stackTBs(s.year), 1)) TB/s").tag(k)
+                                    Text("\(k) × \(Fmt.memory(stackGB)) = \(Fmt.memory(Double(k) * stackGB)), \(Fmt.trim(Double(k) * stackTBs, 1)) TB/s").tag(k)
                                 }
                             }.labelsHidden()
                         }
@@ -258,7 +279,7 @@ private struct NewDesignCard: View {
                         GridRow {
                             Text("Interconnect").font(.callout)
                             Picker("Interconnect", selection: $link) {
-                                ForEach(ChipLink.allCases.filter { $0.from <= s.year }) { l in Text(l.title).tag(l) }
+                                ForEach(eligibleLinks) { l in Text(l.title).tag(l) }
                             }.labelsHidden()
                         }
                         GridRow {
@@ -270,14 +291,14 @@ private struct NewDesignCard: View {
                         GridRow {
                             Text("Team").font(.callout)
                             Picker("Team", selection: Binding(get: { team?.id }, set: { teamID = $0 })) {
-                                ForEach(s.semi.teams) { t in Text("\(t.name) — \(t.engineers) engineers\(Semis.teamBusy(s, t.id) != nil ? " (busy)" : "")").tag(Optional(t.id)) }
+                                ForEach(s.semi.teams) { t in Text("\(t.name) — \(t.engineers) engineers\(busyTeamIDs.contains(t.id) ? " (busy)" : "")").tag(Optional(t.id)) }
                             }.labelsHidden()
                         }
                         if !parents.isEmpty {
                             GridRow {
                                 Text("Port").font(.callout)
                                 Picker("Port", selection: $portOf) {
-                                    Text("New architecture (generation \(Semis.nextGeneration(focus, s)))").tag(UUID?.none)
+                                    Text("New architecture (generation \(nextGen))").tag(UUID?.none)
                                     ForEach(parents) { d in Text("Port \(d.name) — gen \(d.generation), architecture \(Fmt.trim(d.arch, 2))").tag(Optional(d.id)) }
                                 }.labelsHidden()
                             }
@@ -407,7 +428,7 @@ private struct DesignCard: View {
                 }
             }
             DisclosureGroup("Timeline (\(d.timeline.count))", isExpanded: $showTimeline) {
-                VStack(alignment: .leading, spacing: 3) { ForEach(Array(d.timeline.enumerated()), id: \.offset) { _, e in EventLine(e: e) } }
+                LazyVStack(alignment: .leading, spacing: 3) { ForEach(Array(d.timeline.enumerated()), id: \.offset) { _, e in EventLine(e: e).equatable() } }
             }
             .font(.caption)
         }
@@ -500,7 +521,7 @@ private struct ChipBinsTable: View {
 private struct SemiFabsTab: View {
     let state: GameState
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        LazyVStack(alignment: .leading, spacing: 16) {
             SupplyKitPlannerCard(state: state)
             FoundryBookingCard(state: state)
             BookingsCard(state: state)
@@ -536,23 +557,27 @@ private struct FoundryBookingCard: View {
         let lead = Semis.leadDays(f.leadDays, "wafer", s)
         let candidates = s.semi.designs.filter { $0.node == nodeID && $0.phase != .retired }
         let target = picked ? designID.flatMap { id in candidates.first { $0.id == id } } : candidates.first
+        let waferTight = Semis.tightness("wafer", s.year)
+        let fBlocker = nodeID.isEmpty ? nil : Semis.foundryBlocker(f, n, s)
         let blocker: String? = nodeID.isEmpty ? "\(f.name) offers no AI-class node yet."
             : room < 100 ? "\(f.name) has no more \(n.short) wafers to commit to you (\(Fmt.count(booked)) of \(Fmt.count(cap.value)) a month already booked). Try another foundry or node."
             : price * wafers > s.cash ? "The deposit (one month, \(Fmt.money(price * wafers))) is more than your cash." : nil
         Card {
             CardHeader("Book wafers at a foundry", symbol: "building.2.fill",
                        subtitle: "Take-or-pay: you pay for every wafer booked from its start date, used or not. A booking for a design still in development isn't billed until that design is in production (its dates move back to match), so you can book early. A booking for no product bills from its start.")
-            ForEach(SemiCatalog.foundries) { fd in
-                let o = SemiCatalog.nodes.filter { Semis.offered($0, fd, s) }
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(fd.name).font(.callout.weight(.semibold))
-                        Text("\(fd.place) · yields ×\(Fmt.trim(fd.d0Factor, 2)) defects · price ×\(Fmt.trim(fd.priceFactor, 2)) · quake risk \(Fmt.pct(fd.quake, decimals: 0))").font(.caption).foregroundStyle(.secondary)
-                        Text(fd.blurb).font(.caption2).foregroundStyle(.secondary)
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(SemiCatalog.foundries) { fd in
+                    let o = SemiCatalog.nodes.filter { Semis.offered($0, fd, s) }
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(fd.name).font(.callout.weight(.semibold))
+                            Text("\(fd.place) · yields ×\(Fmt.trim(fd.d0Factor, 2)) defects · price ×\(Fmt.trim(fd.priceFactor, 2)) · quake risk \(Fmt.pct(fd.quake, decimals: 0))").font(.caption).foregroundStyle(.secondary)
+                            Text(fd.blurb).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(o.isEmpty ? "No AI-class nodes yet" : o.map { "\($0.short) \(Fmt.money(Semis.waferPrice($0, fd, s.year)))" }.joined(separator: " · "))
+                            .font(.caption.monospacedDigit()).multilineTextAlignment(.trailing)
                     }
-                    Spacer()
-                    Text(o.isEmpty ? "No AI-class nodes yet" : o.map { "\($0.short) \(Fmt.money(Semis.waferPrice($0, fd, s.year)))" }.joined(separator: " · "))
-                        .font(.caption.monospacedDigit()).multilineTextAlignment(.trailing)
                 }
             }
             Divider()
@@ -593,17 +618,17 @@ private struct FoundryBookingCard: View {
                         let chips = wafers * y.diesPerWafer * y.good / Double(SemiCatalog.die(t.die).dies)
                         Text("≈ \(Fmt.count(chips)) \(t.name) chips a month at today's yield (\(Fmt.pct(y.good, decimals: 0)) good dies, \(Int(y.diesPerWafer)) a wafer)").font(.caption).foregroundStyle(.secondary)
                     }
-                    if let why = Semis.foundryBlocker(f, n, s) ?? blocker { Text(why).font(.caption).foregroundStyle(.red) }
+                    if let why = fBlocker ?? blocker { Text(why).font(.caption).foregroundStyle(.red) }
                 }
                 Spacer()
                 Button("Book wafers") {
                     store.act("Wafers booked") { $0.bookWafers(foundry: f.id, node: nodeID, wafersMonth: wafers, months: months, startDelayMonths: delay, designID: target?.id) }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(blocker != nil || Semis.foundryBlocker(f, n, s) != nil)
+                .disabled(blocker != nil || fBlocker != nil)
             }
             if !nodeID.isEmpty { Why("Your allocation: \(cap.why) = \(Fmt.count(cap.value))/month (\(Fmt.count(booked)) already booked).") }
-            Why("Price: \(n.short) launch price \(Fmt.money(n.waferPrice)) × \(f.name) \(Fmt.trim(f.priceFactor, 2)), cheaper as the node matures, +\(Fmt.pct(0.4 * Semis.tightness("wafer", s.year), decimals: 0)) while wafers are \(Semis.tightWords(Semis.tightness("wafer", s.year))).")
+            Why("Price: \(n.short) launch price \(Fmt.money(n.waferPrice)) × \(f.name) \(Fmt.trim(f.priceFactor, 2)), cheaper as the node matures, +\(Fmt.pct(0.4 * waferTight, decimals: 0)) while wafers are \(Semis.tightWords(waferTight)).")
         }
     }
 }
@@ -614,34 +639,38 @@ private struct BookingsCard: View {
 
     var body: some View {
         let s = state
+        let designByID = Dictionary(uniqueKeysWithValues: s.semi.designs.map { ($0.id, $0) })
+        let activeByNode = Dictionary(grouping: s.semi.designs.filter { $0.phase != .retired }, by: \.node)
         Card {
             CardHeader("Wafer bookings", symbol: "calendar", subtitle: "The one-month deposit comes back when a booking ends. Cancelling costs half of what's left of the commitment (less the deposit).")
             if s.semi.bookings.isEmpty {
                 Text("No wafers booked.").font(.callout).foregroundStyle(.secondary)
             }
-            ForEach(s.semi.bookings) { bk in
-                let f = SemiCatalog.foundryByID[bk.foundry]
-                let target = s.semi.designs.first { $0.id == bk.designID }
-                let factor = Semis.waferFactor(s, foundry: bk.foundry)
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(Fmt.count(bk.wafersMonth)) \(SemiCatalog.node(bk.node).short) wafers/month at \(f?.name ?? bk.foundry)").font(.callout.weight(.semibold))
-                        Text("\(bk.active(s.date) ? "Running" : "Starts \(bk.start.gameShort)") until \(bk.end.gameShort) · \(Fmt.money(bk.price)) a wafer = \(Fmt.money(bk.price * bk.wafersMonth))/month"
-                             + (factor < 1 ? " · shock: \(Fmt.pct(factor, decimals: 0)) of capacity" : ""))
-                            .font(.caption).foregroundStyle(factor < 1 ? .orange : .secondary)
-                        if bk.active(s.date) && !(target?.inProduction ?? false) {
-                            Text("These wafers go to no product in production — you're paying for nothing.").font(.caption).foregroundStyle(.red)
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(s.semi.bookings) { bk in
+                    let f = SemiCatalog.foundryByID[bk.foundry]
+                    let target = bk.designID.flatMap { designByID[$0] }
+                    let factor = Semis.waferFactor(s, foundry: bk.foundry)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(Fmt.count(bk.wafersMonth)) \(SemiCatalog.node(bk.node).short) wafers/month at \(f?.name ?? bk.foundry)").font(.callout.weight(.semibold))
+                            Text("\(bk.active(s.date) ? "Running" : "Starts \(bk.start.gameShort)") until \(bk.end.gameShort) · \(Fmt.money(bk.price)) a wafer = \(Fmt.money(bk.price * bk.wafersMonth))/month"
+                                 + (factor < 1 ? " · shock: \(Fmt.pct(factor, decimals: 0)) of capacity" : ""))
+                                .font(.caption).foregroundStyle(factor < 1 ? .orange : .secondary)
+                            if bk.active(s.date) && !(target?.inProduction ?? false) {
+                                Text("These wafers go to no product in production — you're paying for nothing.").font(.caption).foregroundStyle(.red)
+                            }
                         }
-                    }
-                    Spacer()
-                    Menu(target?.name ?? "Assign…") {
-                        Button("Nothing") { store.act { $0.assignBooking(bk.id, to: nil) } }
-                        ForEach(s.semi.designs.filter { $0.node == bk.node && $0.phase != .retired }) { d in
-                            Button(d.name) { store.act("Assigned to \(d.name)") { $0.assignBooking(bk.id, to: d.id) } }
+                        Spacer()
+                        Menu(target?.name ?? "Assign…") {
+                            Button("Nothing") { store.act { $0.assignBooking(bk.id, to: nil) } }
+                            ForEach(activeByNode[bk.node] ?? []) { d in
+                                Button(d.name) { store.act("Assigned to \(d.name)") { $0.assignBooking(bk.id, to: d.id) } }
+                            }
                         }
+                        .fixedSize()
+                        Button("Cancel (\(Fmt.money(s.bookingCancelFee(bk))))") { store.act("Booking cancelled") { $0.cancelBooking(bk.id) } }
                     }
-                    .fixedSize()
-                    Button("Cancel (\(Fmt.money(s.bookingCancelFee(bk))))") { store.act("Booking cancelled") { $0.cancelBooking(bk.id) } }
                 }
             }
         }
@@ -665,13 +694,17 @@ private struct OwnFabCard: View {
         let net = cost * (1 - st.subsidy)
         let days = Semis.fabBuildDays(st, wafers: size)
         let mw = Semis.fabMWFull(n, size)
-        let powerMonth = mw * 1_000 * 24 * 30.4 * st.power * Power.gridMultiplier(s)
+        let gridMult = Power.gridMultiplier(s)
+        let powerMonth = mw * 1_000 * 24 * 30.4 * st.power * gridMult
         let fixedMonth = cost * 0.003
         let perWafer = 0.22 * n.waferPrice
+        let fabBlocker = Progression.blocker(s, .fabs)
         Card {
             CardHeader("Your own fabs", symbol: "building.columns.fill",
                        subtitle: "Years to build and billions to pay — then wafers at a fraction of a foundry's price, no allocation fights, and spare capacity you can sell to other chipmakers.")
-            ForEach(s.semi.fabs) { fab in FabRow(fab: fab, state: s) }
+            LazyVStack(alignment: .leading, spacing: 10) {
+                ForEach(s.semi.fabs) { fab in FabRow(fab: fab, state: s) }
+            }
             Divider()
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
                 GridRow {
@@ -688,14 +721,14 @@ private struct OwnFabCard: View {
                 }
             }
             Text(st.blurb).font(.caption).foregroundStyle(.secondary)
-            if let fabBlocker = Progression.blocker(s, .fabs) {
-                FabUnlockNotice(text: fabBlocker)
+            if let fabBlocker {
+                FabUnlockNotice(text: fabBlocker, feature: .fabs, state: s)
             }
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(Fmt.money(cost)) to build (\(Fmt.money(net)) after incentives) · opens in about \(Fmt.trim(Double(days) / 365, 1)) years").font(.callout)
                     Text("15% up front (\(Fmt.money(net * 0.15))), the rest paid as it's built (≈ \(Fmt.money(net * 0.85 / max(1, Double(days) / 30.4)))/month)").font(.caption).foregroundStyle(.secondary)
-                    Text("Needs \(Int(mw)) MW of power (\(Fmt.money(powerMonth))/month on the grid at $\(Fmt.trim(st.power * Power.gridMultiplier(s), 3))/kWh; a power deal can cut it) and \(Fmt.count(n.fabWater * size / 1_000)) m³ of water a day · water stress \(Fmt.pct(st.water, decimals: 0)) · quake risk \(Fmt.pct(st.quake, decimals: 0))")
+                    Text("Needs \(Int(mw)) MW of power (\(Fmt.money(powerMonth))/month on the grid at $\(Fmt.trim(st.power * gridMult, 3))/kWh; a power deal can cut it) and \(Fmt.count(n.fabWater * size / 1_000)) m³ of water a day · water stress \(Fmt.pct(st.water, decimals: 0)) · quake risk \(Fmt.pct(st.quake, decimals: 0))")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("Running: \(Fmt.money(fixedMonth))/month staff & upkeep + \(Fmt.money(perWafer)) consumables a wafer (a foundry charges \(Fmt.money(Semis.waferPrice(n, SemiCatalog.foundryByID["fsw"]!, s.year))))")
                         .font(.caption).foregroundStyle(.secondary)
@@ -703,7 +736,7 @@ private struct OwnFabCard: View {
                 Spacer()
                 Button("Break ground") { store.act("Fab construction started") { $0.buildFab(site: st.id, node: nodeID, wafersMonth: size) } }
                     .buttonStyle(.borderedProminent)
-                    .disabled(Progression.blocker(s, .fabs) != nil)
+                    .disabled(fabBlocker != nil)
             }
             Why("Cost: $2B of site, cleanrooms and utilities + \(Fmt.money(n.fabPerWafer)) of tools per wafer-a-month of \(n.short) capacity. Build: (30 + 2 per 10k wafers) months × \(st.name) \(Fmt.trim(st.buildFactor, 2)).")
             Why("Yield ramp: a new fab starts at 3.5× the node's defect density and learns with every wafer (1 + 2.5·e^(−wafers/40k)); tools come online from 15% to 100% over the first year.")
@@ -718,28 +751,32 @@ private struct FabRow: View {
 
     var body: some View {
         let s = state
+        let isOpen = fab.open(s.date)
         let target = s.semi.designs.first { $0.id == fab.designID }
+        let nodeDesigns = isOpen ? s.semi.designs.filter { $0.node == fab.node && $0.phase != .retired } : []
+        let availDeals = isOpen ? PowerDeal.allCases.filter { $0.available(s) } : []
         let total = Double(max(1, GameCalendar.daysBetween(fab.started, fab.opens)))
         let done = Double(GameCalendar.daysBetween(fab.started, s.date))
         VStack(alignment: .leading, spacing: 4) {
-            IllustrativeBanner(key: ImagePicker.pick(fab.open(s.date) ? .fab : .fabConstruction, seed: fab.name), height: 70)
+            IllustrativeBanner(key: ImagePicker.pick(isOpen ? .fab : .fabConstruction, seed: fab.name), height: 70)
             HStack {
                 Text(fab.name).font(.callout.weight(.semibold))
                 Pill(text: SemiCatalog.node(fab.node).short, color: .indigo)
                 Spacer()
-                if fab.open(s.date) {
+                if isOpen {
                     Menu(target?.name ?? "Foundry services") {
                         Button("Sell the capacity (foundry services)") { store.act { $0.assignFab(fab.id, to: nil) } }
-                        ForEach(s.semi.designs.filter { $0.node == fab.node && $0.phase != .retired }) { d in
+                        ForEach(nodeDesigns) { d in
                             Button(d.name) { store.act("\(fab.name) makes \(d.name)") { $0.assignFab(fab.id, to: d.id) } }
                         }
                     }
                     .fixedSize()
                 }
             }
-            if fab.open(s.date) {
+            if isOpen {
                 let ramp = Semis.fabRamp(fab, s)
                 let fs = Semis.foundryServicePrice(fab, s)
+                let fabFactor = Semis.ownFabFactor(s, fab)
                 Text("Running at \(Fmt.pct(ramp, decimals: 0)) of \(Fmt.count(fab.wafersMonth)) wafers/month · defects ×\(Fmt.trim(Semis.fabD0Factor(fab), 2)) the node's best after \(Fmt.count(fab.wafersDone)) wafers · \(Int(Semis.fabMW(fab, s))) MW · \(Fmt.count(Semis.fabWater(fab, s))) m³ water/day")
                     .font(.caption).foregroundStyle(.secondary)
                 // 3.9: the fab only makes a product that is in production; until then every wafer goes to foundry service.
@@ -756,12 +793,12 @@ private struct FabRow: View {
                 } else if target == nil || fab.productShare < 1 {
                     Text("Selling \(target == nil ? "all its" : "the other") wafers to other chipmakers at \(Fmt.money(fs.price)) each (they take \(Fmt.pct(fs.fill, decimals: 0)) of what you offer).").font(.caption).foregroundStyle(.secondary)
                 }
-                if Semis.ownFabFactor(s, fab) < 1 { Text("A supply shock cuts output to \(Fmt.pct(Semis.ownFabFactor(s, fab), decimals: 0)).").font(.caption).foregroundStyle(.orange) }
+                if fabFactor < 1 { Text("A supply shock cuts output to \(Fmt.pct(fabFactor, decimals: 0)).").font(.caption).foregroundStyle(.orange) }
                 HStack {
                     Text(powerLine(fab, s)).font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Menu("Power deal") {
-                        ForEach(PowerDeal.allCases.filter { $0.available(s) }) { deal in
+                        ForEach(availDeals) { deal in
                             Button(deal.rawValue) { store.act("\(fab.name): \(deal.rawValue.lowercased())") { $0.setFabPower(fab.id, deal: deal) } }
                         }
                     }
@@ -789,10 +826,11 @@ private struct SemiSupplyTab: View {
     let state: GameState
     var body: some View {
         let s = state
+        let prodDesigns = s.semi.designs.filter(\.inProduction)
         let needsKit = s.semi.designs.contains { $0.phase != .retired && Semis.sources($0, s).isEmpty }
-        VStack(alignment: .leading, spacing: 16) {
+        LazyVStack(alignment: .leading, spacing: 16) {
             if needsKit { SupplyKitPlannerCard(state: s) }
-            ForEach(s.semi.designs.filter(\.inProduction)) { d in FlowCard(design: d, state: s) }
+            ForEach(prodDesigns) { d in FlowCard(design: d, state: s) }
             WorldSupplyCard(state: s)
             SupplyContractsCard(state: s, kind: "pack")
             SupplyContractsCard(state: s, kind: "hbm")
@@ -878,7 +916,7 @@ extension FlowCard {
     }
 }
 
-private struct FlowStep: View {
+private struct FlowStep: View, Equatable {
     let title: String
     let value: String
     let detail: String
@@ -915,15 +953,17 @@ private struct WorldSupplyCard: View {
             if shocks.isEmpty {
                 Text("No supply shocks so far.").font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(shocks.prefix(6)) { sh in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text(sh.title).font(.callout.weight(.semibold))
-                        Pill(text: sh.active(s.date) ? "Until \(sh.end.gameShort)" : "Over", color: sh.active(s.date) ? .red : .secondary)
-                        if sh.mitigated { Pill(text: "Re-routed", color: .teal) }
+            LazyVStack(alignment: .leading, spacing: 6) {
+                ForEach(shocks.prefix(6)) { sh in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(sh.title).font(.callout.weight(.semibold))
+                            Pill(text: sh.active(s.date) ? "Until \(sh.end.gameShort)" : "Over", color: sh.active(s.date) ? .red : .secondary)
+                            if sh.mitigated { Pill(text: "Re-routed", color: .teal) }
+                        }
+                        Text(sh.body).font(.caption).foregroundStyle(.secondary)
+                        Text(shockEffects(sh)).font(.caption2).foregroundStyle(.secondary)
                     }
-                    Text(sh.body).font(.caption).foregroundStyle(.secondary)
-                    Text(shockEffects(sh)).font(.caption2).foregroundStyle(.secondary)
                 }
             }
         }
@@ -961,16 +1001,18 @@ private struct SupplyContractsCard: View {
             CardHeader(pack ? "Advanced packaging" : "HBM memory", symbol: pack ? "square.stack.3d.up.fill" : "memorychip.fill",
                        subtitle: pack ? "Every chip sits on a silicon interposer next to its HBM (the CoWoS-class step). Chiplet designs use more of a slot."
                                       : "Every chip needs its HBM stacks (Lite parts use three quarters). Stacks you don't use wait in stock.")
-            ForEach(mine) { c in
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(c.own ? "Your own line" : (SemiCatalog.supplierByID[c.supplier]?.name ?? c.supplier)): \(Fmt.count(c.units)) \(unit)/month").font(.callout.weight(.semibold))
-                        Text(c.own ? (c.start > s.date ? "Being built: opens \(c.start.gameShort), \(Fmt.money(c.unpaid)) still to pay" : "Running at \(Fmt.pct(Semis.ownLineRamp(c, s), decimals: 0)) · \(Fmt.money(c.price)) a slot to run")
-                             : "\(c.active(s.date) ? "Running" : "Starts \(c.start.gameShort)") until \(c.end.gameShort) · \(Fmt.money(c.price)) each = \(Fmt.money(c.price * c.units))/month")
-                            .font(.caption).foregroundStyle(.secondary)
+            LazyVStack(alignment: .leading, spacing: 6) {
+                ForEach(mine) { c in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(c.own ? "Your own line" : (SemiCatalog.supplierByID[c.supplier]?.name ?? c.supplier)): \(Fmt.count(c.units)) \(unit)/month").font(.callout.weight(.semibold))
+                            Text(c.own ? (c.start > s.date ? "Being built: opens \(c.start.gameShort), \(Fmt.money(c.unpaid)) still to pay" : "Running at \(Fmt.pct(Semis.ownLineRamp(c, s), decimals: 0)) · \(Fmt.money(c.price)) a slot to run")
+                                 : "\(c.active(s.date) ? "Running" : "Starts \(c.start.gameShort)") until \(c.end.gameShort) · \(Fmt.money(c.price)) each = \(Fmt.money(c.price * c.units))/month")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if !c.own { Button("Cancel") { store.act("Contract cancelled") { $0.cancelSupply(c.id) } }.help("Costs half of what's left of the commitment") }
                     }
-                    Spacer()
-                    if !c.own { Button("Cancel") { store.act("Contract cancelled") { $0.cancelSupply(c.id) } }.help("Costs half of what's left of the commitment") }
                 }
             }
             if let sup {
@@ -1015,11 +1057,12 @@ private struct SemiSalesTab: View {
     let state: GameState
     var body: some View {
         let s = state
-        VStack(alignment: .leading, spacing: 16) {
+        let saleDesigns = s.semi.designs.filter { $0.inProduction || $0.phase == .retired }
+        LazyVStack(alignment: .leading, spacing: 16) {
             SemiChartsCard(state: s)
             SalesPolicyCard(state: s)
             ComputeEconomicsCard(state: s)
-            ForEach(s.semi.designs.filter { $0.inProduction || $0.phase == .retired }) { d in ProductSalesCard(design: d, state: s) }
+            ForEach(saleDesigns) { d in ProductSalesCard(design: d, state: s) }
             ContractsCard(state: s)
             BuyersCard(state: s)
             SemiHistoryCard(state: s)
@@ -1075,6 +1118,9 @@ private struct ProductSalesCard: View {
 
     var body: some View {
         let d = design
+        let s = state
+        let openWeight = Semis.buyers(s).filter { $0.blocked == nil }.reduce(0) { $0 + $1.weight }
+        let unitCost = Semis.unitCost(d, foundry: SemiCatalog.foundryByID["fsw"]!, s)
         Card {
             CardHeader(title: d.name, symbol: "shippingbox.fill", subtitle: "Revenue \(Fmt.money(d.revenue)) · production cost \(Fmt.money(d.cost)) · \(Fmt.count(d.sold.reduce(0, +))) sold · \(Fmt.count(d.taken.reduce(0, +))) kept") {
                 HStack(spacing: 10) {
@@ -1090,7 +1136,9 @@ private struct ProductSalesCard: View {
                 }
             }
             ForEach(0..<3, id: \.self) { b in
-                if d.chipIDs.indices.contains(b), let a = HardwareCatalog.get(d.chipIDs[b]) { BinSalesRow(design: d, bin: b, chip: a, state: state) }
+                if d.chipIDs.indices.contains(b), let a = HardwareCatalog.get(d.chipIDs[b]) {
+                    BinSalesRow(design: d, bin: b, chip: a, state: s, openWeight: openWeight, unitCostTotal: unitCost.total)
+                }
             }
         }
     }
@@ -1102,6 +1150,8 @@ private struct BinSalesRow: View {
     let bin: Int
     let chip: Accelerator
     let state: GameState
+    let openWeight: Double
+    let unitCostTotal: Double
     @State private var price = 0.0
     @State private var take = 0
 
@@ -1112,8 +1162,7 @@ private struct BinSalesRow: View {
         let p = price > 0 ? price : d.prices[b]
         let presets = Semis.suggestedPrices(for: d, bin: b, s)
         let dem = Semis.demand(d.id, bin: b, price: p, s)
-        let open = Semis.buyers(s).filter { $0.blocked == nil }.reduce(0) { $0 + $1.weight }
-        let uc = Semis.unitCost(d, foundry: SemiCatalog.foundryByID["fsw"]!, s)
+        let open = openWeight
         // 3.8: multi-site deployment across all compatible sites; open orders keep what they're owed.
         let avail = Semis.available(chip.id, s)
         let owed = Semis.owed(d.id, bin: b, s)
@@ -1139,7 +1188,7 @@ private struct BinSalesRow: View {
                     Button("+15%") { price = presets.premium; store.act("Premium price set") { $0.setChipPrice(d.id, bin: b, price: presets.premium) } }
                         .controlSize(.small).help("Set premium price: \(Fmt.money(presets.premium))")
                 }
-                Text("≈ \(Fmt.count(dem.perDay * open * 30.4))/mo · \(Fmt.pct(1 - uc.total / max(1, p), decimals: 0)) margin").font(.caption).foregroundStyle(.secondary)
+                Text("≈ \(Fmt.count(dem.perDay * open * 30.4))/mo · \(Fmt.pct(1 - unitCostTotal / max(1, p), decimals: 0)) margin").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Text("Stock: yours \(Fmt.count(d.stockMine[b])) · customers \(Fmt.count(d.stockSale[b]))").font(.caption.monospacedDigit())
             }
@@ -1161,7 +1210,7 @@ private struct BinSalesRow: View {
                 Button("→ Mine") { store.mutate { $0.moveChipStock(d.id, bin: b, toMine: true) } }.controlSize(.small).help("Move free customer stock to your own")
             }
             if avail > 0 || owed > 0 { Text(takeNoteMulti(avail: avail, owed: owed, multi: multi)).font(.caption).foregroundStyle(most < avail ? Theme.warning : .secondary) }
-            Why("Demand: \(dem.why), × \(Fmt.pct(open, decimals: 0)) of buyers you sell to. Cost per chip \(Fmt.money(uc.total)) (see Supply chain).")
+            Why("Demand: \(dem.why), × \(Fmt.pct(open, decimals: 0)) of buyers you sell to. Cost per chip \(Fmt.money(unitCostTotal)) (see Supply chain).")
             Divider()
         }
         .onChange(of: d.prices[b]) { _, new in if new > 0 { price = new } }
@@ -1191,18 +1240,21 @@ private struct ContractsCard: View {
     var body: some View {
         let s = state
         let open = s.semi.contracts.filter { !$0.closed }
+        let designNames = Dictionary(uniqueKeysWithValues: s.semi.designs.map { ($0.id, $0.name) })
         Card {
             CardHeader("Orders", symbol: "doc.text.fill", subtitle: "Accepted orders ship from customer stock before spot sales. Late ones pay 15% of what's missing.")
             if open.isEmpty { Text("No open orders. Customers send big orders to your inbox while you have chips on sale.").font(.callout).foregroundStyle(.secondary) }
-            ForEach(open) { c in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text("\(Semis.customerName(c.customer)): \(Fmt.count(c.units)) × \(s.semi.designs.first { $0.id == c.designID }?.name ?? "") \(SemiCatalog.binNames[clamp(c.bin, 0, 2)]) at \(Fmt.money(c.price))")
-                            .font(.callout)
-                        Spacer()
-                        Text("due \(c.deadline.gameShort)").font(.caption).foregroundStyle(GameCalendar.daysBetween(s.date, c.deadline) < 30 ? .orange : .secondary)
+            LazyVStack(alignment: .leading, spacing: 6) {
+                ForEach(open) { c in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text("\(Semis.customerName(c.customer)): \(Fmt.count(c.units)) × \(designNames[c.designID] ?? "") \(SemiCatalog.binNames[clamp(c.bin, 0, 2)]) at \(Fmt.money(c.price))")
+                                .font(.callout)
+                            Spacer()
+                            Text("due \(c.deadline.gameShort)").font(.caption).foregroundStyle(GameCalendar.daysBetween(s.date, c.deadline) < 30 ? .orange : .secondary)
+                        }
+                        Meter(value: c.delivered / max(1, c.units), tint: .green)
                     }
-                    Meter(value: c.delivered / max(1, c.units), tint: .green)
                 }
             }
         }
@@ -1269,7 +1321,7 @@ private struct SemiHistoryCard: View {
             }
             if !s.semi.log.isEmpty {
                 Divider()
-                VStack(alignment: .leading, spacing: 3) { ForEach(Array(s.semi.log.prefix(10).enumerated()), id: \.offset) { _, e in EventLine(e: e) } }
+                LazyVStack(alignment: .leading, spacing: 3) { ForEach(Array(s.semi.log.prefix(10).enumerated()), id: \.offset) { _, e in EventLine(e: e).equatable() } }
             }
         }
     }
@@ -1395,11 +1447,14 @@ struct SemiconductorCard: View {
     var body: some View {
         let s = state
         let last = s.semi.history.first
-        let readyOwn = s.semi.designs.filter(\.inProduction).compactMap { d -> (chipID: String, count: Int)? in
+        let prodDesigns = s.semi.designs.filter(\.inProduction)
+        let inFlightDesigns = s.semi.designs.filter { $0.phase.rawValue < SemiPhase.production.rawValue }.prefix(2)
+        let activeShocks = Semis.activeShocks(s)
+        let readyOwn = prodDesigns.compactMap { d -> (chipID: String, count: Int)? in
             guard let id = d.chipIDs.first, d.stockMine[0] >= 64 else { return nil }
             return (id, Int(d.stockMine[0]))
         }
-        let totalReadyMine = Int(s.semi.designs.filter(\.inProduction).reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
+        let totalReadyMine = Int(prodDesigns.reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
         Card {
             CardHeader(title: "Semiconductors", symbol: "circle.grid.cross.fill") {
                 Button("Semiconductors") { store.open(.semiconductors) }.buttonStyle(.link)
@@ -1407,7 +1462,7 @@ struct SemiconductorCard: View {
             if s.semi.isEmpty {
                 Text("Design your own accelerators and sell them — or keep every one for yourself.").font(.callout).foregroundStyle(.secondary)
             }
-            ForEach(s.semi.designs.filter { $0.phase.rawValue < SemiPhase.production.rawValue }.prefix(2)) { d in
+            ForEach(inFlightDesigns) { d in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
                         Text(d.name).font(.callout.weight(.semibold))
@@ -1450,7 +1505,7 @@ struct SemiconductorCard: View {
                     }
                 }
             }
-            ForEach(Semis.activeShocks(s).prefix(1)) { sh in
+            ForEach(activeShocks.prefix(1)) { sh in
                 Button {
                     store.openSemiconductors(.supply)
                 } label: {

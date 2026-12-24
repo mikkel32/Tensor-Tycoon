@@ -35,26 +35,31 @@ struct GrandChallengesSection: View {
     var body: some View {
         let c = state.challenges
         let live = GrandChallenges.live(state)
-        let claimed = ChallengeCatalog.all.filter { $0.grandPrize > 0 && c.claimed[$0.id] != nil }.count
-        let withGrand = ChallengeCatalog.all.filter { $0.grandPrize > 0 }.count
+        let grandChallenges = ChallengeCatalog.all.filter { $0.grandPrize > 0 }
+        let claimed = grandChallenges.filter { c.claimed[$0.id] != nil }.count
+        let withGrand = grandChallenges.count
+        let nextUp = live.isEmpty ? GrandChallenges.upcoming(state, count: 1).first : nil
         KPIRow {
             StatTile(title: "Prize money", value: Fmt.money(c.prizeMoney), detail: "Purses, milestone awards and grand prizes", symbol: "dollarsign.circle.fill", tint: .green)
             StatTile(title: "Wins", value: "\(c.wins)", detail: "\(c.podiums) podium\(c.podiums == 1 ? "" : "s") in all", symbol: "trophy.fill", tint: .yellow)
             StatTile(title: "Grand prizes", value: "\(c.grandPrizes)", detail: "\(claimed) of \(withGrand) claimed worldwide", symbol: "medal.star.fill", tint: .orange)
             if let next = live.first {
                 StatTile(title: "Next results", value: next.results.gameShort, detail: GrandChallenges.label(next), symbol: "calendar.badge.clock", tint: .indigo)
-            } else if let up = GrandChallenges.upcoming(state, count: 1).first {
+            } else if let up = nextUp {
                 StatTile(title: "Next announcement", value: up.1.gameShort, detail: up.0.short, symbol: "calendar", tint: .indigo)
             }
         }
         if live.isEmpty {
             Card {
                 EmptyStateView(symbol: "rosette", title: "No grand challenge is open right now",
-                               message: GrandChallenges.upcoming(state, count: 1).first.map { "\($0.0.name) is announced \($0.1.gameShort). Invitations arrive in your inbox; you can also enter here." }
+                               message: nextUp.map { "\($0.0.name) is announced \($0.1.gameShort). Invitations arrive in your inbox; you can also enter here." }
                                    ?? "Every challenge has run its course.", compact: true)
             }
+        } else {
+            LazyVStack(alignment: .leading, spacing: 18) {
+                ForEach(live) { e in ChallengeEditionCard(state: state, edition: e) }
+            }
         }
-        ForEach(live) { e in ChallengeEditionCard(state: state, edition: e) }
         CardGrid(minWidth: 360, maxColumns: 2) {
             UpcomingChallengesCard(state: state)
             ChallengeHistoryCard(state: state)
@@ -188,16 +193,21 @@ struct UpcomingChallengesCard: View {
         Card {
             CardHeader("Coming up", symbol: "calendar", subtitle: "Announcements: the invitation lands in your inbox")
             let up = GrandChallenges.upcoming(state, count: 8)
-            if up.isEmpty { Text("Nothing scheduled.").font(.caption).foregroundStyle(.secondary) }
-            ForEach(up, id: \.0.id) { d, when in
-                HStack(spacing: 10) {
-                    Image(systemName: d.symbol).foregroundStyle(.white).frame(width: 28, height: 28).background(Color.orange.gradient, in: .rect(cornerRadius: 7))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(d.name).font(.callout.weight(.semibold)).lineLimit(1)
-                        Text(GrandChallenges.stakesLine(d, state)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if up.isEmpty {
+                Text("Nothing scheduled.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(up, id: \.0.id) { d, when in
+                        HStack(spacing: 10) {
+                            Image(systemName: d.symbol).foregroundStyle(.white).frame(width: 28, height: 28).background(Color.orange.gradient, in: .rect(cornerRadius: 7))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(d.name).font(.callout.weight(.semibold)).lineLimit(1)
+                                Text(GrandChallenges.stakesLine(d, state)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            Text(when.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
                     }
-                    Spacer()
-                    Text(when.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
         }
@@ -211,19 +221,24 @@ struct ChallengeHistoryCard: View {
         let done = state.challenges.editions.filter { $0.status == .done }.reversed()
         Card {
             CardHeader("Results", symbol: "list.number", subtitle: "Every edition decided while you've been running the lab")
-            if done.isEmpty { Text("No results yet.").font(.caption).foregroundStyle(.secondary) }
-            ForEach(Array(done.prefix(10))) { e in
-                if let d = e.def {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text(GrandChallenges.label(e)).font(.callout.weight(.semibold))
-                            if e.place > 0 { Pill(e.place == 1 ? "You won" : "You: \(Contests.ordinal(e.place))", tone: e.place <= 3 ? .good : .neutral) }
-                            if !e.grandBy.isEmpty { Pill(text: "Grand prize: \(GrandChallenges.teamName(e.grandBy, state))", color: .orange, symbol: "medal.star.fill") }
-                            Spacer()
-                            if e.prize > 0 { Text("+\(Fmt.money(e.prize))").font(.caption.monospacedDigit()).foregroundStyle(Theme.good) }
+            if done.isEmpty {
+                Text("No results yet.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(Array(done.prefix(10))) { e in
+                        if let d = e.def {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(GrandChallenges.label(e)).font(.callout.weight(.semibold))
+                                    if e.place > 0 { Pill(e.place == 1 ? "You won" : "You: \(Contests.ordinal(e.place))", tone: e.place <= 3 ? .good : .neutral) }
+                                    if !e.grandBy.isEmpty { Pill(text: "Grand prize: \(GrandChallenges.teamName(e.grandBy, state))", color: .orange, symbol: "medal.star.fill") }
+                                    Spacer()
+                                    if e.prize > 0 { Text("+\(Fmt.money(e.prize))").font(.caption.monospacedDigit()).foregroundStyle(Theme.good) }
+                                }
+                                Text(e.standings.prefix(3).enumerated().map { "\($0.offset + 1). \($0.element.team) \(d.metricText($0.element.score, bar: GrandChallenges.barFor(e)))" }.joined(separator: " · "))
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            }
                         }
-                        Text(e.standings.prefix(3).enumerated().map { "\($0.offset + 1). \($0.element.team) \(d.metricText($0.element.score, bar: GrandChallenges.barFor(e)))" }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
             }
@@ -237,21 +252,23 @@ struct ChallengeCatalogueCard: View {
     var body: some View {
         Card {
             CardHeader("The challenges", symbol: "books.vertical.fill", subtitle: "What each one tests, and where it stands")
-            ForEach(ChallengeCatalog.all) { d in
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: d.symbol).frame(width: 22).foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text(d.name).font(.callout.weight(.semibold))
-                            Text(d.mix.map { "\($0.0.short) \(Int(($0.1 * 100).rounded()))%" }.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary)
-                            Spacer()
-                            Text(status(d)).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Text("\(d.grandGoal). \(d.basis)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        if !d.knowhow.isEmpty {
-                            Text("Helps: " + d.knowhow.map { "\(ResearchCatalog.byID[$0.0]?.name ?? $0.0) +\(Int($0.1))\(state.researched.contains($0.0) ? " ✓" : "")" }.joined(separator: ", ")
-                                 + (d.labs.isEmpty ? "" : "; a \(d.labs.map(\.rawValue).joined(separator: " or ")) lab +3"))
-                                .font(.caption2).foregroundStyle(.tertiary)
+            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                ForEach(ChallengeCatalog.all) { d in
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: d.symbol).frame(width: 22).foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(d.name).font(.callout.weight(.semibold))
+                                Text(d.mix.map { "\($0.0.short) \(Int(($0.1 * 100).rounded()))%" }.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary)
+                                Spacer()
+                                Text(status(d)).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Text("\(d.grandGoal). \(d.basis)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            if !d.knowhow.isEmpty {
+                                Text("Helps: " + d.knowhow.map { "\(ResearchCatalog.byID[$0.0]?.name ?? $0.0) +\(Int($0.1))\(state.researched.contains($0.0) ? " ✓" : "")" }.joined(separator: ", ")
+                                     + (d.labs.isEmpty ? "" : "; a \(d.labs.map(\.rawValue).joined(separator: " or ")) lab +3"))
+                                    .font(.caption2).foregroundStyle(.tertiary)
+                            }
                         }
                     }
                 }
@@ -336,9 +353,14 @@ struct CommunityLogCard: View {
     var body: some View {
         Card {
             CardHeader("Community log", symbol: "text.bubble.fill")
-            if state.challenges.log.isEmpty { Text("Nothing yet. Publish something.").font(.caption).foregroundStyle(.secondary) }
-            ForEach(Array(state.challenges.log.prefix(12).enumerated()), id: \.offset) { _, l in
-                Text(l).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if state.challenges.log.isEmpty {
+                Text("Nothing yet. Publish something.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(Array(state.challenges.log.prefix(12).enumerated()), id: \.offset) { _, l in
+                        Text(l).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
         }
     }
@@ -350,28 +372,34 @@ struct ReposCard: View {
 
     var body: some View {
         let repos = state.challenges.repos.sorted { $0.stars > $1.stars }
+        let maintMonth = OpenSource.maintainerMonth(state)
         Card {
             CardHeader("Your projects", symbol: "shippingbox.fill", subtitle: "Stars grow toward each project's potential; unmaintained ones stall and lose contributors")
             if repos.isEmpty {
                 EmptyStateView(symbol: "lock.open.fill", title: "Nothing open-sourced yet", message: "Publish a tool below, or open a model's weights. Everything you give away gathers its own community.", compact: true)
-            }
-            ForEach(repos) { r in
-                HStack(spacing: 10) {
-                    Image(systemName: r.kind == .model ? "cube.box.fill" : (r.kind == .tool ? (OpenSource.tool(r)?.symbol ?? "hammer.fill") : "lock.shield.fill"))
-                        .foregroundStyle(.white).frame(width: 26, height: 26).background((r.kind == .model ? Color.blue : (r.kind == .tool ? Color.teal : Color.purple)).gradient, in: .rect(cornerRadius: 6))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(r.name).font(.callout.weight(.semibold)).lineLimit(1)
-                        Text("\(r.kind == .model ? "Open weights" : (r.kind == .tool ? (OpenSource.tool(r)?.what ?? "Tool") : "Challenge system")) · since \(r.released.gameShort)")
-                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    Spacer()
-                    stat("star.fill", Fmt.count(r.stars), "of ~\(Fmt.count(r.potential))")
-                    stat("arrow.triangle.branch", Fmt.count(r.forks), "forks")
-                    stat("person.3.fill", Fmt.int(Int(r.contributors)), "contributors")
-                    if r.kind != .model {
-                        Toggle("Maintained", isOn: Binding(get: { r.maintained }, set: { on in store.act { $0.setRepoMaintained(r.id, on) } }))
-                            .toggleStyle(.switch).controlSize(.small)
-                            .help("\(OpenSource.maintainers(OpenRepo(id: r.id, kind: r.kind, name: r.name, released: r.released, maintained: true))) maintainers · \(Fmt.money(Double(OpenSource.maintainers(OpenRepo(id: r.id, kind: r.kind, name: r.name, released: r.released, maintained: true))) * OpenSource.maintainerMonth(state)))/month")
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(repos) { r in
+                        let toolInfo = r.kind == .tool ? OpenSource.tool(r) : nil
+                        let maintCount = r.kind != .model ? OpenSource.maintainers(OpenRepo(id: r.id, kind: r.kind, name: r.name, released: r.released, maintained: true)) : 0
+                        HStack(spacing: 10) {
+                            Image(systemName: r.kind == .model ? "cube.box.fill" : (r.kind == .tool ? (toolInfo?.symbol ?? "hammer.fill") : "lock.shield.fill"))
+                                .foregroundStyle(.white).frame(width: 26, height: 26).background((r.kind == .model ? Color.blue : (r.kind == .tool ? Color.teal : Color.purple)).gradient, in: .rect(cornerRadius: 6))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(r.name).font(.callout.weight(.semibold)).lineLimit(1)
+                                Text("\(r.kind == .model ? "Open weights" : (r.kind == .tool ? (toolInfo?.what ?? "Tool") : "Challenge system")) · since \(r.released.gameShort)")
+                                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            stat("star.fill", Fmt.count(r.stars), "of ~\(Fmt.count(r.potential))")
+                            stat("arrow.triangle.branch", Fmt.count(r.forks), "forks")
+                            stat("person.3.fill", Fmt.int(Int(r.contributors)), "contributors")
+                            if r.kind != .model {
+                                Toggle("Maintained", isOn: Binding(get: { r.maintained }, set: { on in store.act { $0.setRepoMaintained(r.id, on) } }))
+                                    .toggleStyle(.switch).controlSize(.small)
+                                    .help("\(maintCount) maintainers · \(Fmt.money(Double(maintCount) * maintMonth))/month")
+                            }
+                        }
                     }
                 }
             }
@@ -392,32 +420,38 @@ struct OpenToolsCard: View {
     let state: GameState
 
     var body: some View {
+        let era = OpenSource.era(state.year)
+        let maintMonth = OpenSource.maintainerMonth(state)
+        let releasedIDs = Set(state.challenges.repos.map(\.id))
         Card {
             CardHeader("Tools you could open-source", symbol: "hammer.fill", subtitle: "Libraries, data and protocols: each one needs maintainers")
-            ForEach(ChallengeCatalog.tools) { t in
-                let blocker = OpenSource.toolBlocker(t, state)
-                let released = state.challenges.repos.contains { $0.id == "tool:\(t.id)" }
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Image(systemName: t.symbol).foregroundStyle(.teal).frame(width: 20)
-                        Text(OpenSource.toolName(t, state)).font(.callout.weight(.semibold))
-                        Text(t.what).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        Spacer()
-                        if released {
-                            Pill("Open source", tone: .good)
-                        } else if let blocker {
-                            Text(blocker).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                        } else {
-                            Button("Open-source it") { store.act("\(OpenSource.toolName(t, state)) is open source") { $0.openSourceTool(t.id) } }
-                                .controlSize(.small)
+            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                ForEach(ChallengeCatalog.tools) { t in
+                    let blocker = OpenSource.toolBlocker(t, state)
+                    let released = releasedIDs.contains("tool:\(t.id)")
+                    let toolName = OpenSource.toolName(t, state)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Image(systemName: t.symbol).foregroundStyle(.teal).frame(width: 20)
+                            Text(toolName).font(.callout.weight(.semibold))
+                            Text(t.what).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Spacer()
+                            if released {
+                                Pill("Open source", tone: .good)
+                            } else if let blocker {
+                                Text(blocker).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            } else {
+                                Button("Open-source it") { store.act("\(toolName) is open source") { $0.openSourceTool(t.id) } }
+                                    .controlSize(.small)
+                            }
                         }
+                        Text("↑ \(t.upside)  ↓ \(t.downside)").font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text("Up to ~\(Fmt.count(t.stars * era)) stars today · ecosystem +\(Int(t.ecosystem)) · \(t.maintainers) maintainer\(t.maintainers == 1 ? "" : "s") (\(Fmt.money(Double(t.maintainers) * maintMonth))/mo)"
+                             + (t.rivalC > 0 ? " · rivals +\(Fmt.trim(t.rivalC, 2)) capability" : "") + (t.scrutiny != 0 ? " · scrutiny \(t.scrutiny > 0 ? "+" : "")\(Int(t.scrutiny))" : ""))
+                            .font(.caption2).foregroundStyle(.tertiary)
                     }
-                    Text("↑ \(t.upside)  ↓ \(t.downside)").font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Text("Up to ~\(Fmt.count(t.stars * OpenSource.era(state.year))) stars today · ecosystem +\(Int(t.ecosystem)) · \(t.maintainers) maintainer\(t.maintainers == 1 ? "" : "s") (\(Fmt.money(Double(t.maintainers) * OpenSource.maintainerMonth(state)))/mo)"
-                         + (t.rivalC > 0 ? " · rivals +\(Fmt.trim(t.rivalC, 2)) capability" : "") + (t.scrutiny != 0 ? " · scrutiny \(t.scrutiny > 0 ? "+" : "")\(Int(t.scrutiny))" : ""))
-                        .font(.caption2).foregroundStyle(.tertiary)
+                    .padding(.vertical, 2)
                 }
-                .padding(.vertical, 2)
             }
         }
     }
@@ -429,30 +463,37 @@ struct OpenWeightsCard: View {
 
     var body: some View {
         let closed = state.models.filter { $0.released && !$0.retired && !$0.openWeights }.sorted { $0.c > $1.c }
+        let era = OpenSource.era(state.year)
+        let frontier = Macro.frontier(state.year)
         Card {
             CardHeader("Open a model's weights", symbol: "lock.open.fill", subtitle: "The biggest community lever, and the biggest trade-off")
-            if closed.isEmpty { Text("No released closed-weights models.").font(.caption).foregroundStyle(.secondary) }
-            ForEach(closed.prefix(5)) { m in
-                let q = OpenSource.modelQuality(m, state)
-                let tier = SafetyFramework.tier(m)
-                let blocker = DataEconomy.openWeightsBlocker(state, model: m.id)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Text(m.name).font(.callout.weight(.semibold))
-                        Text("index \(Fmt.score(m.index))").font(.caption).foregroundStyle(.secondary)
-                        if tier >= .high { Pill(tier.label, tone: .bad) } else if tier == .earlyWarning { Pill(tier.label, tone: .warning) }
-                        Spacer()
-                        if let blocker {
-                            Text(blocker).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                        } else {
-                            Button("Open the weights") { store.act("\(m.name) released with open weights") { $0.release(m.id, api: m.api, openWeights: true) } }
-                                .controlSize(.small)
+            if closed.isEmpty {
+                Text("No released closed-weights models.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(closed.prefix(5)) { m in
+                        let q = OpenSource.modelQuality(m, state)
+                        let tier = SafetyFramework.tier(m)
+                        let blocker = DataEconomy.openWeightsBlocker(state, model: m.id)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(m.name).font(.callout.weight(.semibold))
+                                Text("index \(Fmt.score(m.index))").font(.caption).foregroundStyle(.secondary)
+                                if tier >= .high { Pill(tier.label, tone: .bad) } else if tier == .earlyWarning { Pill(tier.label, tone: .warning) }
+                                Spacer()
+                                if let blocker {
+                                    Text(blocker).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                } else {
+                                    Button("Open the weights") { store.act("\(m.name) released with open weights") { $0.release(m.id, api: m.api, openWeights: true) } }
+                                        .controlSize(.small)
+                                }
+                            }
+                            Text("~\(Fmt.count(90_000 * q * q * era * 0.25)) stars on day one, heading for ~\(Fmt.count(90_000 * q * q * era)) · "
+                                 + (m.c >= frontier - 0.5 ? "near the frontier: rivals build on it and developers flock" : "behind the frontier: a modest community")
+                                 + (tier >= .high ? " · above the High danger line: heavy safety scrutiny" : ""))
+                                .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    Text("~\(Fmt.count(90_000 * q * q * OpenSource.era(state.year) * 0.25)) stars on day one, heading for ~\(Fmt.count(90_000 * q * q * OpenSource.era(state.year))) · "
-                         + (m.c >= Macro.frontier(state.year) - 0.5 ? "near the frontier: rivals build on it and developers flock" : "behind the frontier: a modest community")
-                         + (tier >= .high ? " · above the High danger line: heavy safety scrutiny" : ""))
-                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             if ChallengeCatalog.all.contains(where: { $0.openTrack && state.challenges.claimed[$0.id] == nil }) {

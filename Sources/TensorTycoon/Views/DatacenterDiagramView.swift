@@ -81,48 +81,22 @@ private struct InfraDiagram: View {
 
     var body: some View {
         let site = m.site
-        GeometryReader { geo in
-            let w = geo.size.width
-            let bw = max(120, (w - 3 * Self.gap) / 4)
-            let bh = Self.boxHeight
-            let x: [CGFloat] = (0..<4).map { CGFloat($0) * (bw + Self.gap) }
-            let y2 = bh + Self.rowGap
-            ZStack(alignment: .topLeading) {
-                InfraWires(boxWidth: bw, boxHeight: bh, gap: Self.gap, rowGap: Self.rowGap)
-                    .frame(width: w, height: 2 * bh + Self.rowGap)
-                    .accessibilityHidden(true)
-                box(powerIn(site), at: CGPoint(x: x[0], y: 0), width: bw)
-                box(substation(site), at: CGPoint(x: x[1], y: 0), width: bw)
-                box(backup(site), at: CGPoint(x: x[2], y: 0), width: bw)
-                box(halls(site), at: CGPoint(x: x[3], y: 0), width: bw)
-                box(operations(site), at: CGPoint(x: x[0], y: y2), width: 2 * bw + Self.gap)
-                box(network(site), at: CGPoint(x: x[2], y: y2), width: bw)
-                box(cooling(site), at: CGPoint(x: x[3], y: y2), width: bw)
-                wireLabel("power", color: .orange, at: CGPoint(x: x[1] - Self.gap / 2, y: bh / 2 - 12))
-                wireLabel("power", color: .orange, at: CGPoint(x: x[2] - Self.gap / 2, y: bh / 2 - 12))
-                wireLabel("power", color: .orange, at: CGPoint(x: x[3] - Self.gap / 2, y: bh / 2 - 12))
-                wireLabel("heat", color: Theme.info, at: CGPoint(x: x[3] + bw / 2 + 22, y: bh + Self.rowGap / 2))
-                wireLabel("data", color: .purple, at: CGPoint(x: x[3] - Self.gap / 2 + 14, y: bh + Self.rowGap / 2))
-            }
+        InfraBoxesLayout(boxHeight: Self.boxHeight, gap: Self.gap, rowGap: Self.rowGap) {
+            InfraBox(spec: powerIn(site)).equatable()
+            InfraBox(spec: substation(site)).equatable()
+            InfraBox(spec: backup(site)).equatable()
+            InfraBox(spec: halls(site)).equatable()
+            InfraBox(spec: operations(site)).equatable()
+            InfraBox(spec: network(site)).equatable()
+            InfraBox(spec: cooling(site)).equatable()
         }
-        .frame(height: 2 * Self.boxHeight + Self.rowGap)
+        .background {
+            InfraWires(boxHeight: Self.boxHeight, gap: Self.gap, rowGap: Self.rowGap)
+                .equatable()
+                .accessibilityHidden(true)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Infrastructure diagram for \(site.name)")
-    }
-
-    private func box(_ spec: InfraBoxSpec, at p: CGPoint, width: CGFloat) -> some View {
-        InfraBox(spec: spec)
-            .frame(width: width, height: Self.boxHeight)
-            .position(x: p.x + width / 2, y: p.y + Self.boxHeight / 2)
-    }
-
-    private func wireLabel(_ text: String, color: Color, at p: CGPoint) -> some View {
-        Text(text)
-            .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(color)
-            .fixedSize()
-            .position(x: p.x, y: p.y)
-            .accessibilityHidden(true)
     }
 
     // MARK: Boxes
@@ -224,16 +198,56 @@ private struct InfraDiagram: View {
 
 // MARK: - Pieces
 
-struct InfraBoxSpec {
+struct InfraBoxSpec: Equatable {
     let title: String
     let symbol: String
     let tint: Color
     let lines: [(String, String)]
     var note: String? = nil
     var meter: Double? = nil
+
+    static func == (lhs: InfraBoxSpec, rhs: InfraBoxSpec) -> Bool {
+        lhs.title == rhs.title &&
+        lhs.symbol == rhs.symbol &&
+        lhs.tint == rhs.tint &&
+        lhs.note == rhs.note &&
+        lhs.meter == rhs.meter &&
+        lhs.lines.count == rhs.lines.count &&
+        zip(lhs.lines, rhs.lines).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 }
+    }
 }
 
-private struct InfraBox: View {
+private struct InfraBoxesLayout: Layout {
+    let boxHeight: CGFloat
+    let gap: CGFloat
+    let rowGap: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let minW = 4 * 120 + 3 * gap
+        let w = max(minW, proposal.width ?? minW)
+        return CGSize(width: w, height: 2 * boxHeight + rowGap)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count >= 7 else { return }
+        let bw = max(120, (bounds.width - 3 * gap) / 4)
+        let bh = boxHeight
+        let y0 = bounds.minY
+        let y2 = y0 + bh + rowGap
+        func x(_ col: Int) -> CGFloat { bounds.minX + CGFloat(col) * (bw + gap) }
+        let single = ProposedViewSize(width: bw, height: bh)
+        let double = ProposedViewSize(width: 2 * bw + gap, height: bh)
+        subviews[0].place(at: CGPoint(x: x(0), y: y0), anchor: .topLeading, proposal: single)
+        subviews[1].place(at: CGPoint(x: x(1), y: y0), anchor: .topLeading, proposal: single)
+        subviews[2].place(at: CGPoint(x: x(2), y: y0), anchor: .topLeading, proposal: single)
+        subviews[3].place(at: CGPoint(x: x(3), y: y0), anchor: .topLeading, proposal: single)
+        subviews[4].place(at: CGPoint(x: x(0), y: y2), anchor: .topLeading, proposal: double)
+        subviews[5].place(at: CGPoint(x: x(2), y: y2), anchor: .topLeading, proposal: single)
+        subviews[6].place(at: CGPoint(x: x(3), y: y2), anchor: .topLeading, proposal: single)
+    }
+}
+
+private struct InfraBox: View, Equatable {
     let spec: InfraBoxSpec
 
     var body: some View {
@@ -267,17 +281,17 @@ private struct InfraBox: View {
     }
 }
 
-/// The wiring between the boxes, drawn once in a Canvas: power along the top row, heat down to the cooling loop, data
-/// across to the network spine.
-private struct InfraWires: View {
-    let boxWidth: CGFloat
+/// The wiring and labels between the boxes, drawn once in a Canvas using the exact proposed size:
+/// power along the top row, heat down to the cooling loop, data across to the network spine.
+private struct InfraWires: View, Equatable {
     let boxHeight: CGFloat
     let gap: CGFloat
     let rowGap: CGFloat
 
     var body: some View {
-        Canvas { ctx, _ in
-            let bw = boxWidth, bh = boxHeight
+        Canvas { ctx, size in
+            let bw = max(120, (size.width - 3 * gap) / 4)
+            let bh = boxHeight
             func x(_ i: Int) -> CGFloat { CGFloat(i) * (bw + gap) }
             func arrow(_ path: inout Path, at p: CGPoint, dx: CGFloat, dy: CGFloat) {
                 // A small head pointing along (dx, dy).
@@ -314,6 +328,16 @@ private struct InfraWires: View {
             data.addLine(to: end)
             arrow(&data, at: end, dx: -1, dy: 0)
             ctx.stroke(data, with: .color(.purple), style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
+
+            let labelFont = Font.system(size: 9, weight: .semibold)
+            let powerText = ctx.resolve(Text("power").font(labelFont).foregroundStyle(.orange))
+            ctx.draw(powerText, at: CGPoint(x: x(1) - gap / 2, y: bh / 2 - 12))
+            ctx.draw(powerText, at: CGPoint(x: x(2) - gap / 2, y: bh / 2 - 12))
+            ctx.draw(powerText, at: CGPoint(x: x(3) - gap / 2, y: bh / 2 - 12))
+            ctx.draw(ctx.resolve(Text("heat").font(labelFont).foregroundStyle(Theme.info)),
+                     at: CGPoint(x: x(3) + bw / 2 + 22, y: bh + rowGap / 2))
+            ctx.draw(ctx.resolve(Text("data").font(labelFont).foregroundStyle(.purple)),
+                     at: CGPoint(x: x(3) - gap / 2 + 14, y: bh + rowGap / 2))
         }
     }
 }

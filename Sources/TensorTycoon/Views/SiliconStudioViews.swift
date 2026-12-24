@@ -4,7 +4,7 @@ import SwiftUI
 // MARK: - 3.8: Silicon Studio visuals, presets, unlock roadmap, supply kit planner & charts
 
 /// Live SwiftUI Canvas chip package blueprint showing chiplets, HBM stacks, and interconnect edges (zero Gaussian shadows).
-struct ChipDieBlueprintView: View {
+struct ChipDieBlueprintView: View, Equatable {
     let nodeID: String
     let dieID: String
     let stacks: Int
@@ -16,12 +16,27 @@ struct ChipDieBlueprintView: View {
     var title: String? = nil
     var compact: Bool = false
 
+    static func == (a: ChipDieBlueprintView, b: ChipDieBlueprintView) -> Bool {
+        a.nodeID == b.nodeID
+            && a.dieID == b.dieID
+            && a.stacks == b.stacks
+            && a.focus == b.focus
+            && a.link == b.link
+            && a.title == b.title
+            && a.refLabel == b.refLabel
+            && a.compact == b.compact
+            && Semis.hbmGeneration(a.year) == Semis.hbmGeneration(b.year)
+            && a.spec.memoryGB == b.spec.memoryGB
+            && Int(a.spec.tdpW) == Int(b.spec.tdpW)
+            && a.spec.scaleUp == b.spec.scaleUp
+    }
+
     private var accentColor: Color {
         focus == .training ? Color(red: 0.42, green: 0.47, blue: 1.0) : Color(red: 0.10, green: 0.76, blue: 0.68)
     }
 
-    private var hbmColor: Color {
-        switch Semis.hbmGeneration(year) {
+    private func hbmColor(for generation: String) -> Color {
+        switch generation {
         case "HBM2", "HBM2e": Color(red: 0.56, green: 0.64, blue: 0.72)
         case "HBM3": Color(red: 0.25, green: 0.56, blue: 0.96)
         case "HBM3e": Color(red: 0.08, green: 0.78, blue: 0.88)
@@ -41,6 +56,8 @@ struct ChipDieBlueprintView: View {
     var body: some View {
         let node = SemiCatalog.node(nodeID)
         let die = SemiCatalog.die(dieID)
+        let hbmGen = Semis.hbmGeneration(year)
+        let hbmTint = hbmColor(for: hbmGen)
         let height: CGFloat = compact ? 116 : 214
         ZStack(alignment: .bottomLeading) {
             Canvas { ctx, size in
@@ -98,21 +115,22 @@ struct ChipDieBlueprintView: View {
                 let interpMarginY: CGFloat = compact ? 7 : 12
                 let interpRect = pkgRect.insetBy(dx: interpMarginX, dy: interpMarginY)
                 let interpPath = Path(roundedRect: interpRect, cornerRadius: 5)
-                ctx.fill(interpPath, with: .color(Color(red: 0.14, green: 0.17, blue: 0.24)))
-                ctx.stroke(interpPath, with: .color(.white.opacity(0.22)), lineWidth: 0.8)
+                let isGlassCPO = dieID == "glass_cpo"
+                ctx.fill(interpPath, with: .color(isGlassCPO ? Color(red: 0.08, green: 0.22, blue: 0.26) : Color(red: 0.14, green: 0.17, blue: 0.24)))
+                ctx.stroke(interpPath, with: .color(isGlassCPO ? Color(red: 0.30, green: 0.90, blue: 0.98).opacity(0.55) : .white.opacity(0.22)), lineWidth: isGlassCPO ? 1.1 : 0.8)
 
-                // HBM stacks flanking left & right (plus top/bottom for 12 stacks)
-                let sideStacks = stacks == 12 ? 8 : stacks
+                // HBM stacks flanking left & right (plus top/bottom for 12 and 16 stacks)
+                let sideStacks = stacks >= 12 ? 8 : stacks
                 let leftCount = sideStacks / 2
                 let rightCount = sideStacks - leftCount
                 let stackW: CGFloat = compact ? 10 : 18
                 let hbmGap: CGFloat = compact ? 3 : 5
-                let extraTB = stacks == 12 ? 1 : 0
+                let extraTB = stacks >= 12 ? 1 : 0
                 let topBottomReserve: CGFloat = extraTB > 0 ? (compact ? 11 : 16) : 0
 
                 func drawHBMStack(_ rect: CGRect) {
                     let p = Path(roundedRect: rect, cornerRadius: 2)
-                    ctx.fill(p, with: .color(hbmColor.opacity(0.85)))
+                    ctx.fill(p, with: .color(hbmTint.opacity(0.85)))
                     ctx.stroke(p, with: .color(.white.opacity(0.35)), lineWidth: 0.6)
                     // Micro-stripe signifying stacked DRAM dies
                     let stripes = compact ? 2 : 3
@@ -152,16 +170,19 @@ struct ChipDieBlueprintView: View {
                 let dieZoneY = innerYMin
                 let dieZoneH = innerH
 
-                if stacks == 12 {
-                    let tbW: CGFloat = min(compact ? 22 : 42, (dieZoneW - 14) / 2)
-                    let tbH: CGFloat = compact ? 7 : 11
-                    let gapTB: CGFloat = compact ? 6 : 12
-                    let totalTBW = tbW * 2 + gapTB
+                if stacks >= 12 {
+                    let tbCount = stacks >= 16 ? 4 : 2
+                    let gapTB: CGFloat = compact ? 4 : 8
+                    let maxTotalW = max(24, dieZoneW - (compact ? 4 : 8))
+                    let rawW = (maxTotalW - gapTB * CGFloat(tbCount - 1)) / CGFloat(tbCount)
+                    let tbW: CGFloat = min(compact ? 20 : 38, max(8, rawW))
+                    let tbH: CGFloat = compact ? 6 : 10
+                    let totalTBW = tbW * CGFloat(tbCount) + gapTB * CGFloat(tbCount - 1)
                     let startX = dieZoneX + (dieZoneW - totalTBW) / 2
-                    for k in 0..<2 {
+                    for k in 0..<tbCount {
                         let tx = startX + CGFloat(k) * (tbW + gapTB)
-                        drawHBMStack(CGRect(x: tx, y: interpRect.minY + (compact ? 3 : 5), width: tbW, height: tbH))
-                        drawHBMStack(CGRect(x: tx, y: interpRect.maxY - (compact ? 3 : 5) - tbH, width: tbW, height: tbH))
+                        drawHBMStack(CGRect(x: tx, y: interpRect.minY + (compact ? 2.5 : 4.5), width: tbW, height: tbH))
+                        drawHBMStack(CGRect(x: tx, y: interpRect.maxY - (compact ? 2.5 : 4.5) - tbH, width: tbW, height: tbH))
                     }
                 }
 
@@ -193,6 +214,29 @@ struct ChipDieBlueprintView: View {
                 }
 
                 switch die.dies {
+                case 16:
+                    let cols = 4
+                    let rows = 4
+                    let g: CGFloat = compact ? 2 : 3.5
+                    let w = max(4, (dieZoneW - g * CGFloat(cols - 1)) / CGFloat(cols))
+                    let h = max(4, (dieZoneH - g * CGFloat(rows - 1)) / CGFloat(rows))
+                    // Wafer-scale stitched reticle mesh lines
+                    for r in 0..<rows {
+                        let ry = dieZoneY + CGFloat(r) * (h + g) + h * 0.5
+                        ctx.fill(Path(CGRect(x: dieZoneX, y: ry - 0.75, width: dieZoneW, height: 1.5)), with: .color(linkColor.opacity(0.55)))
+                    }
+                    for c in 0..<cols {
+                        let cx = dieZoneX + CGFloat(c) * (w + g) + w * 0.5
+                        ctx.fill(Path(CGRect(x: cx - 0.75, y: dieZoneY, width: 1.5, height: dieZoneH)), with: .color(linkColor.opacity(0.55)))
+                    }
+                    for r in 0..<rows {
+                        for c in 0..<cols {
+                            let rect = CGRect(x: dieZoneX + CGFloat(c) * (w + g),
+                                              y: dieZoneY + CGFloat(r) * (h + g),
+                                              width: w, height: h)
+                            drawLogicDie(rect)
+                        }
+                    }
                 case 4:
                     let g: CGFloat = compact ? 4 : 6
                     let w = (dieZoneW - g) / 2
@@ -257,7 +301,7 @@ struct ChipDieBlueprintView: View {
                 HStack(spacing: 6) {
                     blueprintPill(node.short, color: accentColor)
                     blueprintPill("\(Int(die.siliconArea)) mm²", color: .white.opacity(0.22))
-                    blueprintPill("\(Fmt.memory(spec.memoryGB)) \(Semis.hbmGeneration(year))", color: hbmColor.opacity(0.75))
+                    blueprintPill("\(Fmt.memory(spec.memoryGB)) \(hbmGen)", color: hbmTint.opacity(0.75))
                     if !compact {
                         blueprintPill("\(Int(spec.tdpW)) W", color: .orange.opacity(0.75))
                         blueprintPill("\(spec.scaleUp)-chip \(link.short)", color: linkColor.opacity(0.75))
@@ -476,8 +520,13 @@ struct SemiUnlockRoadmapCard: View {
                     if teamBlocker == nil {
                         Text("Unlocked — current stage: \(s.progression.current.title).").font(.caption).foregroundStyle(.secondary)
                     } else {
+                        let closest = Progression.closestCriteria(s, for: .chipTeams)
                         Text("Current stage: \(s.progression.current.title). Hire teams once Frontier Lab is reached.")
                             .font(.caption).foregroundStyle(.secondary)
+                        if !closest.isEmpty {
+                            Text("Closest unmet: \(closest.joined(separator: " · "))")
+                                .font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                        }
                         ForEach(criteria) { c in
                             HStack(spacing: 6) {
                                 Text(c.label).font(.caption2).foregroundStyle(.secondary).frame(width: 68, alignment: .leading)
@@ -485,7 +534,13 @@ struct SemiUnlockRoadmapCard: View {
                                 Text(c.have).font(.caption2.monospacedDigit()).frame(width: 82, alignment: .trailing)
                             }
                         }
-                        Button("View Progression") { store.open(.progression) }.buttonStyle(.link).font(.caption)
+                        HStack(spacing: 12) {
+                            Button("View Progression") { store.open(.progression) }.buttonStyle(.link).font(.caption)
+                            Button("Open Research") {
+                                store.researchTab = .tree
+                                store.open(.research)
+                            }.buttonStyle(.link).font(.caption)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -497,13 +552,28 @@ struct SemiUnlockRoadmapCard: View {
 struct FabUnlockNotice: View {
     @Environment(GameStore.self) private var store
     let text: String
+    var feature: Progression.Feature? = nil
+    var state: GameState? = nil
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "lock.fill").foregroundStyle(.orange)
-            Text(text).font(.caption).foregroundStyle(.orange)
-            Spacer()
-            Button("View Progression") { store.open(.progression) }.buttonStyle(.link).font(.caption)
+        let closest: [String] = feature.flatMap { f in state.map { Progression.closestCriteria($0, for: f) } } ?? []
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Image(systemName: "lock.fill").foregroundStyle(.orange)
+                Text(text).font(.caption).foregroundStyle(.orange)
+                Spacer()
+                Button("View Progression") { store.open(.progression) }.buttonStyle(.link).font(.caption)
+                Button("Research") {
+                    store.researchTab = .tree
+                    store.open(.research)
+                }.buttonStyle(.link).font(.caption)
+            }
+            if !closest.isEmpty {
+                Text("Closest unmet: \(closest.joined(separator: " · "))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 22)
+            }
         }
         .padding(8)
         .background(Color.orange.opacity(0.08), in: .rect(cornerRadius: 8))

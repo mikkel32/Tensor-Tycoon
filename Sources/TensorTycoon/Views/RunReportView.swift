@@ -49,7 +49,7 @@ struct RunReportSheet: View {
             VStack(spacing: 0) {
                 header(run, accel: accel, days: days, index: index, rank: rank)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    LazyVStack(alignment: .leading, spacing: 16) {
                         if rank == 1 { numberOneBanner(index: index, top: top) }
                         Label(verdict.text, systemImage: verdict.symbol)
                             .font(.title3.weight(.semibold))
@@ -100,7 +100,7 @@ struct RunReportSheet: View {
                         }
                         if !run.events.isEmpty {
                             DisclosureGroup("Ops notes (\(run.events.count))") {
-                                VStack(alignment: .leading, spacing: 3) {
+                                LazyVStack(alignment: .leading, spacing: 3) {
                                     ForEach(Array(run.events.prefix(20).enumerated()), id: \.offset) { _, e in
                                         Text(e).font(.caption.monospaced()).foregroundStyle(.secondary)
                                     }
@@ -299,7 +299,11 @@ struct RunReportSheet: View {
     }
 
     private func domainsCard(_ r: TrainingExperience.Results) -> some View {
-        let rival = DomainScores(CapDomain.allCases.map { d in r.margins.first { $0.domain == d }?.rival ?? 0 })
+        let rivalByDomain = Dictionary(r.margins.map { ($0.domain, $0.rival) }, uniquingKeysWith: { first, _ in first })
+        let rival = DomainScores(CapDomain.allCases.map { rivalByDomain[$0] ?? 0 })
+        let ahead = (r.margins.first.map { $0.score > $0.rival }) ?? false
+        let strengths = Array(r.margins.filter { $0.score > 0 }.prefix(3))
+        let weaknesses = Array(r.margins.suffix(3).reversed())
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label("Capability domains", systemImage: "circle.hexagongrid.fill").font(.headline)
@@ -309,16 +313,15 @@ struct RunReportSheet: View {
             DomainGrid(scores: r.domains, compare: rival, columns: 4)
             HStack(alignment: .top, spacing: 16) {
                 VStack(alignment: .leading, spacing: 3) {
-                    let ahead = (r.margins.first.map { $0.score > $0.rival }) ?? false
                     Text(ahead ? "Strengths" : "Closest to the leaders").font(.caption.weight(.semibold)).foregroundStyle(ahead ? .green : .secondary)
-                    ForEach(Array(r.margins.filter { $0.score > 0 }.prefix(3).enumerated()), id: \.offset) { _, m in
+                    ForEach(Array(strengths.enumerated()), id: \.offset) { _, m in
                         Text("\(m.domain.label): \(Int(m.score.rounded())) — \(margin(m.score - m.rival)) vs \(m.lab.isEmpty ? "the field" : m.lab)").font(.caption)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Weaknesses").font(.caption.weight(.semibold)).foregroundStyle(.orange)
-                    ForEach(Array(r.margins.suffix(3).reversed().enumerated()), id: \.offset) { _, m in
+                    ForEach(Array(weaknesses.enumerated()), id: \.offset) { _, m in
                         Text("\(m.domain.label): \(Int(m.score.rounded())) — \(margin(m.score - m.rival)) vs \(m.lab.isEmpty ? "the field" : m.lab)").font(.caption)
                     }
                 }
@@ -333,16 +336,18 @@ struct RunReportSheet: View {
     private func margin(_ v: Double) -> String { (v >= 0 ? "+" : "−") + Fmt.trim(abs(v), 1) }
 
     private func yourModels(_ s: GameState, _ d: Derived, model: AIModel, index: Double) -> some View {
-        let mine = s.models.filter { !$0.preview && $0.created <= model.created }.suffix(6)
-        let hi = max(index, mine.map { d.entry($0.id)?.index ?? $0.index }.max() ?? 1, 1)
+        let rows: [(model: AIModel, score: Double)] = s.models
+            .filter { !$0.preview && $0.created <= model.created }
+            .suffix(6)
+            .map { m in (m, m.id == model.id ? index : (d.entry(m.id)?.index ?? m.index)) }
+        let hi = max(index, rows.map(\.score).max() ?? 1, 1)
         return VStack(alignment: .leading, spacing: 4) {
             Text("Your models").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            ForEach(Array(mine)) { m in
-                let v = m.id == model.id ? index : (d.entry(m.id)?.index ?? m.index)
+            ForEach(rows, id: \.model.id) { row in
                 HStack(spacing: 6) {
-                    Text(m.name).font(.caption.weight(m.id == model.id ? .bold : .regular)).frame(width: 120, alignment: .leading).lineLimit(1)
-                    Meter(value: v / hi, tint: m.id == model.id ? .purple : .gray, height: 6)
-                    Text(Fmt.score(v)).font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
+                    Text(row.model.name).font(.caption.weight(row.model.id == model.id ? .bold : .regular)).frame(width: 120, alignment: .leading).lineLimit(1)
+                    Meter(value: row.score / hi, tint: row.model.id == model.id ? .purple : .gray, height: 6)
+                    Text(Fmt.score(row.score)).font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
                 }
             }
         }
@@ -674,42 +679,57 @@ private struct LeaderboardPlacement: View {
     }
 
     var body: some View {
-        GeometryReader { g in
-            let w = g.size.width
-            let marks = layout(width: w)
-            ZStack(alignment: .topLeading) {
-                Capsule().fill(LinearGradient(colors: [.gray.opacity(0.15), .orange.opacity(0.35)], startPoint: .leading, endPoint: .trailing))
-                    .frame(height: 10)
-                    .offset(y: 24)
-                ForEach(marks) { m in
-                    let x = w * min(1, max(0, m.score / 100))
-                    let tick = 14 + CGFloat(m.row) * 13
-                    Rectangle().fill(m.color).frame(width: 2, height: tick)
-                        .position(x: x, y: 22 + tick / 2)
-                    Text(m.lab).font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary).fixedSize()
-                        .position(x: x, y: 22 + tick + 6)
-                        .help("\(m.lab): \(Fmt.score(m.score))")
-                }
-                VStack(spacing: 2) {
-                    Text("You \(Fmt.score(index))").font(.caption.weight(.bold)).foregroundStyle(playerColor).fixedSize()
-                    Circle().fill(playerColor).frame(width: 14, height: 14)
-                        .overlay(Circle().strokeBorder(.white, lineWidth: 2))
-                }
-                .position(x: w * min(1, max(0, index / 100)), y: 16)
+        let baseMarks = sortedRivals()
+        let helpText = (["You: \(Fmt.score(index))"] + baseMarks.reversed().prefix(6).map { "\($0.lab): \(Fmt.score($0.score))" }).joined(separator: " · ")
+        Canvas { ctx, size in
+            let w = size.width
+            let marks = packRows(baseMarks, width: w)
+            let trackRect = CGRect(x: 0, y: 24, width: w, height: 10)
+            ctx.fill(
+                Path(roundedRect: trackRect, cornerRadius: 5),
+                with: .linearGradient(
+                    Gradient(colors: [.gray.opacity(0.15), .orange.opacity(0.35)]),
+                    startPoint: CGPoint(x: 0, y: 29),
+                    endPoint: CGPoint(x: w, y: 29)
+                )
+            )
+            for m in marks {
+                let x = w * CGFloat(min(1, max(0, m.score / 100)))
+                let tick = 14 + CGFloat(m.row) * 13
+                ctx.fill(Path(CGRect(x: x - 1, y: 22, width: 2, height: tick)), with: .color(m.color))
+                let label = ctx.resolve(Text(m.lab).font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary))
+                let lw = label.measure(in: size).width
+                let lx = min(max(x, lw / 2), max(lw / 2, w - lw / 2))
+                ctx.draw(label, at: CGPoint(x: lx, y: 22 + tick + 6), anchor: .center)
             }
+            let px = w * CGFloat(min(1, max(0, index / 100)))
+            let youLabel = ctx.resolve(Text("You \(Fmt.score(index))").font(.caption.weight(.bold)).foregroundStyle(playerColor))
+            let ylw = youLabel.measure(in: size).width
+            let ylx = min(max(px, ylw / 2), max(ylw / 2, w - ylw / 2))
+            ctx.draw(youLabel, at: CGPoint(x: ylx, y: 7), anchor: .center)
+            let dotRect = CGRect(x: px - 7, y: 17, width: 14, height: 14)
+            let dot = Path(ellipseIn: dotRect)
+            ctx.fill(dot, with: .color(playerColor))
+            ctx.stroke(dot, with: .color(.white), lineWidth: 2)
         }
+        .help(helpText)
+        .accessibilityLabel("Leaderboard placement: \(Fmt.score(index))")
     }
 
-    private func layout(width w: CGFloat) -> [Mark] {
+    private func sortedRivals() -> [Mark] {
         var best: [String: Leaderboard.Entry] = [:]
         for e in rivals where e.index > (best[e.labID]?.index ?? -1) { best[e.labID] = e }
-        var marks = best.values.sorted { $0.index < $1.index }.map { e in
+        return best.values.sorted { $0.index < $1.index }.map { e in
             Mark(id: e.labID, lab: e.lab, score: e.index,
                  color: CompetitorCatalog.byID[e.labID].map { Theme.competitorColor($0.color) } ?? .gray)
         }
+    }
+
+    private func packRows(_ sorted: [Mark], width w: CGFloat) -> [Mark] {
+        var marks = sorted
         var rowEnd: [CGFloat] = [-.infinity, -.infinity, -.infinity]
         for i in marks.indices {
-            let x = w * min(1, max(0, marks[i].score / 100))
+            let x = w * CGFloat(min(1, max(0, marks[i].score / 100)))
             let half = CGFloat(marks[i].lab.count) * 2.7 + 4
             let row = rowEnd.firstIndex { x - half > $0 } ?? (rowEnd.indices.min { rowEnd[$0] < rowEnd[$1] } ?? 0)
             marks[i].row = row

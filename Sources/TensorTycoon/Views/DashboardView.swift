@@ -28,6 +28,7 @@ struct DashboardView: View {
             TodayHeader(state: s, derived: d, race: race)
             HealthStrip(tiles: Health.tiles(s, pools: d.pools))   // 3.9
             CommandStrip(state: s)
+            if Progression.isSmallLab(s) { SmallLabStrip(state: s) }
 
             DashboardSection(title: "Needs you", symbol: "exclamationmark.bubble.fill",
                              subtitle: needs.isEmpty ? "Nothing waiting on you" : "\(needs.count) item\(needs.count == 1 ? "" : "s") to look at") {
@@ -265,6 +266,54 @@ private struct CommandStrip: View {
             .contentShape(.rect(cornerRadius: Theme.Radius.control))
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Compact Small Lab · Agile status strip shown for Garage and Startup labs.
+private struct SmallLabStrip: View {
+    @Environment(GameStore.self) private var store
+    let state: GameState
+
+    var body: some View {
+        let s = state
+        let agilityPct = Int(((Sim.smallLabAgility(s) - 1) * 100).rounded())
+        let indie = Contests.nextIndieContest(s)
+        let garage = s.sites.first { $0.kind == .garage }
+        let canUpgradeGarage = garage.map { s.garagePowerKW < 16 && $0.capacityKW < 16 } ?? false
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "bolt.shield.fill").foregroundStyle(.teal)
+                Text("Small Lab · Agile").font(.caption.weight(.bold))
+            }
+            Pill(text: agilityPct > 0 ? "+\(agilityPct)% RP" : "1.0× RP", color: .teal, symbol: "hare.fill")
+            Button {
+                store.open(.events)
+            } label: {
+                Pill(text: indie.map { "Indie: \(s.indieContestWins)W · next \($0.name) (\($0.daysAway)d)" }
+                         ?? "Indie: \(s.indieContestWins) win\(s.indieContestWins == 1 ? "" : "s")",
+                     color: .orange, symbol: "trophy.fill")
+            }
+            .buttonStyle(.plain)
+            .help("Open Indie & Efficiency contests on Events & Records")
+            Spacer(minLength: 4)
+            if canUpgradeGarage {
+                Button("Upgrade Garage → 16 kW ($45K)") {
+                    store.act("Garage upgraded to 16 kW") { $0.upgradeGaragePower() }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .tint(.orange)
+                .disabled(s.cash < 45_000)
+            }
+            Button("Playbook") { store.open(.progression) }
+                .buttonStyle(.link)
+                .font(.caption)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.teal.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.control))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(Color.teal.opacity(0.28), lineWidth: 0.7))
     }
 }
 
@@ -941,28 +990,33 @@ struct BenchmarkRaceCard: View {
     let saturated: [String: Date]
 
     var body: some View {
+        let released = board.filter(\.released)
+        let mine = board.filter(\.isPlayer)
+        let raceRows: [BenchmarkRaceRow] = set.prefix(6).map { b in
+            let retiring = saturated[b.id] != nil
+            let sota = released.reduce(0.0) { max($0, $1.score(b)) }
+            let you: Double? = mine.isEmpty ? nil : mine.reduce(0.0) { max($0, $1.score(b)) }
+            return BenchmarkRaceRow(
+                id: b.id,
+                name: b.name,
+                about: b.about,
+                retiring: retiring,
+                sota: sota,
+                you: you,
+                saturation: b.saturation
+            )
+        }
         Collapsible("Benchmark race", symbol: "flame.fill", subtitle: "The tests in the Intelligence Index now", key: "benchmarks") {
-            let released = board.filter(\.released)
-            let mine = board.filter(\.isPlayer)
             Text("Orange: the best score in the world; blue: yours. The red tick is the saturation line: once two labs pass it, the benchmark rotates out when a successor is ready.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            ForEach(set.prefix(6)) { b in
-                let retiring = saturated[b.id] != nil
-                let sota = released.map { $0.score(b) }.max() ?? 0
-                let you = mine.map { $0.score(b) }.max()
+            ForEach(raceRows) { row in
                 HStack(spacing: 8) {
-                    Text(b.name).font(.caption.weight(.medium)).frame(width: 150, alignment: .leading).lineLimit(1)
-                        .help(retiring ? "Saturated: leaves the index when a successor is ready." : b.about)
-                    ZStack(alignment: .leading) {
-                        Meter(value: sota / 100, tint: retiring ? .green : .orange, height: 7)
-                        if let you { Meter(value: you / 100, tint: .accentColor, height: 3).padding(.top, 9) }
-                        GeometryReader { g in
-                            Rectangle().fill(.red.opacity(0.75)).frame(width: 2, height: 12).offset(x: g.size.width * b.saturation / 100 - 1, y: -2)
-                        }
-                    }
-                    .frame(height: 12)
-                    Text(Fmt.score(sota)).font(.caption.monospacedDigit()).frame(width: 34, alignment: .trailing)
+                    Text(row.name).font(.caption.weight(.medium)).frame(width: 150, alignment: .leading).lineLimit(1)
+                        .help(row.retiring ? "Saturated: leaves the index when a successor is ready." : row.about)
+                    BenchmarkRaceBar(sota: row.sota, you: row.you, saturation: row.saturation, retiring: row.retiring)
+                        .equatable()
+                    Text(Fmt.score(row.sota)).font(.caption.monospacedDigit()).frame(width: 34, alignment: .trailing)
                 }
             }
             HStack {
@@ -971,6 +1025,57 @@ struct BenchmarkRaceCard: View {
                 Button("All benchmarks") { store.open(.benchmarks) }.buttonStyle(.link)
             }
         }
+    }
+}
+
+private struct BenchmarkRaceRow: Identifiable {
+    let id: String
+    let name: String
+    let about: String
+    let retiring: Bool
+    let sota: Double
+    let you: Double?
+    let saturation: Double
+}
+
+private struct BenchmarkRaceBar: View, Equatable {
+    let sota: Double
+    let you: Double?
+    let saturation: Double
+    let retiring: Bool
+
+    var body: some View {
+        Canvas { ctx, size in
+            let w = size.width
+            let sotaH: CGFloat = 7
+            let sotaY: CGFloat = 2
+            let sotaTrack = Path(roundedRect: CGRect(x: 0, y: sotaY, width: w, height: sotaH), cornerRadius: sotaH / 2)
+            ctx.fill(sotaTrack, with: .color(Color.primary.opacity(0.10)))
+            let sotaFrac = clamp(sota / 100, 0, 1)
+            if sotaFrac > 0 {
+                let fw = min(w, max(sotaH, w * CGFloat(sotaFrac)))
+                ctx.fill(Path(roundedRect: CGRect(x: 0, y: sotaY, width: fw, height: sotaH), cornerRadius: sotaH / 2),
+                         with: .color(retiring ? Color.green : Color.orange))
+            }
+            if let you {
+                let yH: CGFloat = 3
+                let yY: CGFloat = 9
+                let yTrack = Path(roundedRect: CGRect(x: 0, y: yY, width: w, height: yH), cornerRadius: yH / 2)
+                ctx.fill(yTrack, with: .color(Color.primary.opacity(0.10)))
+                let yFrac = clamp(you / 100, 0, 1)
+                if yFrac > 0 {
+                    let fw = min(w, max(yH, w * CGFloat(yFrac)))
+                    ctx.fill(Path(roundedRect: CGRect(x: 0, y: yY, width: fw, height: yH), cornerRadius: yH / 2),
+                             with: .color(Color.accentColor))
+                }
+            }
+            let satX = w * CGFloat(clamp(saturation / 100, 0, 1)) - 1
+            ctx.fill(Path(CGRect(x: satX, y: 0, width: 2, height: size.height)),
+                     with: .color(Color.red.opacity(0.75)))
+        }
+        .frame(height: 12)
+        .accessibilityElement(children: .ignore)
+        .accessibilityValue("Best \(Fmt.score(sota))\(you.map { ", you \(Fmt.score($0))" } ?? ""), saturation \(Fmt.score(saturation))")
     }
 }
 
@@ -1115,7 +1220,7 @@ struct GettingStarted: View {
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: step.done ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(step.done ? .green : .secondary)
+                                .foregroundStyle(step.done ? Color.green : Color.secondary)
                                 .font(.title3)
                                 .accessibilityLabel(step.done ? "Done" : "To do")
                             VStack(alignment: .leading, spacing: 1) {

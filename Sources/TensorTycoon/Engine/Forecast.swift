@@ -121,9 +121,11 @@ enum ForecastEngine {
         var unique = Physics.availableTokensT(dataSources, y: y, bonuses: b)
         unique += plan.syntheticUniqueT + RLGyms.verifiableTokensT(s)   // one synthetic budget + verifiable RL gym trajectories
         if plan.active { unique += plan.extraUniqueT }
+        if abs(s.traits.dataTokens) > 1e-6 { unique *= max(0.1, 1 + s.traits.dataTokens) }
         f.tokensPerParam = d.tokensT * 1000 / max(d.activeParamsB, 0.001)
         f.optimalTokensPerParam = d.tokensT > 0 ? (pre / 6 / (optimalParamsB(flops: pre) * 1e9)) / (optimalParamsB(flops: pre) * 1e9) : 20
 
+        var ftSpecialistBoost = 0.0
         var c: Double
         switch d.mode {
         case .scratch:
@@ -252,7 +254,7 @@ enum ForecastEngine {
             f.algo = algo
 
             // Data quality
-            var data = b.dataAlgo + sources.reduce(0) { $0 + $1.quality }
+            var data = b.dataAlgo + s.traits.dataEfficiency + sources.reduce(0) { $0 + $1.quality }
             let dataTeam = s.workforce(.data)
             data += 0.08 * min(1, dataTeam / 3)
             switch d.dataMix {
@@ -279,15 +281,32 @@ enum ForecastEngine {
         case .finetune:
             let base = Physics.openModelC(d.baseModelRef, state: s) ?? (f.rawC + b.algo)
             let ftGain = 0.12 * min(1, d.tokensT / 0.05)
-            let dataQ = (sources.reduce(0) { $0 + $1.quality } + plan.dData) * 0.3
-            c = base - 0.06 + ftGain + dataQ
+            let dataQ = (sources.reduce(0) { $0 + $1.quality } + plan.dData + s.traits.dataEfficiency) * 0.3
+            let hasLora = s.researched.contains("lora")
+            let hasMultiLora = s.researched.contains("multi_lora")
+            let distillTrait = max(0, s.traits.distill)
+            let generalPenalty = (hasLora || distillTrait > 0) ? 0.0 : -0.02
+            let targeted = d.dataMix != .balanced || d.objective != .general
+            if targeted {
+                ftSpecialistBoost = min(0.10, 0.04 + (hasLora ? 0.02 : 0) + (hasMultiLora ? 0.02 : 0) + min(0.02, distillTrait * 0.2))
+            }
+            f.data = dataQ
+            c = base + generalPenalty + ftGain + dataQ
             drivers = [ForecastDriver(name: "Open-weights base model", value: base, kind: .base),
-                       ForecastDriver(name: "Your fine-tune", value: ftGain - 0.06 + dataQ, kind: .gain)]
-            f.penalties.append("Built on an open model: less differentiated")
-            f.keyTech.append("Open-weights base")
+                       ForecastDriver(name: "Your fine-tune", value: ftGain + generalPenalty + dataQ,
+                                      kind: (ftGain + generalPenalty + dataQ) >= 0 ? .gain : .penalty)]
+            if generalPenalty < 0 {
+                f.penalties.append("Built on an open model: slight general-capability tax (research LoRA to remove)")
+            }
+            if targeted && ftSpecialistBoost > 0 {
+                let label = d.objective != .general ? "\(d.objective.label) specialist fine-tune" : "\(d.dataMix.rawValue) specialist fine-tune"
+                drivers.append(ForecastDriver(name: label, value: ftSpecialistBoost, kind: .skill,
+                                              detail: "Targeted LoRA/domain adaptation boosts in-domain capability so boutique labs can compete at the frontier."))
+            }
+            f.keyTech.append(hasLora ? "LoRA fine-tune" : "Open-weights base")
         case .distill:
             let l1 = loss(paramsB: d.activeParamsB, tokensT: d.tokensT)
-            let own = f.rawC + min(0, log10(computeForLoss(l1, reference: pre) / pre)) + b.algo + b.dataAlgo
+            let own = f.rawC + min(0, log10(computeForLoss(l1, reference: pre) / pre)) + b.algo + b.dataAlgo + s.traits.dataEfficiency
             if let ref = d.baseModelRef, let teacher = s.models.first(where: { $0.id.uuidString == ref }) {
                 let gap = Families.distillGap(teacherParamsB: teacher.design.paramsB, studentParamsB: d.paramsB, bonuses: b)   // 3.8: one rule with model families
                 c = max(own, min(teacher.c - gap, own + 1.3))
@@ -374,6 +393,32 @@ enum ForecastEngine {
         if d.mixer == .hybrid { longctx += 0.1 }
         var vis = d.vision ? b.skill(.vis) : 0
         if plan.active { lang += plan.dLang; longctx += plan.dLongctx; vis += plan.dVis }
+        if d.mode == .finetune && ftSpecialistBoost > 0 {
+            if d.objective == .coding || d.dataMix == .code {
+                code += ftSpecialistBoost
+                agent += ftSpecialistBoost * 0.6
+            }
+            if d.objective == .reasoning || d.dataMix == .stem {
+                reasoning += ftSpecialistBoost
+            }
+            if d.objective == .science {
+                reasoning += ftSpecialistBoost * 0.85
+                code += ftSpecialistBoost * 0.5
+            }
+            if d.objective == .multimodal && d.vision {
+                vis += ftSpecialistBoost
+            }
+            if d.dataMix == .multilingual {
+                lang += ftSpecialistBoost * 1.5
+            }
+            if d.dataMix == .conversational {
+                chat += ftSpecialistBoost
+            }
+            if d.objective == .efficient && d.dataMix == .balanced {
+                reasoning += ftSpecialistBoost * 0.5
+                code += ftSpecialistBoost * 0.5
+            }
+        }
         var safety = 25 + b.safety + (d.safetyTraining ? 15 : 0) + (d.rlhf ? 5 : 0)
         let safetyTeam = s.workforce(.safety)
         safety += 20 * min(1, safetyTeam / 4)

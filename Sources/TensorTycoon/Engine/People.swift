@@ -19,6 +19,30 @@ enum People {
                   "Wrote an influential responsible scaling policy.", "Former security engineer specialising in model abuse."],
     ]
 
+    /// Deterministically picks a talent trait weighted by role affinity (primary, secondary, or general).
+    static func rollTalent(_ s: inout GameState, role: Role, star: Bool) -> TalentTrait {
+        let roll = s.rng.unit()
+        let primaryCut = star ? 0.45 : 0.25
+        let secondaryCut = primaryCut + 0.35
+        if roll < primaryCut {
+            return TalentTrait.specialty(role)
+        } else if roll < secondaryCut {
+            return s.rng.pick(TalentTrait.secondarySpecialties(role))
+        } else {
+            return s.rng.pick([TalentTrait.mentor, .workhorse, .loyal, .diva])
+        }
+    }
+
+    /// Repeatable cloud credits grant for small-lab milestones, contests, papers, or startup programs.
+    static func awardStartupCredits(_ s: inout GameState, amount: Double, reason: String) {
+        guard amount > 0 else { return }
+        let rounded = amount >= 1_000 ? (amount / 1_000).rounded() * 1_000 : amount.rounded()
+        guard rounded > 0 else { return }
+        s.cloudCredits += rounded
+        Sim.news(&s, "Startup credits: \(Fmt.money(rounded))", "\(reason) Credits are spent automatically on rentals.",
+                 .finance, image: "network", good: true)
+    }
+
     /// A candidate for `office` ("" = headquarters; otherwise a satellite office's ID). `relocated`: someone moving to
     /// headquarters from abroad, on the international rate (3.4 overhaul).
     static func makeCandidate(_ s: inout GameState, role: Role? = nil, star: Bool? = nil, office: String = "", relocated: Bool = false) -> Candidate {
@@ -28,16 +52,18 @@ enum People {
         let r = role ?? s.rng.pick(roles)
         let isStar = star ?? s.rng.chance(0.06)
         let pull = r == .researcher ? (s.publication == .open ? 4.0 : s.publication == .secret ? -5.0 : 0) : 0
-        let skill = isStar ? s.rng.range(85, 99) : clamp(45 + pull + s.traits.hiring + HQ.skillBonus(s, r, office: office) + s.rng.gaussian() * 15, 15, 90)
+        let communityPull = clamp(s.traits.openCommunity, -0.5, 1.0) * 6.0
+        let skill = isStar ? s.rng.range(85, 99) : clamp(45 + pull + communityPull + s.traits.hiring + HQ.skillBonus(s, r, office: office) + s.rng.gaussian() * 15, 15, 90)
         var salary = Macro.salary(r, s.year) * pow(skill / 50, 1.6) * HQ.payFactor(s, office: office, star: isStar, relocated: relocated)
         if isStar && s.year > 2024.5 && r == .researcher { salary *= s.rng.range(3, 12) }   // 2025 talent wars
         let equity = isStar ? s.rng.range(0.05, 0.6) : s.rng.range(0, 0.05)
         let name = "\(s.rng.pick(NameBank.first)) \(s.rng.pick(NameBank.last))"
         var c = Candidate(name: name, role: r, skill: skill.rounded(), salary: (salary / 1000).rounded() * 1000, equity: s.isPublicProgram ? 0 : equity,
                           star: isStar, expires: GameCalendar.addDays(s.date, 45), bio: s.rng.pick(bios[r] ?? [""]))
-        // Stars always bring something special; one in seven others do too.
-        if isStar || s.rng.chance(0.15) {
-            let t = s.rng.chance(isStar ? 0.5 : 0.3) ? TalentTrait.specialty(r) : s.rng.pick([TalentTrait.mentor, .workhorse, .loyal, .diva])
+        // Stars always bring something special; one in seven others do too (higher with strong open community).
+        let traitChance = 0.15 + max(0, clamp(s.traits.openCommunity, 0, 0.5)) * 0.20
+        if isStar || s.rng.chance(traitChance) {
+            let t = rollTalent(&s, role: r, star: isStar)
             c.trait = t.rawValue
             c.salary = (c.salary * (1 + (t.multiplier - 1) * 0.4) / 1000).rounded() * 1000
         }
@@ -57,9 +83,10 @@ enum People {
     static func refreshCandidates(_ s: inout GameState) {
         s.candidates.removeAll { $0.expires < s.date }
         let visas = Nations.candidateFactor(s)   // 3.7: talent visas
+        let communityPool = 1 + clamp(s.traits.openCommunity, 0, 1.0) * 0.5
         let t = HQ.candidateTargets(s, 8 + min(8, HQ.staffCount(s, office: "") / 20))
-        let target = Int((Double(t.total) * visas).rounded())
-        let local = Int((Double(t.local) * visas).rounded())
+        let target = Int((Double(t.total) * visas * communityPool).rounded())
+        let local = Int((Double(t.local) * visas * communityPool).rounded())
         while s.candidates.filter({ $0.office.isEmpty && !$0.sourced }).count < target {   // 3.9: drive candidates come on top
             let locals = s.candidates.filter { $0.office.isEmpty && !$0.relocated && !$0.sourced }.count
             s.candidates.append(makeCandidate(&s, relocated: locals >= local))
@@ -101,21 +128,23 @@ enum People {
             let payRatio = s.employees[i].salary / max(market, 1)
             let crowded = HQ.satellite(s, e.office) == nil ? hqFull : fullSatellites.contains(e.office)
             var m = s.employees[i].morale
-            m += (payRatio - 1) * 6 + momentum + (crowded ? -4 : 0) + (s.cash < 0 ? -10 : 0)
+            m += (payRatio - 1) * 6 + momentum + (crowded ? -4 : 0) + (s.cash < 0 ? -10 : 0) + s.traits.morale
             m += (70 - m) * 0.05
             s.employees[i].morale = clamp(m, 0, 100)
             // Rival labs poach unhappy, highly skilled people (never the loyal ones)
             var risk = (s.employees[i].skill / 100) * max(0, 0.6 - s.employees[i].morale / 100) * 0.12 + (s.employees[i].star ? 0.01 : 0)
             risk *= HQ.poachFactor(s, office: e.office)   // 3.5: big labs abroad recruit harder where pay is lower
             risk *= AdvancedProjects.poachFactor(s, s.employees[i].id)   // 3.8: defence contractors want cleared staff
+            risk *= (1 - clamp(s.traits.retention, -0.5, 0.75))   // 3.9: culture & synergy retention
             if s.employees[i].talent == .loyal { risk = 0 }
             if s.rng.chance(risk), !Stars.intercept(&s, s.employees[i]) { poached.append(s.employees[i]) }   // 3.9: stars get a bidding war instead
         }
-        // Mentors lift everyone; divas grate on their peers.
+        // Mentors lift everyone (softened cap + small scaling bonus); divas grate on their peers.
         let mentors = s.employees.filter { $0.talent == .mentor }.count
+        let mentorBoost = min(12.0, Double(mentors) * 1.5) + (mentors > 8 ? min(3.0, Double(mentors - 8) * 0.35) : 0)
         let divaRoles = s.employees.filter { $0.talent == .diva }.map(\.role)
         for i in s.employees.indices {
-            s.employees[i].morale += min(6, Double(mentors) * 1.5)
+            s.employees[i].morale += mentorBoost
             let divas = divaRoles.filter { $0 == s.employees[i].role }.count - (s.employees[i].talent == .diva ? 1 : 0)
             s.employees[i].morale -= Double(max(0, divas)) * 2.5
             s.employees[i].morale = clamp(s.employees[i].morale, 0, 100)
@@ -162,9 +191,7 @@ enum Events {
         if !s.firedEvents.contains("credits") && s.rounds.count <= 2 && s.rng.chance(0.25) {
             s.firedEvents.insert("credits")
             let amt = y < 2021 ? 100_000.0 : 350_000.0
-            s.cloudCredits += amt
-            Sim.news(&s, "Startup programme: \(Fmt.money(amt)) in cloud credits", "A cloud provider's startup programme accepted you. Credits are spent automatically on rentals.",
-                     .finance, image: "network", good: true)
+            People.awardStartupCredits(&s, amount: amt, reason: "A cloud provider's startup programme accepted you.")
         }
 
         // Viral moment

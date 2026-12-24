@@ -10,6 +10,7 @@ struct SpotlightView: View {
         let s = store.game
         let year = s.date.ym.year
         let viralYear = s.hype.viral.filter { $0.date.ym.year == year }
+        let goodViral = viralYear.filter(\.positive).count
         Page(title: "Spotlight",
              subtitle: "How much the world is waiting for your next thing. Tease it, put on a show, ride the memes and survive the backlash — then spend the hype on a launch.",
              screen: .spotlight) {
@@ -20,7 +21,7 @@ struct SpotlightView: View {
                          symbol: "chart.line.uptrend.xyaxis", tint: .orange)
                 StatTile(title: "Prestige", value: "\(Int(s.hype.prestige.rounded()))", detail: s.hype.hires > 0 ? "\(s.hype.hires) candidates drawn so far" : "Papers and talks draw researchers",
                          symbol: "graduationcap.fill", tint: .indigo)
-                StatTile(title: "Viral this year", value: "\(viralYear.count)", detail: "\(viralYear.filter(\.positive).count) good, \(viralYear.filter { !$0.positive }.count) bad",
+                StatTile(title: "Viral this year", value: "\(viralYear.count)", detail: "\(goodViral) good, \(viralYear.count - goodViral) bad",
                          symbol: "bolt.heart.fill", tint: .pink)
                 StatTile(title: "Next show", value: s.hype.event.map { "\(max(0, GameCalendar.daysBetween(s.date, $0.date))) days" } ?? "—",
                          detail: s.hype.event.map { "\($0.kind.title), \($0.date.gameShort)" } ?? "Nothing booked", symbol: "sparkles.tv.fill", tint: .purple)
@@ -80,6 +81,7 @@ private struct HypeGauge: View {
     let value: Double
 
     var body: some View {
+        let mood = Hype.mood(value)
         ZStack {
             Circle().trim(from: 0, to: 0.5)
                 .stroke(.quaternary, style: StrokeStyle(lineWidth: 16, lineCap: .round))
@@ -90,7 +92,7 @@ private struct HypeGauge: View {
                 .rotationEffect(.degrees(180))
             VStack(spacing: 0) {
                 Text("\(Int(value.rounded()))").font(.system(size: 40, weight: .bold, design: .rounded)).monospacedDigit()
-                Text(Hype.mood(value).uppercased()).font(.caption.weight(.heavy)).foregroundStyle(SpotlightStyle.heat(value))
+                Text(mood.uppercased()).font(.caption.weight(.heavy)).foregroundStyle(SpotlightStyle.heat(value))
             }
             .offset(y: -8)
         }
@@ -99,7 +101,7 @@ private struct HypeGauge: View {
         .clipped()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Hype")
-        .accessibilityValue("\(Int(value)) of 100, \(Hype.mood(value))")
+        .accessibilityValue("\(Int(value)) of 100, \(mood)")
     }
 }
 
@@ -146,7 +148,7 @@ private struct HypeMeterCard: View {
                     .font(.caption).foregroundStyle(.orange)
             }
             if !s.hype.drivers.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
+                LazyVStack(alignment: .leading, spacing: 4) {
                     Text("What moved it").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     ForEach(Array(s.hype.drivers.prefix(7).enumerated()), id: \.offset) { _, d in
                         HStack(spacing: 8) {
@@ -356,7 +358,7 @@ private struct LastShowCard: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                VStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(show.beats.enumerated()), id: \.offset) { i, b in
                         HStack(alignment: .top, spacing: 10) {
                             Text(b.clock).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
@@ -405,25 +407,28 @@ private struct ViralCard: View {
             }
             if s.hype.viral.isEmpty && elsewhere.isEmpty {
                 EmptyStateView(symbol: "bolt.heart", title: "Nothing has caught fire", message: "Release a model people can use. Hype and a big user base make moments likelier.", compact: true)
-            }
-            ForEach(s.hype.viral.prefix(6)) { v in
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: v.positive ? "flame.fill" : "exclamationmark.bubble.fill")
-                        .foregroundStyle(.white)
-                        .frame(width: 26, height: 26)
-                        .background((v.positive ? Color.orange : Color.red).gradient, in: .rect(cornerRadius: 7))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(v.title).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                        HStack(spacing: 8) {
-                            Text(v.hashtag).foregroundStyle(.pink)
-                            Text("\(Fmt.count(v.views)) views")
-                            if abs(v.brandDelta) >= 0.05 { Text("brand \(v.brandDelta >= 0 ? "+" : "")\(Fmt.trim(v.brandDelta, 1))").foregroundStyle(v.brandDelta >= 0 ? Theme.good : Theme.bad) }
-                            if !v.response.isEmpty { Text(v.response) }
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(s.hype.viral.prefix(6)) { v in
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: v.positive ? "flame.fill" : "exclamationmark.bubble.fill")
+                                .foregroundStyle(.white)
+                                .frame(width: 26, height: 26)
+                                .background((v.positive ? Color.orange : Color.red).gradient, in: .rect(cornerRadius: 7))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(v.title).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                                HStack(spacing: 8) {
+                                    Text(v.hashtag).foregroundStyle(.pink)
+                                    Text("\(Fmt.count(v.views)) views")
+                                    if abs(v.brandDelta) >= 0.05 { Text("brand \(v.brandDelta >= 0 ? "+" : "")\(Fmt.trim(v.brandDelta, 1))").foregroundStyle(v.brandDelta >= 0 ? Theme.good : Theme.bad) }
+                                    if !v.response.isEmpty { Text(v.response) }
+                                }
+                                .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            Text(v.date.gameShort).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
                         }
-                        .font(.caption).foregroundStyle(.secondary)
                     }
-                    Spacer(minLength: 4)
-                    Text(v.date.gameShort).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
                 }
             }
             if !elsewhere.isEmpty {
@@ -452,8 +457,11 @@ private struct SocialFeedCard: View {
             }
             if posts.isEmpty {
                 EmptyStateView(symbol: "bubble.left", title: "Nobody's talking yet", message: "Tease something, ship something, or win something.", compact: true)
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(Array(posts)) { p in PulsePostRow(post: p, state: s, showLabs: false) }
+                }
             }
-            ForEach(Array(posts)) { p in PulsePostRow(post: p, state: s, showLabs: false) }
         }
     }
 }
@@ -467,6 +475,7 @@ private struct CircuitCard: View {
     var body: some View {
         let s = state
         let boothWhy = Hype.boothBlocker(s)
+        let upcoming = Conferences.upcoming(s, count: 4)
         Card {
             CardHeader(title: "Conference circuit", symbol: "graduationcap.fill", subtitle: "Papers and talks build prestige; from 25, researchers apply every month") {
                 Button("Events") { store.open(.events) }.buttonStyle(.link)
@@ -476,7 +485,7 @@ private struct CircuitCard: View {
                 Meter(value: s.hype.prestige / 100, tint: .indigo)
                 Text("\(Int(s.hype.prestige.rounded()))").font(.callout.monospacedDigit().weight(.semibold))
             }
-            ForEach(Conferences.upcoming(s, count: 4), id: \.0.id) { item in
+            ForEach(upcoming, id: \.0.id) { item in
                 let (v, d) = item
                 let cfp = GameCalendar.addDays(d, -Conferences.cfpLead)
                 let mine = s.fun.papers.first { $0.venue == v.id && $0.year == d.ym.year }
@@ -516,31 +525,34 @@ private struct HypeLaunchesCard: View {
     var body: some View {
         let s = state
         if !s.hype.launches.isEmpty {
+            let recentLaunches = Array(s.hype.launches.prefix(6))
             Card {
                 CardHeader("Launches and the hype they spent", symbol: "chart.bar.doc.horizontal", subtitle: "Hype at launch against what the model delivered (rank and progress, on the same scale)")
-                ForEach(Array(s.hype.launches.prefix(6).enumerated()), id: \.offset) { _, l in
-                    HStack(spacing: 12) {
-                        Text(l.model).font(.callout.weight(.semibold)).frame(width: 140, alignment: .leading).lineLimit(1)
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text("Hype").font(.caption2).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
-                                Meter(value: l.hype / 100, tint: .orange, height: 6)
-                                Text("\(Int(l.hype))").font(.caption.monospacedDigit()).frame(width: 26)
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(Array(recentLaunches.enumerated()), id: \.offset) { _, l in
+                        HStack(spacing: 12) {
+                            Text(l.model).font(.callout.weight(.semibold)).frame(width: 140, alignment: .leading).lineLimit(1)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text("Hype").font(.caption2).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
+                                    Meter(value: l.hype / 100, tint: .orange, height: 6)
+                                    Text("\(Int(l.hype))").font(.caption.monospacedDigit()).frame(width: 26)
+                                }
+                                HStack(spacing: 6) {
+                                    Text("Delivered").font(.caption2).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
+                                    Meter(value: l.delivered / 100, tint: .green, height: 6)
+                                    Text("\(Int(l.delivered))").font(.caption.monospacedDigit()).frame(width: 26)
+                                }
                             }
-                            HStack(spacing: 6) {
-                                Text("Delivered").font(.caption2).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
-                                Meter(value: l.delivered / 100, tint: .green, height: 6)
-                                Text("\(Int(l.delivered))").font(.caption.monospacedDigit()).frame(width: 26)
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text("+\(Int((l.boost * 100).rounded()))% day one").font(.caption.monospacedDigit())
+                                if l.verdict == "overhyped" { Pill(text: "Overhyped", color: .red) }
+                                else if l.verdict == "sleeper" { Pill(text: "Sleeper hit", color: .green) }
+                                else if l.showScore >= 0 { Pill(text: "Show \(Int(l.showScore))/100", color: .purple) }
                             }
+                            .frame(width: 120, alignment: .trailing)
+                            Text(l.date.gameShort).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
                         }
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Text("+\(Int((l.boost * 100).rounded()))% day one").font(.caption.monospacedDigit())
-                            if l.verdict == "overhyped" { Pill(text: "Overhyped", color: .red) }
-                            else if l.verdict == "sleeper" { Pill(text: "Sleeper hit", color: .green) }
-                            else if l.showScore >= 0 { Pill(text: "Show \(Int(l.showScore))/100", color: .purple) }
-                        }
-                        .frame(width: 120, alignment: .trailing)
-                        Text(l.date.gameShort).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
                     }
                 }
             }

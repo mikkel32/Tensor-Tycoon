@@ -11,7 +11,8 @@ struct ResearchView: View {
     var body: some View {
         @Bindable var store = store
         let s = store.game
-        let rate = Sim.researchRate(s, store.derived.bonuses) * FoundingKit.researchMultiplier(s) + s.rsiRPToday + s.swarmRPToday
+        let rate = ResearchLab.totalDailyRP(s, store.derived.bonuses)
+        let qRate = ResearchLab.queueRate(s, total: rate)
         let core = ResearchCatalog.core + ResearchCatalog.lateGame + ResearchCatalog.capabilityTech
         let doneCount = core.filter { s.researched.contains($0.id) }.count
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -46,6 +47,7 @@ struct ResearchView: View {
                     CapacityCard(state: s, rate: rate)
                         .frame(width: 400)
                 }
+                CategoryMasteryStrip(state: s)
 
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -90,7 +92,7 @@ struct ResearchView: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 Label(cat.rawValue, systemImage: cat.symbol).font(.title3.weight(.semibold))
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 290), spacing: 12, alignment: .top)], spacing: 12) {
-                                    ForEach(items) { item in ResearchCard.make(item, state: s).equatable() }
+                                    ForEach(items) { item in ResearchCard.make(item, state: s, queueRate: qRate).equatable() }
                                 }
                             }
                         }
@@ -105,8 +107,8 @@ struct ResearchView: View {
                     FrontierProgramsSection(state: s)
                 } else {
                     Card {
-                        EmptyStateView(symbol: "sparkles", title: "Frontier programmes open in 2027",
-                                       message: "Once the core tree reaches the frontier, open-ended repeatable research programmes and moonshots appear here.", compact: true)
+                        EmptyStateView(symbol: "sparkles", title: "Frontier programmes unlock in 2027",
+                                       message: "Once the core tree reaches 2027 (currently \(Int(s.year))), \(FrontierProgram.all.count) open-ended repeatable research programmes and moonshots unlock here.", compact: true)
                     }
                 }
             case .rivals:
@@ -273,13 +275,25 @@ private struct QueueCard: View {
     var body: some View {
         let s = state
         let qRate = ResearchLab.queueRate(s, total: rate)
+        let share = ResearchLab.shares(s)
+        let moonRP = rate * share.moon
         var flow = "\(Fmt.trim(rate, 1)) RP/day"
         if s.signatureRPToday > 0 { flow += " · \(Fmt.trim(s.signatureRPToday, 1)) to your signature" }
         if s.studyRPToday > 0 { flow += " · \(Fmt.trim(s.studyRPToday, 1)) to alien study" }
+        if moonRP > 0.05 { flow += " · \(Fmt.trim(moonRP, 1)) to moonshots" }
         if s.researchQueue.count > 1, let totalETA = ResearchLab.totalQueueETA(s, rate: qRate) {
             flow += " · Queue total: \(Fmt.days(totalETA))"
         }
         let recs = ResearchLab.recommendations(s, limit: 3)
+        let sprintCost = ResearchLab.paperSprintCost(s)
+        let sprintRP = ResearchLab.paperSprintRP(s)
+        let sprintErr = ResearchLab.canPaperSprint(s)
+        let sprintCooldownLeft: Int? = {
+            guard let last = s.lastPaperSprintDate else { return nil }
+            let elapsed = GameCalendar.daysBetween(last, s.date)
+            return elapsed < ResearchLab.paperSprintCooldownDays ? ResearchLab.paperSprintCooldownDays - elapsed : nil
+        }()
+        let topLever = ResearchLab.topRPLever(s)
         return Card {
             CardHeader(title: "Research queue", symbol: "lightbulb.fill", subtitle: flow) {
                 HelpButton(term: .researchPoints)
@@ -370,12 +384,67 @@ private struct QueueCard: View {
             }
             let hasAuto = s.researchQueue.contains { s.directorQueued.contains($0) }
             let hasPlayer = s.researchQueue.contains { !s.directorQueued.contains($0) }
+            if let lever = topLever {
+                Button {
+                    switch lever.actionHint {
+                    case "assign_chips":
+                        var n = 0
+                        store.mutate { n = $0.assignResearchChipsForCap() }
+                        store.show(n == 0 ? "No idle chips left to assign" : "Assigned \(Fmt.int(n)) idle chip\(n == 1 ? "" : "s") to research")
+                    case "hire_researcher":
+                        store.open(.team)
+                    case "paper_sprint":
+                        store.act("Paper sprint funded! +\(Fmt.count(sprintRP)) RP") { ResearchLab.paperSprint(&$0) }
+                    default:
+                        break
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: leverSymbol(lever.actionHint))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.teal)
+                            .accessibilityHidden(true)
+                        Text("Top lever: \(lever.label)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Pill(text: "+\(Fmt.trim(lever.gainRPPerDay, 1)) RP/day", color: .teal)
+                        Spacer(minLength: 4)
+                        Image(systemName: "arrow.right.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.teal)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.teal.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.control))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(Color.teal.opacity(0.28), lineWidth: 0.75))
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .help(leverHelp(lever.actionHint))
+            }
             HStack(spacing: 8) {
+                Button {
+                    store.act("Paper sprint funded! +\(Fmt.count(sprintRP)) RP") { ResearchLab.paperSprint(&$0) }
+                } label: {
+                    if let cd = sprintCooldownLeft {
+                        Label("Paper Sprint (\(cd)d left)", systemImage: "bolt.badge.clock")
+                    } else {
+                        Label("Paper Sprint · \(Fmt.money(sprintCost)) (+\(Fmt.count(sprintRP)) RP)", systemImage: "bolt.fill")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.indigo)
+                .controlSize(.small)
+                .disabled(sprintErr != nil)
+                .help(sprintErr ?? "Spend \(Fmt.money(sprintCost)) to inject \(Fmt.count(sprintRP)) RP (~15 days of output) straight into #1 in the queue. \(ResearchLab.paperSprintCooldownDays)-day cooldown.")
                 Button("Queue all published") {
                     var n = 0
                     store.mutate { n = $0.queueAllPublished() }
                     store.show(n == 0 ? "Nothing published left to queue" : "Queued \(n) published techniques")
                 }
+                .controlSize(.small)
                 .help("Queue every published technique you can start now, cheapest first.")
                 if hasPlayer {
                     Button("Clear my picks") {
@@ -398,6 +467,24 @@ private struct QueueCard: View {
                     Label("\(s.eurekas) eureka moment\(s.eurekas == 1 ? "" : "s")", systemImage: "sparkles").font(.caption).foregroundStyle(.secondary)
                 }
             }
+        }
+    }
+
+    private func leverSymbol(_ hint: String) -> String {
+        switch hint {
+        case "assign_chips": "cpu.fill"
+        case "hire_researcher": "person.badge.plus"
+        case "paper_sprint": "bolt.fill"
+        default: "arrow.up.right.circle.fill"
+        }
+    }
+
+    private func leverHelp(_ hint: String) -> String {
+        switch hint {
+        case "assign_chips": "Click to assign idle chips to research experiments up to the compute boost cap."
+        case "hire_researcher": "Click to open the Team screen and hire a researcher."
+        case "paper_sprint": "Click to fund a Paper Sprint right now."
+        default: "Highest-impact lever to boost research output."
         }
     }
 }
@@ -481,21 +568,73 @@ private struct CapacityCard: View {
 
     var body: some View {
         let s = state
+        let bonuses = store.derived.bonuses
+        let bd = Sim.researchBreakdown(s, bonuses)
         Card {
-            CardHeader("Research capacity", symbol: "brain")
-            let researchers = s.employees.filter { $0.role == .researcher }
+            CardHeader(title: "Research capacity", symbol: "brain") {
+                if bd.agility > 1.001 {
+                    Pill(text: "Agility ×\(Fmt.trim(bd.agility, 2))", color: .teal, symbol: "hare.fill")
+                        .help("Small-lab agility: lean teams move faster, tapering smoothly from ×1.35 at ≤4 staff down to ×1.0 at 30 staff.")
+                }
+            }
+            let researchers = s.staff(.researcher)
             SpecRow(label: "Research scientists", value: "\(researchers.count) (+ you)")
             if !researchers.isEmpty {
                 SpecRow(label: "Average skill", value: "\(Int(researchers.reduce(0) { $0 + $1.skill } / Double(researchers.count)))")
             }
-            SpecRow(label: "Research points / day", value: Fmt.trim(rate, 1))
+            SpecRow(label: "Research points / day", value: Fmt.trim(bd.grandTotal, 1))
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    Text("RP/day breakdown").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    Spacer()
+                    if bd.agility > 1.001 {
+                        Text("Lean team bonus").font(.caption2).foregroundStyle(.teal)
+                    }
+                }
+                breakdownRow("Founder", "+\(Fmt.trim(bd.founder, 2))")
+                breakdownRow("Researchers", "+\(Fmt.trim(bd.people, 2))")
+                breakdownRow("Compute (\(Fmt.trim(bd.computePF, 0)) PF)", "×\(Fmt.trim(bd.computeMult, 2)) +\(Fmt.trim(bd.computeFlat, 1))")
+                if bd.agility > 1.001 {
+                    breakdownRow("Small-lab agility", "×\(Fmt.trim(bd.agility, 2))", color: .teal)
+                }
+                if abs(bd.openCommunity - 1.0) > 0.001 {
+                    breakdownRow("Open community", "×\(Fmt.trim(bd.openCommunity, 2))", color: bd.openCommunity >= 1 ? .green : .orange)
+                }
+                if abs(bd.bonusRP) > 0.001 {
+                    breakdownRow("Tech bonuses", signedPct(bd.bonusRP), color: bd.bonusRP > 0 ? .green : .orange)
+                }
+                if bd.masteryRP > 0.001 {
+                    breakdownRow("Category mastery", "+\(Fmt.pct(bd.masteryRP, decimals: 1))", color: .purple)
+                }
+                if abs(bd.traitRP) > 0.001 {
+                    breakdownRow("Lab traits", signedPct(bd.traitRP), color: bd.traitRP > 0 ? .green : .orange)
+                }
+                if bd.friction > 0.001 {
+                    breakdownRow("Security friction", "−\(Fmt.pct(bd.friction, decimals: 1))", color: .orange)
+                }
+                if abs(bd.foundingKitMult - 1.0) > 0.001 {
+                    breakdownRow("Founding kit", "×\(Fmt.trim(bd.foundingKitMult, 2))", color: .indigo)
+                }
+                if bd.swarmRP > 0.01 {
+                    breakdownRow("Agent swarm", "+\(Fmt.trim(bd.swarmRP, 1))/d", color: .cyan)
+                }
+                if bd.rsiRP > 0.01 {
+                    breakdownRow("Self-improvement (RSI)", "+\(Fmt.trim(bd.rsiRP, 1))/d", color: .pink)
+                }
+                Divider().padding(.vertical, 2)
+                HStack {
+                    Text("Total output").font(.caption2.weight(.semibold))
+                    Spacer()
+                    Text("\(Fmt.trim(bd.grandTotal, 1)) RP/day").font(.caption2.monospacedDigit().weight(.semibold))
+                }
+            }
+            .padding(8)
+            .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(Theme.hairline, lineWidth: 0.5))
             Text("Compute for experiments").font(.caption.weight(.semibold)).padding(.top, 4)
             let pools = store.derived.pools
             if pools.isEmpty { Text("No accelerators.").font(.caption).foregroundStyle(.secondary) }
-            let bonuses = store.derived.bonuses
-            let kit = FoundingKit.researchMultiplier(s)
             let totalPF = Sim.researchPF(s.researchChips)
-            let nowRP = Sim.researchRate(s, bonuses, computePF: totalPF) * kit
             ForEach(pools) { p in
                 let assigned = s.researchChips[p.accel.id] ?? 0
                 let otherPF = max(0, totalPF - Double(assigned) * p.accel.bf16 / 1000)
@@ -503,7 +642,7 @@ private struct CapacityCard: View {
                                 otherPF: otherPF,
                                 rpWith: { n in
                                     let pf = otherPF + Double(n) * p.accel.bf16 / 1000
-                                    return rate + (Sim.researchRate(s, bonuses, computePF: pf) * kit - nowRP)
+                                    return Sim.researchBreakdown(s, bonuses, computePF: pf).grandTotal
                                 })
             }
             let capPF = Sim.researchComputeCapPF
@@ -534,6 +673,101 @@ private struct CapacityCard: View {
             .labelsHidden()
             Text(s.publication.detail).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Button("Hire researchers") { store.open(.team) }.buttonStyle(.link).font(.caption)
+        }
+    }
+
+    private func breakdownRow(_ label: String, _ value: String, color: Color = .primary) -> some View {
+        HStack(spacing: 6) {
+            Text(label).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            Spacer(minLength: 4)
+            Text(value).font(.caption2.monospacedDigit().weight(.medium)).foregroundStyle(color)
+        }
+    }
+
+    private func signedPct(_ v: Double) -> String {
+        "\(v >= 0 ? "+" : "−")\(Fmt.pct(abs(v), decimals: 1))"
+    }
+}
+
+private struct CategoryMasteryStrip: View {
+    let state: GameState
+
+    var body: some View {
+        let masteries = ResearchCatalog.categoryMastery(state.researched)
+        let globalBonus = ResearchCatalog.globalMasteryRPBonus(state.researched)
+        let runsRewarded = state.researchRunsRewarded
+        Card(padding: Theme.Space.m) {
+            HStack(spacing: 8) {
+                Label("Category mastery", systemImage: "rosette")
+                    .font(.callout.weight(.semibold))
+                if globalBonus > 0.001 {
+                    Pill(text: "+\(Fmt.pct(globalBonus, decimals: 1)) global RP", color: .purple, symbol: "arrow.up.right")
+                }
+                if runsRewarded > 0 {
+                    Pill(text: "\(Fmt.int(runsRewarded)) run\(runsRewarded == 1 ? "" : "s") fed RP", color: .teal, symbol: "bolt.circle.fill")
+                        .help("Completed training runs that generated empirical RP insights for your research queue.")
+                } else {
+                    Text("Complete training runs for +RP insights")
+                        .font(.caption2).foregroundStyle(.tertiary)
+                }
+                Spacer()
+                Text("25% · 50% · 75% · 100% unlock speed & RP tiers")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 8, alignment: .top)], spacing: 8) {
+                ForEach(masteries) { m in
+                    let tint = masteryColor(m.tier)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 5) {
+                            Image(systemName: m.category.symbol)
+                                .font(.caption2)
+                                .foregroundStyle(m.tier > 0 ? tint : .secondary)
+                                .accessibilityHidden(true)
+                            Text(m.category.rawValue)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                            Spacer(minLength: 2)
+                            Pill(text: "T\(m.tier)", color: m.tier > 0 ? tint : .secondary)
+                        }
+                        Meter(value: m.fraction, tint: m.tier > 0 ? tint : .secondary.opacity(0.6), height: 5)
+                        HStack(spacing: 4) {
+                            Text("\(m.done)/\(m.total)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 2)
+                            if m.tier > 0 {
+                                Text("+\(Int((m.speedBonus * 100).rounded()))% spd")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(tint)
+                                    .help("Mastery perks: +\(Int((m.speedBonus * 100).rounded()))% speed in \(m.category.rawValue), +\(Fmt.pct(m.rpBonus, decimals: 1)) global RP")
+                            }
+                            if let next = m.nextThreshold {
+                                Text("→\(Int((next * 100).rounded()))%")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                            } else {
+                                Text("Max")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                    .padding(8)
+                    .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.control))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control)
+                        .strokeBorder(m.tier > 0 ? tint.opacity(0.35) : Theme.hairline, lineWidth: m.tier > 0 ? 0.75 : 0.5))
+                }
+            }
+        }
+    }
+
+    private func masteryColor(_ tier: Int) -> Color {
+        switch tier {
+        case 1: .teal
+        case 2: .blue
+        case 3: .purple
+        case 4: .orange
+        default: .secondary
         }
     }
 }
@@ -1051,23 +1285,43 @@ struct ResearchCard: View, Equatable {
     let result: Double?
     /// 3.9: why it can't be queued (alien-gated, someone else's breakthrough, or a prerequisite that is), if it can't.
     let locked: String?
+    /// Per-item speed multiplier from mastery, traits, architecture design and founding kit.
+    var speedMult: Double = 1.0
+    /// Effective ETA in days at current queue RP rate (rounded coarsely for smooth Equatable checks).
+    var etaDays: Double? = nil
+    var isXeno: Bool = false
+    var xenoGated: Bool = false
     /// Show inline Queue / Research now / Remove buttons (hidden when embedded in TechDetailPanel which renders its own).
     var showActions: Bool = true
 
-    static func make(_ item: ResearchItem, state s: GameState, showActions: Bool = true) -> ResearchCard {
+    static func make(_ item: ResearchItem, state s: GameState, showActions: Bool = true, queueRate: Double? = nil) -> ResearchCard {
         let cost = Sim.researchCost(item, year: s.year)
         let done = s.researched.contains(item.id)
+        let progressRP = s.researchProgress[item.id] ?? 0
+        let rawMult = ResearchLab.itemSpeedMultiplier(s, item)
+        let mult = (rawMult * 100).rounded() / 100
+        let qRate = queueRate ?? ResearchLab.queueRate(s, total: ResearchLab.totalDailyRP(s, s.bonuses))
+        let eta: Double? = {
+            guard !done, qRate > 0.01 else { return nil }
+            let raw = max(0, (cost - progressRP) / max(0.1, rawMult)) / qRate
+            return raw < 10 ? (raw * 2).rounded() / 2 : raw.rounded()
+        }()
+        let isXeno = item.id.hasPrefix("xeno_")
+        let xenoGated = isXeno && !XenoScience.researchUnlocked(item.id, s)
         return ResearchCard(item: item, done: done, queuedAt: s.researchQueue.firstIndex(of: item.id),
                             isAuto: s.directorQueued.contains(item.id),
                             missing: item.prereqs.filter { !s.researched.contains($0) }.compactMap { ResearchCatalog.byID[$0]?.name },
-                            cost: (cost / 10).rounded() * 10, progress: ((s.researchProgress[item.id] ?? 0) / max(cost, 1) * 100).rounded() / 100,
+                            cost: (cost / 10).rounded() * 10, progress: (progressRP / max(cost, 1) * 100).rounded() / 100,
                             published: s.year >= item.year && !item.isExotic, ahead: item.year > s.year + 0.5, result: s.researchResults[item.id],
-                            locked: done ? nil : ResearchLab.blockReason(s, item.id), showActions: showActions)
+                            locked: done ? nil : ResearchLab.blockReason(s, item.id),
+                            speedMult: mult, etaDays: eta, isXeno: isXeno, xenoGated: xenoGated,
+                            showActions: showActions)
     }
 
     static func == (a: ResearchCard, b: ResearchCard) -> Bool {
         a.item.id == b.item.id && a.done == b.done && a.queuedAt == b.queuedAt && a.isAuto == b.isAuto && a.missing == b.missing && a.cost == b.cost
             && a.progress == b.progress && a.published == b.published && a.ahead == b.ahead && a.result == b.result && a.locked == b.locked
+            && a.speedMult == b.speedMult && a.etaDays == b.etaDays && a.isXeno == b.isXeno && a.xenoGated == b.xenoGated
             && a.showActions == b.showActions
     }
 
@@ -1091,9 +1345,21 @@ struct ResearchCard: View, Equatable {
                     resultPill(r)
                 } else if !done {
                     Pill(text: "\(Fmt.count(cost)) RP", color: .blue)
-                    if item.isExotic { Pill(text: "Unique to you", color: .purple) }
-                    else if published && cost < item.cost { Pill(text: "Published −\(Int(((1 - cost / item.cost) * 100).rounded()))%", color: .green) }
-                    else if ahead { Pill(text: "Ahead of its time", color: .orange) }
+                    if speedMult > 1.05 {
+                        Pill(text: "×\(Fmt.trim(speedMult, 2))", color: .teal, symbol: "bolt.fill")
+                    }
+                    if let d = etaDays {
+                        Pill(text: Fmt.days(d), color: .secondary, symbol: "clock")
+                    }
+                    if isXeno {
+                        Pill(text: xenoGated ? "Alien-gated" : "Xeno tech", color: xenoGated ? .orange : .mint, symbol: xenoGated ? "lock.fill" : "sparkles")
+                    } else if item.isExotic {
+                        Pill(text: "Unique to you", color: .purple)
+                    } else if published && cost < item.cost {
+                        Pill(text: "Published −\(Int(((1 - cost / item.cost) * 100).rounded()))%", color: .green)
+                    } else if ahead {
+                        Pill(text: "Ahead of its time", color: .orange)
+                    }
                 }
             }
             Text(item.blurb).font(.caption).foregroundStyle(.secondary).lineLimit(5).fixedSize(horizontal: false, vertical: true)

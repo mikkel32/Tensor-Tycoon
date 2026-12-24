@@ -79,19 +79,21 @@ private struct NationsEffectsCard: View {
         Card {
             CardHeader("Effects on you", symbol: "person.crop.circle.badge.exclamationmark",
                        subtitle: "What national strategies do to your costs and business right now")
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(r.title).font(.callout).frame(width: 170, alignment: .leading)
-                    HStack(spacing: 3) {
-                        if let good = r.good {
-                            Image(systemName: good ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                                .font(.caption2).accessibilityLabel(good ? "Helps you" : "Hurts you")
+            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(r.title).font(.callout).frame(width: 170, alignment: .leading)
+                        HStack(spacing: 3) {
+                            if let good = r.good {
+                                Image(systemName: good ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                                    .font(.caption2).accessibilityLabel(good ? "Helps you" : "Hurts you")
+                            }
+                            Text(r.value).font(.callout.monospacedDigit().weight(.semibold))
                         }
-                        Text(r.value).font(.callout.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(r.good == true ? Theme.good : (r.good == false ? Theme.bad : Color.secondary))
+                        .frame(width: 92, alignment: .leading)
+                        Text(r.why).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
-                    .foregroundStyle(r.good == true ? Theme.good : (r.good == false ? Theme.bad : Color.secondary))
-                    .frame(width: 92, alignment: .leading)
-                    Text(r.why).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Text("Costs move with the dials at home (and with energy policy wherever your datacenters are). Rival labs read their own home strategy when they choose what to specialise in.")
@@ -116,21 +118,24 @@ private struct NationsRivalsCard: View {
             }
             if labs.isEmpty {
                 Text("Labs pick a specialty once they have a model on the market.").font(.callout).foregroundStyle(.secondary)
-            }
-            ForEach(labs.prefix(8)) { c in
-                if let st = s.nations.focus[c.id], let f = st.rivalFocus {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(c.def.name).font(.callout).frame(width: 140, alignment: .leading).lineLimit(1)
-                        Label(f.title, systemImage: f.symbol).font(.caption.weight(.semibold))
-                            .foregroundStyle(Theme.competitorColor(c.def.color))
-                            .frame(width: 150, alignment: .leading)
-                        if let next = RivalFocus(rawValue: st.considering) {
-                            Pill(text: "Weighing \(next.title.lowercased())", color: .orange)
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(labs.prefix(8)) { c in
+                        if let st = s.nations.focus[c.id], let f = st.rivalFocus {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(c.def.name).font(.callout).frame(width: 140, alignment: .leading).lineLimit(1)
+                                Label(f.title, systemImage: f.symbol).font(.caption.weight(.semibold))
+                                    .foregroundStyle(Theme.competitorColor(c.def.color))
+                                    .frame(width: 150, alignment: .leading)
+                                if let next = RivalFocus(rawValue: st.considering) {
+                                    Pill(text: "Weighing \(next.title.lowercased())", color: .orange)
+                                }
+                                Spacer(minLength: 0)
+                                Text(Nations.home(c.id).short).font(.caption2).foregroundStyle(.secondary)
+                            }
+                            .help(st.reason)
                         }
-                        Spacer(minLength: 0)
-                        Text(Nations.home(c.id).short).font(.caption2).foregroundStyle(.secondary)
                     }
-                    .help(st.reason)
                 }
             }
             if let last = s.nations.rivalLog.first {
@@ -168,37 +173,40 @@ private struct NationsTable: View {
                 Text("Jobless").frame(width: 54, alignment: .trailing)
             }
             .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            ForEach(Region.allCases) { r in
-                let st = n.strategy(r)
-                let e = n.economy(r)
-                Button { pick(r) } label: {
-                    HStack(spacing: 8) {
-                        Text(r.title).font(.callout.weight(r == selected ? .semibold : .regular)).frame(width: 120, alignment: .leading)
-                        Text(st.stance).font(.caption).foregroundStyle(.secondary).frame(width: 130, alignment: .leading)
-                        ForEach(NationLever.allCases) { l in
-                            let v = st.level(l)
-                            VStack(spacing: 2) {
-                                Text("\(Int(v.rounded()))").font(.caption.monospacedDigit())
-                                Meter(value: v / 100, tint: NationsTint.lever(l), height: 4)
+            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                ForEach(Region.allCases) { r in
+                    let st = n.strategy(r)
+                    let e = n.economy(r)
+                    let recDepth = Nations.recessionDepth(state, r)
+                    Button { pick(r) } label: {
+                        HStack(spacing: 8) {
+                            Text(r.title).font(.callout.weight(r == selected ? .semibold : .regular)).frame(width: 120, alignment: .leading)
+                            Text(st.stance).font(.caption).foregroundStyle(.secondary).frame(width: 130, alignment: .leading)
+                            ForEach(NationLever.allCases) { l in
+                                let v = st.level(l)
+                                VStack(spacing: 2) {
+                                    Text("\(Int(v.rounded()))").font(.caption.monospacedDigit())
+                                    Meter(value: v / 100, tint: NationsTint.lever(l), height: 4)
+                                }
+                                .frame(width: 46)
                             }
-                            .frame(width: 46)
-                        }
-                        Spacer()
-                        HStack(spacing: 2) {
-                            if Nations.recessionDepth(state, r) > 0 {
-                                Image(systemName: Tone.bad.symbol).font(.caption2).foregroundStyle(Theme.bad).accessibilityLabel("Recession")
-                                    .help("In recession: growth −\(Fmt.trim(Nations.recessionDepth(state, r), 1)) points")
+                            Spacer()
+                            HStack(spacing: 2) {
+                                if recDepth > 0 {
+                                    Image(systemName: Tone.bad.symbol).font(.caption2).foregroundStyle(Theme.bad).accessibilityLabel("Recession")
+                                        .help("In recession: growth −\(Fmt.trim(recDepth, 1)) points")
+                                }
+                                Text("\(Fmt.trim(e.gdpGrowth, 1))%").font(.caption.monospacedDigit())
                             }
-                            Text("\(Fmt.trim(e.gdpGrowth, 1))%").font(.caption.monospacedDigit())
+                            .frame(width: 48, alignment: .trailing)
+                            Text("\(Fmt.trim(e.aiShare, 1))%").font(.caption.monospacedDigit()).frame(width: 54, alignment: .trailing)
+                            Text("\(Fmt.trim(e.automation, 2))%").font(.caption.monospacedDigit()).frame(width: 54, alignment: .trailing)
                         }
-                        .frame(width: 48, alignment: .trailing)
-                        Text("\(Fmt.trim(e.aiShare, 1))%").font(.caption.monospacedDigit()).frame(width: 54, alignment: .trailing)
-                        Text("\(Fmt.trim(e.automation, 2))%").font(.caption.monospacedDigit()).frame(width: 54, alignment: .trailing)
+                        .padding(.vertical, 3)
+                        .background(r == selected ? Color.accentColor.opacity(0.08) : Color.clear)
                     }
-                    .padding(.vertical, 3)
-                    .background(r == selected ? Color.accentColor.opacity(0.08) : Color.clear)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
             HStack(spacing: 14) {
                 ForEach(NationLever.allCases) { l in
@@ -256,19 +264,21 @@ private struct NationsTimelineCard: View {
     let region: Region
 
     var body: some View {
-        let notes = state.nations.timeline.filter { $0.who == region.rawValue }.prefix(10)
+        let notes = Array(state.nations.timeline.filter { $0.who == region.rawValue }.prefix(10))
+        let rows = Array(state.nations.years.filter { $0.region == region.rawValue }.suffix(8).reversed())
         Card {
             CardHeader("\(region.short) strategy, year by year", symbol: "calendar", subtitle: "Each January's review and any recessions, newest first")
-            ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(note.kind == "recession" ? note.date.gameMonth : "\(note.date.ym.year)").font(.caption.monospacedDigit().weight(.semibold)).frame(width: 64, alignment: .leading)
-                    if note.kind == "recession" {
-                        Image(systemName: "chart.line.downtrend.xyaxis").font(.caption2).foregroundStyle(Theme.warning).accessibilityLabel("Recession")
+            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(note.kind == "recession" ? note.date.gameMonth : "\(note.date.ym.year)").font(.caption.monospacedDigit().weight(.semibold)).frame(width: 64, alignment: .leading)
+                        if note.kind == "recession" {
+                            Image(systemName: "chart.line.downtrend.xyaxis").font(.caption2).foregroundStyle(Theme.warning).accessibilityLabel("Recession")
+                        }
+                        Text(note.text).font(.caption).fixedSize(horizontal: false, vertical: true)
                     }
-                    Text(note.text).font(.caption).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            let rows = state.nations.years.filter { $0.region == region.rawValue }.suffix(8)
             if !rows.isEmpty {
                 Divider()
                 HStack {
@@ -279,15 +289,17 @@ private struct NationsTimelineCard: View {
                     Text("Jobless").frame(width: 56, alignment: .trailing)
                 }
                 .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                ForEach(Array(rows.reversed().enumerated()), id: \.offset) { _, y in
-                    HStack {
-                        Text("\(y.year)").frame(width: 40, alignment: .leading)
-                        Text("\(Fmt.trim(y.gdpGrowth, 1))%").frame(width: 50, alignment: .trailing)
-                        Text("\(Fmt.trim(y.aiShare, 1))%").frame(width: 56, alignment: .trailing)
-                        Text(Fmt.money(y.aiInvestment)).frame(width: 100, alignment: .trailing)
-                        Text("\(Fmt.trim(y.automation, 2))%").frame(width: 56, alignment: .trailing)
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, y in
+                        HStack {
+                            Text("\(y.year)").frame(width: 40, alignment: .leading)
+                            Text("\(Fmt.trim(y.gdpGrowth, 1))%").frame(width: 50, alignment: .trailing)
+                            Text("\(Fmt.trim(y.aiShare, 1))%").frame(width: 56, alignment: .trailing)
+                            Text(Fmt.money(y.aiInvestment)).frame(width: 100, alignment: .trailing)
+                            Text("\(Fmt.trim(y.automation, 2))%").frame(width: 56, alignment: .trailing)
+                        }
+                        .font(.caption2.monospacedDigit())
                     }
-                    .font(.caption2.monospacedDigit())
                 }
             }
         }
@@ -360,12 +372,14 @@ struct LabSpecialisationCard: View {
     var body: some View {
         let s = state
         let st = s.nations.focus[comp.id]
+        let home = Nations.home(comp.id)
+        let compColor = Theme.competitorColor(comp.def.color)
         Card {
             CardHeader("Specialisation & why", symbol: "scope", subtitle: "Where it focuses, read from its strengths, its home country's strategy and where you're strong")
             if let st, let f = st.rivalFocus {
                 Label("\(f.title)\(st.since.map { " since \($0.gameMonth)" } ?? "")", systemImage: f.symbol)
                     .font(.callout.weight(.semibold))
-                    .foregroundStyle(Theme.competitorColor(comp.def.color))
+                    .foregroundStyle(compColor)
                 Text(st.reason).font(.caption).fixedSize(horizontal: false, vertical: true)
                 Text("Effect: \(f.effect)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let next = RivalFocus(rawValue: st.considering) {
@@ -373,18 +387,20 @@ struct LabSpecialisationCard: View {
                           systemImage: "hourglass")
                         .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
-                SpecRow(label: "Home", value: "\(Nations.home(comp.id).title) · \(s.nations.strategy(Nations.home(comp.id)).stance)")
+                SpecRow(label: "Home", value: "\(home.title) · \(s.nations.strategy(home).stance)")
                 if let next = st.nextReview, comp.alive { SpecRow(label: "Next review", value: next.gameMonth) }
                 let scores = st.scores.sorted { $0.value > $1.value }
                 if !scores.isEmpty {
                     Text("How each specialty scored at its last review").font(.caption.weight(.semibold))
                     let top = max(0.01, scores.first?.value ?? 1)
-                    ForEach(scores, id: \.key) { k, v in
-                        if let rf = RivalFocus(rawValue: k) {
-                            HStack(spacing: 8) {
-                                Text(rf.title).font(.caption).frame(width: 120, alignment: .leading)
-                                Meter(value: clamp(v / top, 0, 1), tint: rf == f ? Theme.competitorColor(comp.def.color) : .secondary, height: 5)
-                                Text(Fmt.trim(v, 2)).font(.caption2.monospacedDigit()).frame(width: 36, alignment: .trailing)
+                    LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                        ForEach(scores, id: \.key) { k, v in
+                            if let rf = RivalFocus(rawValue: k) {
+                                HStack(spacing: 8) {
+                                    Text(rf.title).font(.caption).frame(width: 120, alignment: .leading)
+                                    Meter(value: clamp(v / top, 0, 1), tint: rf == f ? compColor : .secondary, height: 5)
+                                    Text(Fmt.trim(v, 2)).font(.caption2.monospacedDigit()).frame(width: 36, alignment: .trailing)
+                                }
                             }
                         }
                     }
@@ -470,33 +486,36 @@ private struct CountriesCard: View {
         Card {
             CardHeader("Countries", symbol: "mappin.and.ellipse",
                        subtitle: "Attractiveness for an AI lab, 0–100: a summary of what the game charges and pays you there today (costs, tax, talent, capital, public money, power, the economy, chip access). Click a country for its own dials.")
-            ForEach(CountryCatalog.all) { c in
-                let a = Nations.appeal(s, c.id)
-                let last = s.nations.countries[c.id]?.history.dropLast().last?.appeal
-                let change = last.map { a.value - $0 }
-                Button { pick(c.id) } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        FlagView(id: c.id).frame(width: 21, height: 14)
-                        Text(c.name).font(.callout.weight(c.id == selected ? .semibold : .regular)).frame(width: 120, alignment: .leading)
-                        Text("\(Int(a.value.rounded()))").font(.callout.monospacedDigit().weight(.semibold)).frame(width: 32, alignment: .trailing)
-                        Meter(value: a.value / 100, tint: c.id == s.hqCountry ? Color.accentColor : Theme.neutral, height: 5).frame(width: 90)
-                        if let change, abs(change) >= 0.5 {
-                            Label(Fmt.signed(change, 0), systemImage: change > 0 ? "arrow.up.right" : "arrow.down.right")
-                                .font(.caption.monospacedDigit()).foregroundStyle(change > 0 ? Theme.good : Theme.bad)
-                                .frame(width: 56, alignment: .leading)
-                        } else {
-                            Text("—").font(.caption).foregroundStyle(.tertiary).frame(width: 56, alignment: .leading)
+            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                ForEach(CountryCatalog.all) { c in
+                    let a = Nations.appeal(s, c.id)
+                    let last = s.nations.countries[c.id]?.history.dropLast().last?.appeal
+                    let change = last.map { a.value - $0 }
+                    let reasonShort = Self.reasons(a.parts)
+                    Button { pick(c.id) } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            FlagView(id: c.id).frame(width: 21, height: 14)
+                            Text(c.name).font(.callout.weight(c.id == selected ? .semibold : .regular)).frame(width: 120, alignment: .leading)
+                            Text("\(Int(a.value.rounded()))").font(.callout.monospacedDigit().weight(.semibold)).frame(width: 32, alignment: .trailing)
+                            Meter(value: a.value / 100, tint: c.id == s.hqCountry ? Color.accentColor : Theme.neutral, height: 5).frame(width: 90)
+                            if let change, abs(change) >= 0.5 {
+                                Label(Fmt.signed(change, 0), systemImage: change > 0 ? "arrow.up.right" : "arrow.down.right")
+                                    .font(.caption.monospacedDigit()).foregroundStyle(change > 0 ? Theme.good : Theme.bad)
+                                    .frame(width: 56, alignment: .leading)
+                            } else {
+                                Text("—").font(.caption).foregroundStyle(.tertiary).frame(width: 56, alignment: .leading)
+                            }
+                            Text(reasonShort)
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                .help(Self.reasons(a.parts, count: 8))
+                            Spacer(minLength: 0)
+                            if c.id == s.hqCountry { Pill("Home", tone: .accent) }
                         }
-                        Text(Self.reasons(a.parts))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            .help(Self.reasons(a.parts, count: 8))
-                        Spacer(minLength: 0)
-                        if c.id == s.hqCountry { Pill("Home", tone: .accent) }
+                        .padding(.vertical, 2)
+                        .background(c.id == selected ? Color.accentColor.opacity(0.08) : Color.clear)
                     }
-                    .padding(.vertical, 2)
-                    .background(c.id == selected ? Color.accentColor.opacity(0.08) : Color.clear)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
             Text("Change is against the last January review. The US is its own region; the four European countries set their own funding, sovereign programme, talent and energy policy on top of the EU's rules.")
                 .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -522,27 +541,31 @@ private struct CountryDetailCard: View {
         Card {
             CardHeader("\(c.name): attractiveness \(Int(a.value.rounded()))", symbol: "flag.fill",
                        subtitle: c.character.isEmpty ? "The US sets its own rules as a region." : "National dials on top of the \(c.region.short)'s, reviewed each January")
-            ForEach(Array(a.parts.enumerated()), id: \.offset) { _, p in
-                HStack(spacing: 8) {
-                    Text(p.label).font(.caption).frame(width: 220, alignment: .leading)
-                    Image(systemName: p.value > 0 ? Tone.good.symbol : Tone.bad.symbol).font(.caption2)
-                        .foregroundStyle(p.value > 0 ? Theme.good : Theme.bad).accessibilityLabel(p.value > 0 ? "Helps" : "Hurts")
-                    Text(Fmt.signed(p.value, 1)).font(.caption.monospacedDigit())
+            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                ForEach(Array(a.parts.enumerated()), id: \.offset) { _, p in
+                    HStack(spacing: 8) {
+                        Text(p.label).font(.caption).frame(width: 220, alignment: .leading)
+                        Image(systemName: p.value > 0 ? Tone.good.symbol : Tone.bad.symbol).font(.caption2)
+                            .foregroundStyle(p.value > 0 ? Theme.good : Theme.bad).accessibilityLabel(p.value > 0 ? "Helps" : "Hurts")
+                        Text(Fmt.signed(p.value, 1)).font(.caption.monospacedDigit())
+                    }
                 }
             }
             if !c.character.isEmpty {
                 Divider()
                 let region = s.nations.strategy(c.region)
-                ForEach(NationLever.allCases) { l in
-                    let v = Nations.level(s, country: id, l)
-                    let r = region.level(l)
-                    HStack(spacing: 8) {
-                        Image(systemName: l.symbol).foregroundStyle(NationsTint.lever(l)).frame(width: 18)
-                        Text(l.title).font(.caption.weight(.semibold)).frame(width: 150, alignment: .leading)
-                        Text("\(Int(v.rounded()))").font(.caption.monospacedDigit()).frame(width: 28, alignment: .trailing)
-                        Text("\(c.region.short) \(Int(r.rounded()))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
-                        if c.characterWhy.indices.contains(l.index), !c.characterWhy[l.index].isEmpty {
-                            Text(c.characterWhy[l.index]).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(NationLever.allCases) { l in
+                        let v = Nations.level(s, country: id, l)
+                        let r = region.level(l)
+                        HStack(spacing: 8) {
+                            Image(systemName: l.symbol).foregroundStyle(NationsTint.lever(l)).frame(width: 18)
+                            Text(l.title).font(.caption.weight(.semibold)).frame(width: 150, alignment: .leading)
+                            Text("\(Int(v.rounded()))").font(.caption.monospacedDigit()).frame(width: 28, alignment: .trailing)
+                            Text("\(c.region.short) \(Int(r.rounded()))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
+                            if c.characterWhy.indices.contains(l.index), !c.characterWhy[l.index].isEmpty {
+                                Text(c.characterWhy[l.index]).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
                         }
                     }
                 }

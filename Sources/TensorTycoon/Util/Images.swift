@@ -46,6 +46,15 @@ enum ImageLibrary {
     private static var missing: Set<String> = []
     private static var inFlight: [String: Task<CGImage?, Never>] = [:]
 
+    /// Bounded background queue so fast scrolling through photo grids never saturates Swift's cooperative pool.
+    nonisolated private static let decodeQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "TensorTycoon.imageDecode"
+        q.qualityOfService = .userInitiated
+        q.maxConcurrentOperationCount = 4
+        return q
+    }()
+
     /// Pre-indexed file URLs (`key -> URL`), scanned once lazily off the hot render path.
     nonisolated private static let fileIndex: [String: URL] = {
         var dirs: [URL] = []
@@ -71,15 +80,46 @@ enum ImageLibrary {
         return map
     }()
 
+    nonisolated private static func predecodedBitmap(_ cg: CGImage) -> CGImage {
+        let width = cg.width
+        let height = cg.height
+        guard width > 0, height > 0 else { return cg }
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        // Already in native premultiplied BGRA8888 sRGB — skip redundant redraw.
+        if cg.bitsPerComponent == 8,
+           cg.bitsPerPixel == 32,
+           cg.bitmapInfo.rawValue == bitmapInfo,
+           cg.colorSpace?.name == CGColorSpace.sRGB {
+            return cg
+        }
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return cg
+        }
+        ctx.interpolationQuality = .medium
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage() ?? cg
+    }
+
     nonisolated private static func decodeCG(_ key: String, size: Size) -> CGImage? {
-        guard let u = fileIndex[key], let src = CGImageSourceCreateWithURL(u as CFURL, nil) else { return nil }
+        let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let u = fileIndex[key], let src = CGImageSourceCreateWithURL(u as CFURL, srcOpts as CFDictionary) else { return nil }
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: size.rawValue,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
         ]
-        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+        guard let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return predecodedBitmap(thumb)
     }
 
     private static func cache(for size: Size) -> NSCache<NSString, NSImage> {
@@ -103,8 +143,12 @@ enum ImageLibrary {
         if let existing = inFlight[rawKey] {
             task = existing
         } else {
-            let t = Task.detached(priority: .userInitiated) {
-                Self.decodeCG(key, size: size)
+            let t = Task<CGImage?, Never> {
+                await withCheckedContinuation { continuation in
+                    Self.decodeQueue.addOperation {
+                        continuation.resume(returning: Self.decodeCG(key, size: size))
+                    }
+                }
             }
             inFlight[rawKey] = t
             task = t
@@ -241,6 +285,7 @@ struct Photo: View {
             LinearGradient(colors: [.indigo.opacity(0.28), .cyan.opacity(0.16)], startPoint: .topLeading, endPoint: .bottomTrailing)
                 .task(id: cacheKey) {
                     let result = await ImageLibrary.load(key, size: bucket)
+                    guard !Task.isCancelled else { return }
                     loaded = result
                     loadedKey = cacheKey
                 }

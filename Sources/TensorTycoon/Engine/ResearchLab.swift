@@ -5,10 +5,25 @@ import Foundation
 enum ResearchLab {
     // MARK: Daily
 
+    /// Total daily RP matching `Sim.researchBreakdown`.
+    static func totalDailyRP(_ s: GameState, _ b: ResearchBonuses) -> Double {
+        Sim.researchBreakdown(s, b).grandTotal
+    }
+
+    /// Single source of truth for per-item research speed multiplier (used by daily progress, remaining, and ETAs).
+    static func itemSpeedMultiplier(_ s: GameState, _ item: ResearchItem) -> Double {
+        let frontier = max(0.1, item.category == .frontier ? 1 + s.traits.frontierRP : 1)
+        let kit = FoundingKit.categorySpeed(s, item)
+        let cap = Capabilities.researchSpeed(s, item)
+        let mastery = 1 + ResearchCatalog.masterySpeedBonus(for: item, researched: s.researched)
+        let science = item.category == .science ? max(0.1, 1 + s.traits.science) : 1
+        return max(0.1, frontier * kit * cap * mastery * science)
+    }
+
     static func daily(_ s: inout GameState, _ b: ResearchBonuses) {
         if s.autoResearch && !s.directorChipsOff { assignIdleChips(&s, reserve: true) }
         // 3.5: founding-kit research multipliers (×1 without a kit) speed up your people, not your agents.
-        let rate = Sim.researchRate(s, b) * FoundingKit.researchMultiplier(s) + s.rsiRPToday + s.swarmRPToday
+        let rate = totalDailyRP(s, b)
         s.rpToday = rate
 
         // Signature programme and alien study take their shares first (3.9: scaled to fit when they add up past 100%,
@@ -103,7 +118,7 @@ enum ResearchLab {
             return nil
         }
         let cost = Sim.researchCost(item, year: s.year)
-        let mult = max(0.1, item.category == .frontier ? 1 + s.traits.frontierRP : 1) * FoundingKit.categorySpeed(s, item) * Capabilities.researchSpeed(s, item)   // 3.8: architecture design
+        let mult = itemSpeedMultiplier(s, item)
         return (max(0, (cost - (s.researchProgress[entry] ?? 0)) / mult), mult)
     }
 
@@ -260,8 +275,11 @@ enum ResearchLab {
         let researchers = s.staff(.researcher)   // 3.8: not those seconded to government programmes
         let skill = researchers.isEmpty ? 50 : researchers.reduce(0) { $0 + $1.skill } / Double(researchers.count)
         var p = 0.004 * (0.6 + skill / 100) * (1 + min(1, Double(researchers.count) / 40))
+        p *= (1 + max(-0.5, s.traits.eureka))
+        if s.employees.count <= 12 { p *= 1.25 }
         if s.signatureAt(.oracle, 3) { p *= 2 }
         if s.kit.contains("eureka_engine") { p *= 3 }   // 3.5: founding kit
+        p = min(0.95, max(0, p))
         guard s.rng.chance(p) else { return }
         let cost: Double
         let name: String
@@ -285,6 +303,149 @@ enum ResearchLab {
         Sim.news(&s, "Eureka! \(who) cracks a problem in \(name)", "A shower thought saved weeks of experiments: \(Fmt.count(jump)) research points of progress overnight.",
                  .research, good: true)
         if s.eurekas >= 10 { Achievements.unlock(&s, "eureka") }
+    }
+
+    // MARK: Active-lab RP rewards, Paper Sprint & UI lever
+
+    /// Credits RP directly into `entry` (respecting `itemSpeedMultiplier`) and banks any surplus so no RP is wasted.
+    private static func creditQueueRP(_ s: inout GameState, _ rp: Double, target entry: String) {
+        let mult: Double = ResearchCatalog.byID[entry].map { itemSpeedMultiplier(s, $0) } ?? 1.0
+        let cost = entryCost(s, entry)
+        let existing = s.researchProgress[entry] ?? 0
+        if cost > 0 {
+            let room = max(0, cost - existing)
+            let applyProgress = min(room, rp * mult)
+            s.researchProgress[entry] = existing + applyProgress
+            let usedRP = mult > 0 ? applyProgress / mult : rp
+            let overflow = max(0, rp - usedRP)
+            if overflow > 0.01 { s.researchBanked += overflow }
+        } else {
+            s.researchProgress[entry] = existing + rp * mult
+        }
+    }
+
+    /// Deposits a balanced burst of RP from a completed model training run into the #1 queued project (or banks it).
+    @discardableResult
+    static func awardRunRP(_ s: inout GameState, computeFLOPs: Double, novelty: Double, label: String) -> Double {
+        let b = s.bonuses
+        let baseRate = max(1.0, Sim.researchRate(s, b))
+        let safeNovelty = max(0.35, novelty)
+        let logScale = log10(max(10.0, computeFLOPs / 1e18))
+        let baseBurst = clamp(8.0 * logScale * safeNovelty, 12.0, 400.0)
+        // Modestly scale with lab speed so late-game training runs still meaningfully accelerate research.
+        let equivDays = clamp(1.5 * logScale * safeNovelty, 1.5, 16.0)
+        let reward = max(baseBurst, baseRate * equivDays).rounded()
+        guard reward > 0 else { return 0 }
+        s.researchRunsRewarded += 1
+        if let current = s.researchQueue.first {
+            creditQueueRP(&s, reward, target: current)
+            Sim.news(&s, "Run insights: +\(Fmt.count(reward)) RP",
+                     "\(label) turned up fresh empirical results, adding \(Fmt.count(reward)) research points toward \(entryName(current)).",
+                     .research, good: true)
+        } else {
+            s.researchBanked += reward
+            Sim.news(&s, "Run insights: +\(Fmt.count(reward)) RP",
+                     "\(label) turned up fresh empirical results, banking \(Fmt.count(reward)) research points for your next project.",
+                     .research, good: true)
+        }
+        return reward
+    }
+
+    static let paperSprintCooldownDays = 30
+
+    static func paperSprintCost(_ s: GameState) -> Double {
+        max(50_000, min(5_000_000, Macro.marketSize(s.year) * 0.00001))
+    }
+
+    static func paperSprintRP(_ s: GameState) -> Double {
+        max(120.0, (totalDailyRP(s, s.bonuses) * 15.0).rounded())
+    }
+
+    /// Returns nil when a Paper Sprint can be triggered right now, or a short player-facing reason otherwise.
+    static func canPaperSprint(_ s: GameState) -> String? {
+        guard !s.researchQueue.isEmpty else { return "Queue a research project first." }
+        if let last = s.lastPaperSprintDate {
+            let elapsed = GameCalendar.daysBetween(last, s.date)
+            if elapsed < paperSprintCooldownDays {
+                let left = paperSprintCooldownDays - elapsed
+                return "Paper sprint on cooldown (\(left) day\(left == 1 ? "" : "s") left)."
+            }
+        }
+        let cost = paperSprintCost(s)
+        if s.cash < cost {
+            return "Need \(Fmt.money(cost)) cash to fund a paper sprint."
+        }
+        return nil
+    }
+
+    /// Spends cash to grant ~15 days of lab RP (min 120 RP) straight into the #1 queued project.
+    static func paperSprint(_ s: inout GameState) -> String? {
+        if let err = canPaperSprint(s) { return err }
+        guard let current = s.researchQueue.first else { return "Queue a research project first." }
+        let cost = paperSprintCost(s)
+        let rp = paperSprintRP(s)
+        s.cash -= cost
+        s.month.costOther += cost
+        s.lastPaperSprintDate = s.date
+        Achievements.unlock(&s, "paper_sprinter")
+        creditQueueRP(&s, rp, target: current)
+        Sim.news(&s, "Paper sprint: +\(Fmt.count(rp)) RP",
+                 "Funded a \(Fmt.money(cost)) experiment burst, pushing \(entryName(current)) forward by \(Fmt.count(rp)) research points.",
+                 .research, good: true)
+        return nil
+    }
+
+    /// Compares the highest-impact immediate action to speed up research (idle chips vs hiring 1 researcher vs Paper Sprint).
+    static func topRPLever(_ s: GameState) -> (label: String, gainRPPerDay: Double, actionHint: String)? {
+        let b = s.bonuses
+        let base = Sim.researchBreakdown(s, b)
+        var best: (label: String, gainRPPerDay: Double, actionHint: String)? = nil
+        func consider(_ label: String, _ gain: Double, _ hint: String) {
+            guard gain > 0.05 else { return }
+            if best == nil || gain > best!.gainRPPerDay {
+                best = (label, gain, hint)
+            }
+        }
+
+        // 1. Assigning idle chips (up to the soft compute knee)
+        var addedPF = 0.0
+        var addedChips = 0
+        var needPF = Sim.researchComputeCapPF - base.computePF
+        if needPF > 0.01 {
+            for pool in Economy.pools(s).sorted(by: { $0.accel.bf16 != $1.accel.bf16 ? $0.accel.bf16 > $1.accel.bf16 : $0.accel.id < $1.accel.id })
+            where pool.accel.bf16 > 0 && pool.free > 0 && needPF > 0.01 {
+                let want = Int((needPF * 1000 / pool.accel.bf16).rounded(.up))
+                let take = min(pool.free, want)
+                if take > 0 {
+                    let pf = Double(take) * pool.accel.bf16 / 1000
+                    addedPF += pf
+                    needPF -= pf
+                    addedChips += take
+                }
+            }
+        }
+        if addedChips > 0 {
+            let chipRate = Sim.researchBreakdown(s, b, computePF: base.computePF + addedPF).grandTotal
+            consider("Assign \(Fmt.int(addedChips)) idle chip\(addedChips == 1 ? "" : "s")", chipRate - base.grandTotal, "assign_chips")
+        }
+
+        // 2. Hiring 1 average researcher (accounting for small-lab agility taper)
+        let researchers = s.staff(.researcher)
+        let avgSkill = researchers.isEmpty ? 55.0 : max(55.0, researchers.reduce(0.0) { $0 + $1.skill } / Double(researchers.count))
+        let hireContribution = pow(avgSkill / 50.0, 1.3) * (0.6 + 80.0 / 250.0)
+        let nextAgility = Sim.smallLabAgility(staffCount: s.employees.count + 1)
+        let hireBase = ((base.founder + base.people + hireContribution) * base.computeMult * (1 + base.bonusRP + base.masteryRP) + base.computeFlat)
+            * nextAgility * base.openCommunity * max(0.5, 1 + base.traitRP) * max(0.0, 1 - base.friction)
+        let hireGrand = hireBase * base.foundingKitMult + base.rsiRP + base.swarmRP
+        consider("Hire 1 researcher", hireGrand - base.grandTotal, "hire_researcher")
+
+        // 3. Running a Paper Sprint (amortized over its 30-day cooldown)
+        if canPaperSprint(s) == nil {
+            let sprintGain = paperSprintRP(s) / Double(paperSprintCooldownDays)
+            consider("Run Paper Sprint", sprintGain, "paper_sprint")
+        }
+
+        return best
     }
 
     // MARK: Research director
@@ -646,8 +807,8 @@ enum ResearchLab {
         if depth < 12 {
             for pre in item.prereqs where !s.researched.contains(pre) { total += entryNeed(s, pre, counted: &counted, depth: depth + 1) }
         }
-        // 3.9: the same multiplier `remaining` uses, architecture design included (ETAs ran up to 40% long without it).
-        let mult = max(0.1, item.category == .frontier ? 1 + s.traits.frontierRP : 1) * FoundingKit.categorySpeed(s, item) * Capabilities.researchSpeed(s, item)
+        // 3.9: the exact same multiplier `remaining` uses (architecture design, mastery, science trait included).
+        let mult = itemSpeedMultiplier(s, item)
         return total + max(0, (Sim.researchCost(item, year: s.year) - done) / mult)
     }
 
@@ -1001,7 +1162,7 @@ extension GameState {
 
     /// Queue every published technique you can start right now, cheapest first.
     mutating func queueAllPublished() -> Int {
-        let picks = (ResearchCatalog.core + ResearchCatalog.lateGame).filter { item in
+        let picks = (ResearchCatalog.core + ResearchCatalog.lateGame + ResearchCatalog.capabilityTech).filter { item in
             !researched.contains(item.id) && !researchQueue.contains(item.id) && item.year <= year
                 && item.category != .frontier && !ResearchLab.blocked(self, item.id)   // 3.9: not ones that can't start
         }.sorted { Sim.researchCost($0, year: year) < Sim.researchCost($1, year: year) }

@@ -4,6 +4,7 @@ import Foundation
 enum TalentTrait: String, Codable, CaseIterable, Identifiable, Sendable {
     case visionary, kernelWizard, firefighter, curator, rainmaker, redTeamer, tapeoutVet
     case mentor, loyal, diva, workhorse
+    case distiller, rlTuner, ossSteward, fabLiaison, evalAuditor, promptOps, scalingHawk
     var id: String { rawValue }
 
     var title: String {
@@ -19,6 +20,36 @@ enum TalentTrait: String, Codable, CaseIterable, Identifiable, Sendable {
         case .loyal: "Loyal"
         case .diva: "Brilliant Diva"
         case .workhorse: "Workhorse"
+        case .distiller: "Distiller"
+        case .rlTuner: "RL Tuner"
+        case .ossSteward: "OSS Steward"
+        case .fabLiaison: "Fab Liaison"
+        case .evalAuditor: "Eval Auditor"
+        case .promptOps: "Prompt Ops"
+        case .scalingHawk: "Scaling Hawk"
+        }
+    }
+
+    var short: String {
+        switch self {
+        case .visionary: "×1.6 research"
+        case .kernelWizard: "×1.8 ML eng"
+        case .firefighter: "×2.0 infra"
+        case .curator: "×1.8 data"
+        case .rainmaker: "×2.0 sales"
+        case .redTeamer: "×1.8 safety"
+        case .tapeoutVet: "×1.8 silicon"
+        case .mentor: "+10%, lifts morale"
+        case .loyal: "+5%, no poach"
+        case .diva: "+50%, drains peers"
+        case .workhorse: "+25% output"
+        case .distiller: "×1.35 distill"
+        case .rlTuner: "×1.4 RL"
+        case .ossSteward: "×1.35 OSS/dev"
+        case .fabLiaison: "×1.4 fab/infra"
+        case .evalAuditor: "×1.4 eval/audit"
+        case .promptOps: "×1.35 serving/sales"
+        case .scalingHawk: "×1.4 scaling"
         }
     }
 
@@ -35,6 +66,13 @@ enum TalentTrait: String, Codable, CaseIterable, Identifiable, Sendable {
         case .loyal: "heart.fill"
         case .diva: "theatermasks.fill"
         case .workhorse: "figure.run"
+        case .distiller: "drop.triangle.fill"
+        case .rlTuner: "slider.horizontal.3"
+        case .ossSteward: "chevron.left.forwardslash.chevron.right"
+        case .fabLiaison: "building.2.crop.circle.fill"
+        case .evalAuditor: "checkmark.seal.fill"
+        case .promptOps: "text.bubble.fill"
+        case .scalingHawk: "chart.line.uptrend.xyaxis"
         }
     }
 
@@ -51,10 +89,17 @@ enum TalentTrait: String, Codable, CaseIterable, Identifiable, Sendable {
         case .loyal: "+5% output and never leaves for a rival."
         case .diva: "+50% output, but colleagues in the same role lose morale."
         case .workhorse: "+25% output."
+        case .distiller: "Counts as 1.35× when compressing giants into nimble models."
+        case .rlTuner: "Counts as 1.4× across RL sweeps, reward models, and post-training."
+        case .ossSteward: "Counts as 1.35× rallying external contributors and open ecosystems."
+        case .fabLiaison: "Counts as 1.4× managing foundry schedules, packaging, and rack bring-up."
+        case .evalAuditor: "Counts as 1.4× spotting contamination, regressions, and safety gaps."
+        case .promptOps: "Counts as 1.35× turning demos and evals into reliable customer deployments."
+        case .scalingHawk: "Counts as 1.4× calling Chinchilla curves and spotting wasted FLOPs early."
         }
     }
 
-    /// The trait tied to a role.
+    /// The primary trait tied to a role.
     static func specialty(_ r: Role) -> TalentTrait {
         switch r {
         case .researcher: .visionary
@@ -67,11 +112,38 @@ enum TalentTrait: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Traits someone in this role can have (or be promoted into).
-    static func options(_ r: Role) -> [TalentTrait] { [specialty(r), .mentor, .workhorse, .loyal, .diva] }
+    /// Secondary traits tied to a role (used for candidate generation and promotions).
+    static func secondarySpecialties(_ r: Role) -> [TalentTrait] {
+        switch r {
+        case .researcher: [.rlTuner, .distiller, .scalingHawk, .ossSteward]
+        case .mlEngineer: [.distiller, .rlTuner, .promptOps, .scalingHawk]
+        case .infra: [.fabLiaison]
+        case .data: [.evalAuditor]
+        case .sales: [.promptOps, .ossSteward]
+        case .safety: [.evalAuditor]
+        case .chipDesigner: [.fabLiaison]
+        }
+    }
 
-    /// Promotion choices: the specialty plus two people skills.
-    static func promotions(_ r: Role) -> [TalentTrait] { [specialty(r), .mentor, .workhorse] }
+    /// The lead secondary specialty for a role.
+    static func secondarySpecialty(_ r: Role) -> TalentTrait {
+        secondarySpecialties(r)[0]
+    }
+
+    /// Traits someone in this role can have (or be promoted into).
+    static func options(_ r: Role) -> [TalentTrait] {
+        [specialty(r)] + secondarySpecialties(r) + [.mentor, .workhorse, .loyal, .diva]
+    }
+
+    /// Promotion choices: primary + secondary specialty, loyal, mentor, and workhorse.
+    static func promotions(_ r: Role) -> [TalentTrait] {
+        [specialty(r), secondarySpecialty(r), .mentor, .workhorse, .loyal]
+    }
+
+    /// Alias for `promotions(_:)` matching v3.9 helper naming.
+    static func promotionChoices(for r: Role) -> [TalentTrait] {
+        promotions(r)
+    }
 
     var multiplier: Double {
         switch self {
@@ -82,6 +154,8 @@ enum TalentTrait: String, Codable, CaseIterable, Identifiable, Sendable {
         case .loyal: 1.05
         case .diva: 1.5
         case .workhorse: 1.25
+        case .distiller, .ossSteward, .promptOps: 1.35
+        case .rlTuner, .fabLiaison, .evalAuditor, .scalingHawk: 1.4
         }
     }
 }

@@ -29,35 +29,45 @@ struct MoneyFlowCard: View {
 
     var body: some View {
         let s = state
+        let ms = months
+        let count = Double(ms.count)
+        let avg: ((MonthRecord) -> Double) -> Double = { f in
+            ms.isEmpty ? 0 : ms.reduce(0) { $0 + f($1) } / count
+        }
+        let revConsumer = avg(\.revConsumer)
+        let revAgents = avg(\.revAgents)
         let revenue: [Line] = [
-            Line(name: "Chat subscriptions", amount: sum(\.revConsumer), note: "Paying users × price. Free users earn nothing but still use chips."),
-            Line(name: "Agent seats", amount: sum(\.revAgents), note: "Seats × seat price."),
-            Line(name: "API", amount: sum(\.revAPI), note: "Tokens served × your per-token price."),
-            Line(name: "Enterprise contracts", amount: sum(\.revEnterprise), note: "Signed contracts, capped by the enterprise budget your rivals share."),
-            Line(name: "Compute leasing", amount: sum(\.revCloud), note: "Chips you rent out."),
-            Line(name: "Chip sales", amount: sum(\.revChips), note: "Accelerators you sold."),
-            Line(name: "Product lines & other", amount: sum { $0.revOther + $0.revLicensing + $0.revLabor + $0.revGroup }, note: "Other products, licences, agent labour, subsidiaries."),
+            Line(name: "Chat subscriptions", amount: revConsumer, note: "Paying users × price. Free users earn nothing but still use chips."),
+            Line(name: "Agent seats", amount: revAgents, note: "Seats × seat price."),
+            Line(name: "API", amount: avg(\.revAPI), note: "Tokens served × your per-token price."),
+            Line(name: "Enterprise contracts", amount: avg(\.revEnterprise), note: "Signed contracts, capped by the enterprise budget your rivals share."),
+            Line(name: "Compute leasing", amount: avg(\.revCloud), note: "Chips you rent out."),
+            Line(name: "Chip sales", amount: avg(\.revChips), note: "Accelerators you sold."),
+            Line(name: "Product lines & other", amount: avg { $0.revOther + $0.revLicensing + $0.revLabor + $0.revGroup }, note: "Other products, licences, agent labour, subsidiaries."),
             // 3.9: the income the Finance P&L counts that this list used to leave out.
-            Line(name: "Government contracts", amount: sum(\.revContracts), note: "Programme milestones, reimbursements and settlements: lumpy, so not in the run rate."),
-            Line(name: "Interest on cash", amount: sum(\.interestIncome), note: "Idle cash in T-bills."),
-            Line(name: "Board tranches & one-offs", amount: sum(\.oneOffIncome), note: "Board-goal tranches, up-front licence fees, grants and gains on stakes you sold."),
+            Line(name: "Government contracts", amount: avg(\.revContracts), note: "Programme milestones, reimbursements and settlements: lumpy, so not in the run rate."),
+            Line(name: "Interest on cash", amount: avg(\.interestIncome), note: "Idle cash in T-bills."),
+            Line(name: "Board tranches & one-offs", amount: avg(\.oneOffIncome), note: "Board-goal tranches, up-front licence fees, grants and gains on stakes you sold."),
         ].filter { $0.amount > 0 }
         let cost: [Line] = [
-            Line(name: "Cloud rentals", amount: sum(\.costRent), note: "Rented chips, hour by hour."),
-            Line(name: "Power", amount: sum(\.costPower), note: "Electricity for your own chips."),
-            Line(name: "Datacenters & offices", amount: sum(\.costSites), note: "Site fees, office rent, datacenter upkeep."),
-            Line(name: "People", amount: sum(\.costPayroll), note: "Salaries of your staff."),
-            Line(name: "Data & marketing", amount: sum { $0.costData + $0.costMarketing }, note: "Licensed data and your marketing budget."),
-            Line(name: "Chip design programmes", amount: sum(\.costChipDesign), note: "Your own accelerators: an investment that pays back when they ship."),
-            Line(name: "Agent organisations", amount: sum(\.costAgentOrgs), note: "Compute and pay for your agent organisations."),
-            Line(name: "Chips made for sale", amount: sum(\.costChips), note: "Cost of goods for chips you sell."),
-            Line(name: "Other: projects, lobbying, fines", amount: sum { $0.costOther + $0.costGroup }, note: "Launch costs, advanced projects, lobbying, security and legal bills, fines."),
-            Line(name: "Interest on debt", amount: sum(\.costInterest), note: "Loans and bonds."),
-            Line(name: "Taxes", amount: sum(\.taxes), note: "On positive monthly profit."),
+            Line(name: "Cloud rentals", amount: avg(\.costRent), note: "Rented chips, hour by hour."),
+            Line(name: "Power", amount: avg(\.costPower), note: "Electricity for your own chips."),
+            Line(name: "Datacenters & offices", amount: avg(\.costSites), note: "Site fees, office rent, datacenter upkeep."),
+            Line(name: "People", amount: avg(\.costPayroll), note: "Salaries of your staff."),
+            Line(name: "Data & marketing", amount: avg { $0.costData + $0.costMarketing }, note: "Licensed data and your marketing budget."),
+            Line(name: "Chip design programmes", amount: avg(\.costChipDesign), note: "Your own accelerators: an investment that pays back when they ship."),
+            Line(name: "Agent organisations", amount: avg(\.costAgentOrgs), note: "Compute and pay for your agent organisations."),
+            Line(name: "Chips made for sale", amount: avg(\.costChips), note: "Cost of goods for chips you sell."),
+            Line(name: "Other: projects, lobbying, fines", amount: avg { $0.costOther + $0.costGroup }, note: "Launch costs, advanced projects, lobbying, security and legal bills, fines."),
+            Line(name: "Interest on debt", amount: avg(\.costInterest), note: "Loans and bonds."),
+            Line(name: "Taxes", amount: avg(\.taxes), note: "On positive monthly profit."),
         ].filter { $0.amount > 0 }
         let rev = revenue.reduce(0) { $0 + $1.amount }
         let out = cost.reduce(0) { $0 + $1.amount }
-        let capex = sum(\.capex)
+        let capex = avg(\.capex)
+        let sortedRevenue = revenue.sorted { $0.amount > $1.amount }
+        let sortedCost = cost.sorted { $0.amount > $1.amount }
+        let lostRev = s.lostAPIMonth + revConsumer * s.lostChatFrac + revAgents * s.lostAgentFrac
         Card {
             CardHeader("Where the money goes", symbol: "arrow.left.arrow.right", subtitle: "Every dollar in and out, per month, with each line's share.")
             Picker("", selection: $span) {
@@ -66,23 +76,23 @@ struct MoneyFlowCard: View {
                 Text("Last 3 months").tag(2)
             }
             .pickerStyle(.segmented).labelsHidden()
-            if months.isEmpty {
+            if ms.isEmpty {
                 Text("No closed months yet.").font(.callout).foregroundStyle(.secondary)
             } else {
                 HStack(alignment: .top, spacing: 24) {
-                    column("Money in", total: rev, lines: revenue, tint: .green)
-                    column("Money out", total: out, lines: cost, tint: .red)
+                    column("Money in", total: rev, sortedLines: sortedRevenue, tint: .green)
+                    column("Money out", total: out, sortedLines: sortedCost, tint: .red)
                 }
                 Divider()
                 SpecRow(label: "Operating result", value: signed(rev - out), tone: rev >= out ? .good : .bad)
                 if capex > 0 { SpecRow(label: "Plus hardware & construction (capex, not in the result)", value: Fmt.money(capex)) }
-                let users = sum(\.users), paid = sum(\.paidUsers)
+                let users = avg(\.users), paid = avg(\.paidUsers)
                 if users > 0 {
-                    Text("Per weekly chat user: \(Fmt.price(sum(\.revConsumer) / users))/month in subscriptions · \(Fmt.pct(paid / users)) of users pay · \(Fmt.money(out / users))/month of total costs.")
+                    Text("Per weekly chat user: \(Fmt.price(revConsumer / users))/month in subscriptions · \(Fmt.pct(paid / users)) of users pay · \(Fmt.money(out / users))/month of total costs.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if s.lostAPIMonth + sum(\.revConsumer) * s.lostChatFrac + sum(\.revAgents) * s.lostAgentFrac > rev * 0.03 {
-                    Label("Chips ran short: about \(Fmt.money(s.lostAPIMonth + sum(\.revConsumer) * s.lostChatFrac + sum(\.revAgents) * s.lostAgentFrac))/month of paid requests went unserved. See Price lab on the Market page.", systemImage: "exclamationmark.triangle.fill")
+                if lostRev > rev * 0.03 {
+                    Label("Chips ran short: about \(Fmt.money(lostRev))/month of paid requests went unserved. See Price lab on the Market page.", systemImage: "exclamationmark.triangle.fill")
                         .font(.caption).foregroundStyle(.orange)
                 }
             }
@@ -91,29 +101,42 @@ struct MoneyFlowCard: View {
 
     private func signed(_ v: Double) -> String { (v >= 0 ? "+" : "−") + Fmt.money(abs(v)) }
 
-    private func column(_ title: String, total: Double, lines: [Line], tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    private func column(_ title: String, total: Double, sortedLines: [Line], tint: Color) -> some View {
+        let denom = max(total, 1)
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(title).font(.callout.weight(.semibold))
                 Spacer()
                 Text(Fmt.money(total)).font(.callout.weight(.semibold).monospacedDigit()).foregroundStyle(tint)
             }
-            ForEach(lines.sorted { $0.amount > $1.amount }) { l in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text(l.name).font(.callout)
-                        Spacer()
-                        Text(Fmt.money(l.amount)).font(.callout.monospacedDigit())
-                        Text(Fmt.pct(l.amount / max(total, 1), decimals: 0)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
+            LazyVStack(alignment: .leading, spacing: 6) {
+                ForEach(sortedLines) { l in
+                    let share = min(1, max(0, l.amount / denom))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(l.name).font(.callout)
+                            Spacer()
+                            Text(Fmt.money(l.amount)).font(.callout.monospacedDigit())
+                            Text(Fmt.pct(l.amount / denom, decimals: 0)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
+                        }
+                        Canvas { ctx, size in
+                            let r = size.height / 2
+                            let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: r)
+                            ctx.fill(track, with: .color(Color.primary.opacity(0.08)))
+                            let w = min(size.width, max(2, size.width * CGFloat(share)))
+                            let bar = Path(roundedRect: CGRect(x: 0, y: 0, width: w, height: size.height), cornerRadius: r)
+                            ctx.fill(bar, with: .linearGradient(
+                                Gradient(colors: [tint.opacity(0.45), tint.opacity(0.75)]),
+                                startPoint: .zero,
+                                endPoint: CGPoint(x: w, y: 0)
+                            ))
+                        }
+                        .frame(height: 5)
                     }
-                    GeometryReader { g in
-                        RoundedRectangle(cornerRadius: 2).fill(tint.opacity(0.55)).frame(width: max(2, g.size.width * min(1, l.amount / max(total, 1))), height: 4)
-                    }
-                    .frame(height: 4)
+                    .help(l.note)
                 }
-                .help(l.note)
             }
-            if lines.isEmpty { Text("Nothing yet.").font(.caption).foregroundStyle(.secondary) }
+            if sortedLines.isEmpty { Text("Nothing yet.").font(.caption).foregroundStyle(.secondary) }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }

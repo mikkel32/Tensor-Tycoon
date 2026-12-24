@@ -90,27 +90,40 @@ struct EpilogueContent: View {
         Photo(key: k.image, thumb: false)
             .frame(maxWidth: .infinity)
             .frame(height: 240)
-            .overlay(LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom))
+            .overlay(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .black.opacity(0.32), location: 0.45),
+                        .init(color: .black.opacity(0.90), location: 1.0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
             .overlay(alignment: .bottomLeading) {
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("EPILOGUE · \(s.companyName.uppercased())")
-                            .font(.caption.weight(.heavy)).tracking(2).opacity(0.8)
+                            .font(.caption.weight(.heavy)).tracking(2).opacity(0.85)
                         Label(k.title, systemImage: k.symbol)
                             .font(.system(size: 34, weight: .heavy))
-                        Text(k.tagline).font(.callout).opacity(0.9)
-                        Text("\(s.startDate.gameMonth) – \((s.endings.endedOn ?? s.date).gameMonth)").font(.caption).opacity(0.75)
+                        Text(k.tagline).font(.callout).opacity(0.92)
+                        Text("\(s.startDate.gameMonth) – \((s.endings.endedOn ?? s.date).gameMonth)").font(.caption).opacity(0.8)
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text("Final score").font(.caption).opacity(0.8)
+                        Text("Final score").font(.caption).opacity(0.85)
                         Text(Fmt.int(score.total)).font(TypeRamp.display)
                         Label(grade.title, systemImage: grade.symbol).font(.callout.weight(.semibold)).foregroundStyle(k.tint)
                     }
                 }
                 .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.5), radius: 4, y: 1)
-                .padding(20)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(.black.opacity(0.36), in: .rect(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
+                .padding(16)
             }
             .clipShape(.rect(cornerRadius: Theme.Radius.hero))
             .help(ImageLibrary.tooltip(k.image, illustrative: false))
@@ -209,32 +222,36 @@ struct EpilogueTimeline: View {
     var body: some View {
         let shown = limit.map { Array(moments.suffix($0)) } ?? moments
         let years = Dictionary(grouping: shown) { $0.date.ym.year }
+        let sortedYears = years.keys.sorted()
         Card {
             CardHeader("Timeline", symbol: "clock.arrow.circlepath",
                        subtitle: "\(moments.count) moments: launches, rounds, records, milestones, crises, people\(limit != nil && moments.count > (limit ?? 0) ? " — the latest \(limit!) shown" : "")")
-            ForEach(years.keys.sorted(), id: \.self) { y in
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(String(y)).font(.title3.weight(.bold)).foregroundStyle(.secondary)
-                    ForEach(years[y] ?? []) { m in
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: m.symbol)
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 24, height: 24)
-                                .background(color(m).gradient, in: .circle)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 1) {
-                                HStack(alignment: .firstTextBaseline) {
-                                    Text(m.title).font(.callout.weight(.semibold))
-                                    Spacer()
-                                    Text(m.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            LazyVStack(alignment: .leading, spacing: 10) {
+                ForEach(sortedYears, id: \.self) { y in
+                    let items = years[y] ?? []
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        Text(String(y)).font(.title3.weight(.bold)).foregroundStyle(.secondary)
+                        ForEach(items) { m in
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: m.symbol)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 24, height: 24)
+                                    .background(color(m).gradient, in: .circle)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    HStack(alignment: .firstTextBaseline) {
+                                        Text(m.title).font(.callout.weight(.semibold))
+                                        Spacer()
+                                        Text(m.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    }
+                                    if !m.detail.isEmpty { Text(m.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                                 }
-                                if !m.detail.isEmpty { Text(m.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                             }
                         }
                     }
+                    .padding(.bottom, 4)
                 }
-                .padding(.bottom, 4)
             }
         }
     }
@@ -349,24 +366,28 @@ struct LegacyView: View {
                 ArcsCard(state: s)
                 Card {
                     CardHeader("Endings you've reached", symbol: "books.vertical.fill", subtitle: "\(vault.endings.count) of \(EndingKind.allCases.count), across every game on this Mac")
-                    ForEach(EndingKind.allCases) { k in
-                        let rec = vault.endings[k.rawValue]
-                        HStack(spacing: 8) {
-                            Image(systemName: rec == nil ? "lock.fill" : k.symbol).foregroundStyle(rec == nil ? Color.secondary : k.tint).frame(width: 18)
-                            Text(rec == nil ? "???" : k.title).font(.callout).foregroundStyle(rec == nil ? .secondary : .primary)
-                            Spacer()
-                            if let rec { Text("\(rec.company) · \(Fmt.int(rec.score))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(EndingKind.allCases) { k in
+                            let rec = vault.endings[k.rawValue]
+                            HStack(spacing: 8) {
+                                Image(systemName: rec == nil ? "lock.fill" : k.symbol).foregroundStyle(rec == nil ? Color.secondary : k.tint).frame(width: 18)
+                                Text(rec == nil ? "???" : k.title).font(.callout).foregroundStyle(rec == nil ? .secondary : .primary)
+                                Spacer()
+                                if let rec { Text("\(rec.company) · \(Fmt.int(rec.score))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                            }
+                            .help(rec == nil ? k.hint : k.tagline)
                         }
-                        .help(rec == nil ? k.hint : k.tagline)
                     }
                 }
                 Card {
-                    CardHeader("Legacy perks", symbol: "gift.fill", subtitle: s.endings.perks.isEmpty ? "This company started without any" : "This company started with")
-                    ForEach(s.endings.perks.compactMap(LegacyPerk.init(rawValue:))) { p in
+                    let activePerks = s.endings.perks.compactMap(LegacyPerk.init(rawValue:))
+                    let unlockedTitles = LegacyPerk.allCases.filter { vault.unlocked.contains($0) }.map(\.title)
+                    CardHeader("Legacy perks", symbol: "gift.fill", subtitle: activePerks.isEmpty ? "This company started without any" : "This company started with")
+                    ForEach(activePerks) { p in
                         Label { VStack(alignment: .leading) { Text(p.title).font(.callout.weight(.semibold)); Text(p.detail).font(.caption).foregroundStyle(.secondary) } } icon: { Image(systemName: p.symbol) }
                     }
                     Divider()
-                    Text("Unlocked for your next company: \(vault.unlocked.isEmpty ? "none yet — finish a game" : LegacyPerk.allCases.filter { vault.unlocked.contains($0) }.map(\.title).joined(separator: ", ")).")
+                    Text("Unlocked for your next company: \(unlockedTitles.isEmpty ? "none yet — finish a game" : unlockedTitles.joined(separator: ", ")).")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -461,9 +482,11 @@ struct LegacyPerkPicker: View {
                 Text("Finish a company — any ending, good or bad — to unlock a small head start for the next one.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
+                let unlockedPerks = LegacyPerk.allCases.filter { vault.unlocked.contains($0) }
+                let selectedPerks = Set(perks)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 10)], spacing: 10) {
-                    ForEach(LegacyPerk.allCases.filter { vault.unlocked.contains($0) }) { p in
-                        let on = perks.contains(p.rawValue)
+                    ForEach(unlockedPerks) { p in
+                        let on = selectedPerks.contains(p.rawValue)
                         Button {
                             if on { perks.removeAll { $0 == p.rawValue } } else if perks.count < vault.slots { perks.append(p.rawValue) }
                         } label: {

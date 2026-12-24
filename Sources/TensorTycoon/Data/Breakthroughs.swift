@@ -37,7 +37,7 @@ enum Breakthroughs {
         "x_persona_societies": .epic, "x_oracle_data": .epic, "x_photonic": .epic, "x_thermodynamic": .epic,
         "x_retro": .epic, "x_learned_optimizers": .epic, "x_infinite_context": .epic, "x_memory_layers": .epic,
         "x_grokking": .epic, "x_dreamer": .epic, "x_self_rewarding": .epic, "x_evolved_nas": .epic,
-        "x_manifold_muon": .epic, "x_miras_memory": .epic,
+        "x_manifold_muon": .epic, "x_miras_memory": .epic, "x_polar_kv": .epic,
     ]
 
     static func rarity(_ id: String) -> Rarity { rarity[id] ?? .rare }
@@ -133,6 +133,12 @@ enum Breakthroughs {
         Fusion(id: "fusion:zero_overhead_stack", name: "Zero-Overhead Inference Stack", a: "x_polar_kv", b: "x_self_patching_kernel",
                effects: [.tps(0.45), .throughput(0.35), .kvMemory(0.2)],
                blurb: "Self-written hardware kernels fused with sub-2-bit polar KV compression: million-token serving on a shoestring."),
+        Fusion(id: "fusion:boltzmann_reasoner", name: "Boltzmann Reasoner", a: "x_energy_reasoning", b: "x_thermodynamic",
+               effects: [.skill(.reasoning, 0.14), .thinkingEfficiency(0.20), .throughput(0.25)],
+               blurb: "Thermodynamic sampling chips relax energy-based reasoning landscapes directly in physics: System-2 search at hardware speed."),
+        Fusion(id: "fusion:holographic_kv", name: "Holographic Serving Mesh", a: "x_holographic", b: "x_polar_kv",
+               effects: [.kvMemory(0.25), .throughput(0.35), .tps(0.30)],
+               blurb: "Weights stored as interference patterns paired with sub-2-bit polar KV caches: frontier models fit inside a fraction of a rack."),
     ]
 
     static let fusionByID: [String: Fusion] = Dictionary(uniqueKeysWithValues: fusions.map { ($0.id, $0) })

@@ -137,7 +137,9 @@ struct ArenaTableCard: View {
         let s = state
         let cats = Arena.openCategories(s)
         let rows = Arena.table(s, category)
-        let shown = showAll ? rows : rows.enumerated().filter { $0.offset < 15 || $0.element.isPlayer }.map(\.element)
+        let ranked = rows.enumerated().compactMap { idx, e -> (rank: Int, entry: ArenaEntry)? in
+            (showAll || idx < 15 || e.isPlayer) ? (idx + 1, e) : nil
+        }
         Card {
             CardHeader("Leaderboard", symbol: "list.number",
                        subtitle: category.map { "\($0.title): \($0.blurb)" } ?? "Every battle counts toward the overall rating. Arrows compare with the last weekly table.")
@@ -159,9 +161,8 @@ struct ArenaTableCard: View {
                 }
                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Divider().gridCellUnsizedAxes(.horizontal)
-                ForEach(shown) { e in
-                    let rank = (rows.firstIndex { $0.id == e.id } ?? 0) + 1
-                    row(e, rank: rank, s)
+                ForEach(ranked, id: \.entry.id) { item in
+                    row(item.entry, rank: item.rank, s)
                 }
             }
             if rows.count > 15 {
@@ -200,6 +201,7 @@ struct ArenaTableCard: View {
             }
             Text(verbatim: "\(Int(e.rating(category).rounded())) ±\(Arena.interval(e))").font(.callout.monospacedDigit())
             ArenaSparkline(values: Array(e.history.suffix(26)), tint: tint)
+                .equatable()
                 .frame(width: 110, height: 20)
             Text(e.matches > 0 ? Fmt.pct(Double(e.wins) / Double(e.matches), decimals: 0) : "—").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Text(Fmt.int(n)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -211,26 +213,29 @@ struct ArenaTableCard: View {
 }
 
 /// A rating line, scaled to its own range: the shape is what matters.
-struct ArenaSparkline: View {
+struct ArenaSparkline: View, Equatable {
     let values: [Double]
     var tint: Color = .accentColor
 
     var body: some View {
-        GeometryReader { g in
+        Group {
             if values.count >= 2, let lo = values.min(), let hi = values.max() {
                 let span = max(8, hi - lo)
-                let pts = values.enumerated().map { k, v in
-                    CGPoint(x: g.size.width * CGFloat(k) / CGFloat(values.count - 1),
-                            y: g.size.height * (1 - CGFloat((v - lo) / span)) * 0.9 + g.size.height * 0.05)
+                Canvas { ctx, size in
+                    let denom = CGFloat(values.count - 1)
+                    var path = Path()
+                    var lastPt = CGPoint.zero
+                    for (k, v) in values.enumerated() {
+                        let pt = CGPoint(x: size.width * CGFloat(k) / denom,
+                                         y: size.height * (1 - CGFloat((v - lo) / span)) * 0.9 + size.height * 0.05)
+                        if k == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+                        lastPt = pt
+                    }
+                    ctx.stroke(path, with: .color(tint), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                    ctx.fill(Path(ellipseIn: CGRect(x: lastPt.x - 2, y: lastPt.y - 2, width: 4, height: 4)), with: .color(tint))
                 }
-                Path { p in
-                    p.move(to: pts[0])
-                    for q in pts.dropFirst() { p.addLine(to: q) }
-                }
-                .stroke(tint, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                Circle().fill(tint).frame(width: 4, height: 4).position(pts[pts.count - 1])
             } else {
-                Text("new").font(.caption2).foregroundStyle(.tertiary).frame(maxHeight: .infinity)
+                Text("new").font(.caption2).foregroundStyle(.tertiary).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
         }
         .help(values.count >= 2 ? "Weekly overall rating: \(Int(values.first!)) → \(Int(values.last!))" : "On the board less than two weeks")

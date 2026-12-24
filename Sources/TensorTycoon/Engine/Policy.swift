@@ -49,7 +49,7 @@ enum Policy {
             s.cash -= s.lobbyBudget
             s.month.costOther += s.lobbyBudget
         }
-        let gain = s.lobbyBudget > 0 ? 2.5 * log10(1 + s.lobbyBudget / 50_000) * Progression.lobbyFactor(s) : 0   // 3.7: policy office
+        let gain = s.lobbyBudget > 0 ? 2.5 * log10(1 + s.lobbyBudget / 50_000) * Progression.lobbyFactor(s) * max(0.5, 1 + s.traits.diplomacy) : 0   // 3.7: policy office; 3.9: diplomacy trait
         s.politicalCapital = clamp(s.politicalCapital * Progression.capitalRetention(s) + gain, 0, 100)
 
         // Votes

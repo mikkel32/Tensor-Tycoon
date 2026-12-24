@@ -100,8 +100,10 @@ private struct HearingCard: View {
             if !s.gov.hearings.isEmpty {
                 Divider()
                 Text("On the record").font(.caption.weight(.semibold))
-                ForEach(Array(s.gov.hearings.prefix(8).enumerated()), id: \.offset) { _, r in
-                    RecordRow(state: s, record: r)
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(Array(s.gov.hearings.prefix(8).enumerated()), id: \.offset) { _, r in
+                        RecordRow(state: s, record: r)
+                    }
                 }
             }
         }
@@ -146,7 +148,9 @@ private struct HearingCard: View {
             }
         }
         if h.live && !h.lines.isEmpty {
-            ForEach(Array(h.lines.enumerated()), id: \.offset) { _, l in Text(l).font(.caption).foregroundStyle(.secondary) }
+            LazyVStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(h.lines.enumerated()), id: \.offset) { _, l in Text(l).font(.caption).foregroundStyle(.secondary) }
+            }
         }
     }
 
@@ -298,19 +302,22 @@ private struct PromisesCard: View {
             CardHeader("Public promises", symbol: "hand.raised.fill", subtitle: "What you've promised in hearings and pledges. Kept promises build trust for years; broken ones cost far more.")
             if s.gov.commitments.isEmpty {
                 Text("No promises yet. Hearings, summits and pledges will ask for them.").font(.callout).foregroundStyle(.secondary)
-            }
-            ForEach(Array(s.gov.commitments.prefix(10).enumerated()), id: \.offset) { _, c in
-                if let p = c.promise {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: p.symbol).foregroundStyle(c.status == "broken" ? Theme.bad : (c.status == "kept" ? Theme.good : Color.accentColor)).frame(width: 20)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(p.title).font(.callout.weight(.semibold))
-                                Spacer()
-                                Pill(c.status.capitalized, tone: c.status == "broken" ? .bad : (c.status == "kept" ? .good : .info))
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(Array(s.gov.commitments.prefix(10).enumerated()), id: \.offset) { _, c in
+                        if let p = c.promise {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: p.symbol).foregroundStyle(c.status == "broken" ? Theme.bad : (c.status == "kept" ? Theme.good : Color.accentColor)).frame(width: 20)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack {
+                                        Text(p.title).font(.callout.weight(.semibold))
+                                        Spacer()
+                                        Pill(c.status.capitalized, tone: c.status == "broken" ? .bad : (c.status == "kept" ? .good : .info))
+                                    }
+                                    Text("Made \(c.venue), \(c.made.gameShort)\(c.due.map { c.active ? " · due \($0.gameShort)" : "" } ?? "")").font(.caption).foregroundStyle(.secondary)
+                                    Text(c.active ? p.rule : c.note).font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                                }
                             }
-                            Text("Made \(c.venue), \(c.made.gameShort)\(c.due.map { c.active ? " · due \($0.gameShort)" : "" } ?? "")").font(.caption).foregroundStyle(.secondary)
-                            Text(c.active ? p.rule : c.note).font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -328,32 +335,40 @@ private struct CalendarCard: View {
 
     var body: some View {
         let s = state
-        let events = PolicyCalendar.all.filter { e in showPast || e.date >= GameCalendar.addDays(s.date, -365) || s.decisions.contains { $0.ref == e.id } }
+        let cutoff = GameCalendar.addDays(s.date, -365)
+        let decisionRefs = Set(s.decisions.map(\.ref))
+        let policyDecisions = Dictionary(
+            s.decisions.filter { $0.kind.hasPrefix("gov_policy") }.map { ($0.ref, $0.id) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let events = PolicyCalendar.all.filter { e in showPast || e.date >= cutoff || decisionRefs.contains(e.id) }
         Card {
             CardHeader(title: "Policy calendar", symbol: "calendar", subtitle: "Real dates to 2026, projected after. When a moment concerns your lab, you choose where you stand.") {
                 Toggle("Show all", isOn: $showPast).toggleStyle(.switch).controlSize(.small)
             }
-            ForEach(events) { e in
-                HStack(alignment: .top, spacing: 10) {
-                    Text(e.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 82, alignment: .leading)
-                    Pill(text: e.place, color: e.place == "US" ? .blue : (e.place == "EU" ? .indigo : (e.place == "UK" ? .teal : .gray)))
-                        .frame(width: 52, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(e.title).font(.callout.weight(e.date > s.date ? .regular : .semibold))
-                        Text(e.summary).font(.caption).foregroundStyle(.secondary)
+            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                ForEach(events) { e in
+                    HStack(alignment: .top, spacing: 10) {
+                        Text(e.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 82, alignment: .leading)
+                        Pill(text: e.place, color: e.place == "US" ? .blue : (e.place == "EU" ? .indigo : (e.place == "UK" ? .teal : .gray)))
+                            .frame(width: 52, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(e.title).font(.callout.weight(e.date > s.date ? .regular : .semibold))
+                            Text(e.summary).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        status(s, e, decisionID: policyDecisions[e.id])
                     }
-                    Spacer()
-                    status(s, e)
+                    .opacity(e.date > s.date ? 0.75 : 1)
                 }
-                .opacity(e.date > s.date ? 0.75 : 1)
             }
         }
     }
 
     @ViewBuilder
-    private func status(_ s: GameState, _ e: PolicyEvent) -> some View {
-        if let d = s.decisions.first(where: { $0.ref == e.id && $0.kind.hasPrefix("gov_policy") }) {
-            Button("Decide") { store.openDecisionID = d.id }.buttonStyle(.borderedProminent).controlSize(.small)
+    private func status(_ s: GameState, _ e: PolicyEvent, decisionID: UUID?) -> some View {
+        if let decisionID {
+            Button("Decide") { store.openDecisionID = decisionID }.buttonStyle(.borderedProminent).controlSize(.small)
         } else if let label = s.gov.answered[e.id] {
             Text(label).font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor).frame(maxWidth: 200, alignment: .trailing).multilineTextAlignment(.trailing)
         } else if e.date > s.date {
@@ -387,11 +402,11 @@ private struct ExportCard: View {
             ruleRow(title: "Gulf datacenters need a licence", detail: s.date >= GovRelations.gulfRule ? "Since August 2023." : "From August 2023.",
                     key: "gulf", applies: !gulfSites.isEmpty || s.gov.licences["gulf"] != nil, s)
             if s.date >= GovRelations.clusterRule || s.year >= 2027.5 {
-                let big = s.sites.filter { GovRelations.chipsAt(s, $0.id) >= 60_000 }
+                let big = s.sites.map { ($0, GovRelations.chipsAt(s, $0.id)) }.filter { $0.1 >= 60_000 }
                 Text("Clusters over \(Fmt.int(GovRelations.clusterCap)) accelerators need a licence \(s.date >= GovRelations.clusterRule ? "(since April 2028)" : "(from April 2028, projected)").").font(.callout.weight(.semibold))
                 if big.isEmpty { Text("None of your sites is near the line.").font(.caption).foregroundStyle(.secondary) }
-                ForEach(big) { site in
-                    ruleRow(title: "\(site.name): \(Fmt.int(GovRelations.chipsAt(s, site.id))) accelerators", detail: "", key: GovRelations.siteKey(site.id), applies: true, s)
+                ForEach(big, id: \.0.id) { site, chips in
+                    ruleRow(title: "\(site.name): \(Fmt.int(chips)) accelerators", detail: "", key: GovRelations.siteKey(site.id), applies: true, s)
                 }
             }
             Divider()
@@ -487,13 +502,18 @@ private struct RivalGrudgesCard: View {
         let rows = s.gov.grudges.sorted { $0.value > $1.value }
         Card {
             CardHeader("Rivals' view of you", symbol: "flag.2.crossed.fill", subtitle: "What you say about rivals in public, they remember. A deep grudge comes back as a bill their lobbyists wrote.")
-            if rows.isEmpty { Text("No rival holds a grudge.").font(.callout).foregroundStyle(.secondary) }
-            ForEach(rows, id: \.key) { row in
-                let v = row.value
-                HStack {
-                    Text(CompetitorCatalog.def(row.key).name).font(.callout)
-                    Meter(value: v / 100, tint: v >= 30 ? Theme.bad : Theme.warning, height: 6)
-                    Text(v >= 30 ? "may back a bill against you" : "annoyed").font(.caption).foregroundStyle(.secondary).frame(width: 170, alignment: .trailing)
+            if rows.isEmpty {
+                Text("No rival holds a grudge.").font(.callout).foregroundStyle(.secondary)
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(rows, id: \.key) { row in
+                        let v = row.value
+                        HStack {
+                            Text(CompetitorCatalog.def(row.key).name).font(.callout)
+                            Meter(value: v / 100, tint: v >= 30 ? Theme.bad : Theme.warning, height: 6)
+                            Text(v >= 30 ? "may back a bill against you" : "annoyed").font(.caption).foregroundStyle(.secondary).frame(width: 170, alignment: .trailing)
+                        }
+                    }
                 }
             }
         }
@@ -507,11 +527,16 @@ private struct GovLogCard: View {
         let s = state
         Card {
             CardHeader("Recent", symbol: "list.bullet.rectangle", subtitle: "Government relations, newest first")
-            if s.gov.log.isEmpty { Text("Nothing yet.").font(.callout).foregroundStyle(.secondary) }
-            ForEach(Array(s.gov.log.prefix(12).enumerated()), id: \.offset) { _, n in
-                HStack(alignment: .top) {
-                    Text(n.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 82, alignment: .leading)
-                    Text(n.text).font(.caption).fixedSize(horizontal: false, vertical: true)
+            if s.gov.log.isEmpty {
+                Text("Nothing yet.").font(.callout).foregroundStyle(.secondary)
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(Array(s.gov.log.prefix(12).enumerated()), id: \.offset) { _, n in
+                        HStack(alignment: .top) {
+                            Text(n.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 82, alignment: .leading)
+                            Text(n.text).font(.caption).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
             }
         }

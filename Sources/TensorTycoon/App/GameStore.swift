@@ -45,10 +45,11 @@ struct Derived {
         indexSet = BenchmarkCatalog.indexSet(benchmarks, date: s.date, saturated: s.benchSaturated)
         snapshot = Market.snapshot(s)
         runRate = Economy.runRate(s)
-        h100e = pools.reduce(0) { $0 + Double($1.total) * $1.accel.bf16 / HardwareCatalog.h100.bf16 }
+        let h100bf16 = HardwareCatalog.h100.bf16
+        h100e = pools.reduce(0) { $0 + Double($1.total) * $1.accel.bf16 / h100bf16 }
         totalChips = Economy.totalChips(s)
         frontier = Macro.frontier(s.year)
-        leases = s.leases.filter { $0.value > 0 }
+        leases = s.leases.isEmpty ? [:] : s.leases.filter { $0.value > 0 }
         if let previous {
             board = previous.board
             labs = previous.labs
@@ -112,68 +113,106 @@ struct SidebarSnapshot: Equatable {
     static func make(_ s: GameState) -> SidebarSnapshot {
         var b: [Screen: Int] = [:]
         if s.unreadNews > 0 { b[.news] = s.unreadNews }
-        let dash = s.decisions.filter { !Alerts.isUrgent($0) }.count + s.briefings.prefix(1).filter { !$0.seen }.count
+
+        // Single pass over decisions for inbox, public review, xeno, corporate, semis and government badges.
+        var inbox = 0
+        var publicReviews = 0
+        var xenoDecisions = 0
+        var corpCount = 0
+        var semiCount = 0
+        var govRCount = 0
+        for d in s.decisions {
+            if !Alerts.isUrgent(d) { inbox += 1 }
+            let k = d.kind
+            if k == "public_review" { publicReviews += 1 }
+            if k == "xeno_anomaly" || k == "alien_errata" { xenoDecisions += 1 }
+            if k.hasPrefix("corp_") { corpCount += 1 }
+            if Semis.kinds.contains(k) { semiCount += 1 }
+            if k.hasPrefix(GovRelations.prefix) { govRCount += 1 }
+        }
+
+        let dash = inbox + s.briefings.prefix(1).filter { !$0.seen }.count
         if dash > 0 { b[.dashboard] = dash }
         if s.isPublicProgram {
-            let pp = s.publicProgram.probation ? 1 : s.decisions.filter { $0.kind == "public_review" }.count
+            let pp = s.publicProgram.probation ? 1 : publicReviews
             if pp > 0 { b[.publicProgram] = pp }
-            let pf = Commissions.open(s).count + GovRequests.open(s).filter { GameCalendar.daysBetween(s.date, $0.due) < 30 }.count
+            let pf = Commissions.open(s).count + GovRequests.open(s).reduce(0) { $0 + (GameCalendar.daysBetween(s.date, $1.due) < 30 ? 1 : 0) }
             if pf > 0 { b[.publicFunding] = pf }
         } else {
             if !s.raiseOffers.isEmpty { b[.funding] = s.raiseOffers.count }
         }
-        let rivals = s.rumors.prefix(30).filter { $0.kind == "imminent" && GameCalendar.daysBetween($0.date, s.date) <= 10 }.count
+
+        var rivals = 0
+        for r in s.rumors.prefix(30) where r.kind == "imminent" && GameCalendar.daysBetween(r.date, s.date) <= 10 {
+            rivals += 1
+        }
         if rivals > 0 { b[.rivals] = rivals }
-        let train = s.runs.filter { $0.status == .running || $0.status == .postTraining }.count
+
+        // Single pass over runs for the badge count and primary "Active Now" training strip.
+        var train = 0
+        var liveFullRun: TrainingRun? = nil
+        var liveAnyRun: TrainingRun? = nil
+        for r in s.runs where r.status == .running || r.status == .postTraining {
+            train += 1
+            if liveAnyRun == nil { liveAnyRun = r }
+            if liveFullRun == nil && r.kind == .full { liveFullRun = r }
+        }
         if train > 0 { b[.training] = train }
-        let models = s.models.filter { !$0.released && !$0.retired }.count
+        let liveRun = liveFullRun ?? liveAnyRun
+
+        let models = s.models.reduce(0) { $0 + (!$1.released && !$1.retired ? 1 : 0) }
         if models > 0 { b[.models] = models }
-        let deals = s.deals.filter { !$0.active }.count
+        let deals = s.deals.reduce(0) { $0 + (!$1.active ? 1 : 0) }
         if deals > 0 { b[.market] = deals }
         if (s.researchQueue.isEmpty && !s.autoResearch) || s.signatureLevel == 0 { b[.research] = 1 }
-        let rsi = s.rsiRuns.filter { $0.status == .running }.count
+        let rsi = s.rsiRuns.reduce(0) { $0 + ($1.status == .running ? 1 : 0) }
         if rsi > 0 { b[.rsi] = rsi }
-        let sw = s.swarms.filter { !$0.paused }.count
+        let sw = s.swarms.reduce(0) { $0 + (!$1.paused ? 1 : 0) }
         if sw > 0 { b[.swarms] = sw }
         if s.culturePoints > 0 { b[.strategy] = s.culturePoints }
-        let bills = s.bills.filter { $0.stance == 0 }.count
+        let bills = s.bills.reduce(0) { $0 + ($1.stance == 0 ? 1 : 0) }
         if bills > 0 { b[.security] = bills }
-        let xeno = s.alienArchs.reduce(0) { $0 + $1.offers.count } + s.decisions.filter { $0.kind == "xeno_anomaly" || $0.kind == "alien_errata" }.count
+        let xeno = s.alienArchs.reduce(0) { $0 + $1.offers.count } + xenoDecisions
         if xeno > 0 { b[.xeno] = xeno }
-        let sil = s.chipProjects.filter { !$0.done }.count
+        let sil = s.chipProjects.reduce(0) { $0 + (!$1.done ? 1 : 0) }
         if sil > 0 { b[.silicon] = sil }
         if !s.partnerships.isEmpty { b[.partners] = s.partnerships.count }
-        let adv = s.advanced.programmes.filter { $0.status == .active && $0.stage == .award }.count
+        let adv = s.advanced.programmes.reduce(0) { $0 + ($1.status == .active && $1.stage == .award ? 1 : 0) }
         if adv > 0 { b[.advancedProjects] = adv }
-        let corp = s.decisions.filter { $0.kind.hasPrefix("corp_") }.count
-        if corp > 0 { b[.corporate] = corp }
-        let semi = s.decisions.filter { Semis.kinds.contains($0.kind) }.count
-        if semi > 0 { b[.semiconductors] = semi }
+        if corpCount > 0 { b[.corporate] = corpCount }
+        if semiCount > 0 { b[.semiconductors] = semiCount }
         let sci = Science.pending(s).count
         if sci > 0 { b[.science] = sci }
-        let fam = s.families.jobs.filter(\.paused).count
+        let fam = s.families.jobs.reduce(0) { $0 + ($1.paused ? 1 : 0) }
         if fam > 0 { b[.families] = fam }
         let govM = GovMarket.badge(s)
         if govM > 0 { b[.govContracts] = govM }
-        let govR = s.decisions.filter { $0.kind.hasPrefix(GovRelations.prefix) }.count
-        if govR > 0 { b[.government] = govR }
-        let chal = s.challenges.editions.filter { $0.status == .open }.count
+        if govRCount > 0 { b[.government] = govRCount }
+        let chal = s.challenges.editions.reduce(0) { $0 + ($1.status == .open ? 1 : 0) }
         if chal > 0 { b[.challenges] = chal }
-        let liveRun = s.runs.first { $0.kind == .full && ($0.status == .running || $0.status == .postTraining) }
-            ?? s.runs.first { $0.status == .running || $0.status == .postTraining }
+
         let runPct = liveRun.map { r -> Int in
             let frac = r.status == .postTraining ? r.postTrainDone / max(r.postTrainFlops, 1) : r.progress
             return max(0, min(100, Int((frac * 100).rounded())))
         } ?? 0
-        let activeDesign = s.semi.designs.first { $0.phase.rawValue < SemiPhase.production.rawValue }
-        let rawReady = Int(s.semi.designs.filter(\.inProduction).reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
-        let roundedReady = (rawReady / 64) * 64
-        let inbox = s.decisions.filter { !Alerts.isUrgent($0) }.count
+        var activeDesignName: String? = nil
+        var activeDesignPhase: String? = nil
+        var rawReadyDouble = 0.0
+        for d in s.semi.designs {
+            if activeDesignName == nil && d.phase.rawValue < SemiPhase.production.rawValue {
+                activeDesignName = d.name
+                activeDesignPhase = d.phase.title
+            }
+            if d.inProduction {
+                for n in d.stockMine { rawReadyDouble += n }
+            }
+        }
+        let roundedReady = (Int(rawReadyDouble) / 64) * 64
         return SidebarSnapshot(companyName: s.companyName, founderName: s.founderName,
                                logoSymbol: s.logoSymbol, logoColor: s.logoColor,
                                isPublicProgram: s.isPublicProgram, badges: b,
                                activeRunName: liveRun?.design.name, activeRunPct: runPct,
-                               activeDesignName: activeDesign?.name, activeDesignPhase: activeDesign?.phase.title,
+                               activeDesignName: activeDesignName, activeDesignPhase: activeDesignPhase,
                                readyChipsToDeploy: roundedReady, inboxCount: inbox)
     }
 }
@@ -288,12 +327,13 @@ final class GameStore {
     @ObservationIgnored private var lastCustomChipCount = -1
     /// 3.9: the game file and month of the last autosave (game time, not wall-clock time).
     @ObservationIgnored private var lastAutosave = ""
-    /// Expensive intelligence is at most 750 ms old during unattended playback, never stale after a player action.
-    @ObservationIgnored private var lastIntelligenceRefresh = Date.distantPast
-    /// Coalesce background simulation publishes during active NSScrollView gestures so scrolling stays silky at 120 Hz.
+    /// Expensive intelligence is at most 750 ms old during unattended playback (1 s on Turbo), never stale after a player action.
+    @ObservationIgnored private var lastIntelligenceRefresh: TimeInterval = -.infinity
+    /// Coalesce background simulation publishes during active NSScrollView gestures and brief tab transitions so scrolling stays silky at 120 Hz.
     @ObservationIgnored private var scrollObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var liveScrollDepth = 0
     @ObservationIgnored private var liveScrollGuard: DispatchWorkItem?
+    @ObservationIgnored private var deferTicksUntil: TimeInterval = 0
     @ObservationIgnored private var pendingTickState: GameState?
     @ObservationIgnored private var pendingTickStartMonth: YM?
 
@@ -330,7 +370,7 @@ final class GameStore {
             }
         }
         liveScrollGuard = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85, execute: work)
     }
 
     private func endLiveScroll() {
@@ -340,6 +380,12 @@ final class GameStore {
             liveScrollGuard = nil
             flushPendingTick()
         }
+    }
+
+    /// Defers background tick publishes briefly so tab/screen switches render at frame 0 with zero concurrent churn.
+    func deferTicksBriefly(_ seconds: TimeInterval = 0.2) {
+        let target = ProcessInfo.processInfo.systemUptime + seconds
+        if target > deferTicksUntil { deferTicksUntil = target }
     }
 
     private func flushPendingTick() {
@@ -393,14 +439,19 @@ final class GameStore {
         if sidebar != newSidebar { sidebar = newSidebar }
         let newToolbar = ToolbarSnapshot.make(s, derived: derived)
         if toolbar != newToolbar { toolbar = newToolbar }
-        let newBanners = Array(s.alerts.filter { !$0.seen && ($0.critical || GameCalendar.daysBetween($0.date, s.date) <= 45) }.prefix(4))
+        var newBanners: [GameAlert] = []
+        newBanners.reserveCapacity(4)
+        for a in s.alerts where !a.seen && (a.critical || GameCalendar.daysBetween(a.date, s.date) <= 45) {
+            newBanners.append(a)
+            if newBanners.count == 4 { break }
+        }
         if unreadBanners != newBanners { unreadBanners = newBanners }
     }
 
     func refreshDerived(intelligence: Bool = true) {
         guard let s = state else {
             derived = Derived()
-            lastIntelligenceRefresh = .distantPast
+            lastIntelligenceRefresh = -.infinity
             refreshChrome(nil)
             return
         }
@@ -410,7 +461,7 @@ final class GameStore {
             lastCustomChipCount = s.customChips.count
         }
         derived = Derived(s, preservingIntelligence: intelligence ? nil : derived)
-        if intelligence { lastIntelligenceRefresh = Date() }
+        if intelligence { lastIntelligenceRefresh = ProcessInfo.processInfo.systemUptime }
         refreshChrome(s)
     }
 
@@ -464,9 +515,22 @@ final class GameStore {
         guard days > 0 else { return }
         dayDebt -= Double(days)
         // Simulate on a local copy, then publish once: one UI update per frame no matter how many days pass.
-        var s = pendingTickState ?? state!
+        // Move `pendingTickState` out and nil it immediately so CoW doesn't duplicate GameState arrays on scroll ticks.
+        var s: GameState
+        if pendingTickState != nil {
+            s = pendingTickState!
+            pendingTickState = nil
+        } else {
+            s = state!
+        }
         let startMonth = pendingTickStartMonth ?? s.date.ym
-        let training = Set(s.runs.filter { $0.status != .done && $0.status != .cancelled }.map(\.id))
+        pendingTickStartMonth = nil
+        let training: Set<UUID>
+        if showRunReports && s.runs.contains(where: { $0.status != .done && $0.status != .cancelled }) {
+            training = Set(s.runs.lazy.filter { $0.status != .done && $0.status != .cancelled }.map(\.id))
+        } else {
+            training = []
+        }
         var finished: UUID? = nil
         for _ in 0..<days {
             Sim.advanceDay(&s)
@@ -485,19 +549,19 @@ final class GameStore {
         }
         let urgent = s.decisions.contains(where: Alerts.isUrgent)
         let stop = s.gameOver != nil || urgent || reason != nil || finished != nil
-        if !stop && liveScrollDepth > 0 {
+        let deferring = liveScrollDepth > 0 || ProcessInfo.processInfo.systemUptime < deferTicksUntil
+        if !stop && deferring {
             pendingTickState = s
-            if pendingTickStartMonth == nil { pendingTickStartMonth = startMonth }
+            pendingTickStartMonth = startMonth
             return
         }
-        pendingTickState = nil
-        pendingTickStartMonth = nil
         commitTick(s, startMonth: startMonth, stop: stop, reason: reason, finished: finished, urgent: urgent)
     }
 
     private func commitTick(_ s: GameState, startMonth: YM, stop: Bool, reason: String?, finished: UUID?, urgent: Bool) {
         state = s
-        let intelligenceDue = Date().timeIntervalSince(lastIntelligenceRefresh) >= 0.75
+        let minInterval: TimeInterval = speed >= 5 ? 1.0 : 0.75
+        let intelligenceDue = (ProcessInfo.processInfo.systemUptime - lastIntelligenceRefresh) >= minInterval
         refreshDerived(intelligence: stop || s.date.ym != startMonth || intelligenceDue)
         if let finished { reportRunID = finished }
         if stop {
@@ -608,6 +672,7 @@ final class GameStore {
         navBack.append(screen)
         if navBack.count > 24 { navBack.removeFirst(navBack.count - 24) }
         navForward.removeAll()
+        deferTicksBriefly()
         screen = target
     }
 
@@ -615,6 +680,7 @@ final class GameStore {
         guard let prev = navBack.popLast() else { return }
         navForward.append(screen)
         if navForward.count > 24 { navForward.removeFirst(navForward.count - 24) }
+        deferTicksBriefly()
         screen = prev
     }
 
@@ -622,6 +688,7 @@ final class GameStore {
         guard let next = navForward.popLast() else { return }
         navBack.append(screen)
         if navBack.count > 24 { navBack.removeFirst(navBack.count - 24) }
+        deferTicksBriefly()
         screen = next
     }
 

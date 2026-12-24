@@ -6,11 +6,11 @@ import Foundation
 /// you, integrate your API, get through procurement and be supported once they're live. Two limits apply to what
 /// customers pay for your models directly (API, chat subscriptions, agent seats and enterprise contracts):
 ///
-/// - **Ramp**: booked revenue grows at most 50% a month while you hold under 1% of the AI market, easing to 35% at a
-///   tenth of it and 20% if you had all of it — plus however fast the market itself is growing, so a boom like the
-///   chat moment carries you with it. (Rival labs are held to 25%.) A first launch can book about 0.1% of the month's
-///   AI market.
-/// - **Team**: every employee can look after about 0.025% of the month's AI market and every salesperson six times
+/// - **Ramp**: booked revenue grows at most 60% a month for tiny labs (≤0.1% share, viral word-of-mouth), tapering
+///   to 50% at 1% of the AI market, 35% at a tenth of it and 20% if you had all of it — plus however fast the market
+///   itself is growing, so a boom like the chat moment carries you with it. (Rival labs are held to 25%.) A first launch
+///   can book about 0.15% of the month's AI market.
+/// - **Team**: every employee can look after about 0.035% of the month's AI market and every salesperson six times
 ///   that, so the bar rises with the era: a garage team can't serve the world.
 ///
 /// Demand beyond the limit isn't served by you this month: it's recorded as unbooked demand with the limit that held it
@@ -29,9 +29,9 @@ enum Commercial {
     }
 
     /// Share of a month's AI market a first launch can book.
-    static let launchShare = 0.001
+    static let launchShare = 0.0015
     /// Share of a month's AI market one employee can look after, and how many employees a salesperson counts as.
-    static let perHeadShare = 0.00025
+    static let perHeadShare = 0.00035
     static let salesWeight = 6.0
 
     struct Capacity {
@@ -51,9 +51,14 @@ enum Commercial {
 
     static func monthlyMarket(_ s: GameState) -> Double { Macro.marketSize(s.year) / 12 }
 
-    /// Monthly growth the go-to-market can sustain at a share of the AI market: 50% under 1%, 35% at 10%, 20% at 100%.
+    /// Monthly growth the go-to-market can sustain at a share of the AI market: 60% at ≤0.1% (viral word-of-mouth for a
+    /// hit indie launch), tapering smoothly to 50% at 1%, 35% at 10%, and 20% at 100%.
     static func growthAllowance(share: Double) -> Double {
-        clamp(0.5 - 0.15 * log10(max(share, 1e-9) / 0.01), 0.2, 0.5)
+        let s = max(share, 1e-9)
+        if s < 0.01 {
+            return clamp(0.5 - 0.10 * log10(s / 0.01), 0.5, 0.6)
+        }
+        return clamp(0.5 - 0.15 * log10(s / 0.01), 0.2, 0.5)
     }
 
     /// How fast the AI market itself grew over the last month (1 when flat or shrinking, at most 1.3).
@@ -190,7 +195,7 @@ enum Commercial {
     static func explanation(_ r: MonthRecord, _ s: GameState) -> String? {
         guard r.revUnbooked > 1, let limit = Limit(rawValue: r.bookingLimit) else { return nil }
         switch limit {
-        case .ramp: return "\(Fmt.money(r.revUnbooked)) of demand went unbooked: bookings grow at most 50% a month while you're small (20–35% once you're big), plus the market's own growth. It grows on its own."
+        case .ramp: return "\(Fmt.money(r.revUnbooked)) of demand went unbooked: bookings grow at most 60% a month while you're tiny (50% at 1%, 20–35% once you're big), plus the market's own growth. It grows on its own."
         case .team:
             // 3.9: say when the limit is the floor from your best month, which a few hires can't move.
             let need = unitsToClearFloor(s)

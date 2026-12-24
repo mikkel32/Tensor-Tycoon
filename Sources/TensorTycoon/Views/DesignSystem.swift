@@ -173,23 +173,72 @@ extension Fmt {
 
 }
 
+// MARK: - Lightweight Bars
+
+/// Proportional bar fill layout with zero `GeometryReader` and zero `Canvas` backing store.
+struct BarFillLayout: Layout {
+    var fraction: Double
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let w = (proposal.width ?? 0).isFinite ? max(0, proposal.width ?? 0) : 0
+        let h = (proposal.height ?? 0).isFinite ? max(0, proposal.height ?? 0) : 0
+        return CGSize(width: w, height: h)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let fill = subviews.first else { return }
+        let frac = clamp(fraction, 0, 1)
+        let w = frac > 0 ? min(bounds.width, max(bounds.height, bounds.width * frac)) : 0
+        fill.place(at: bounds.origin, anchor: .topLeading,
+                   proposal: ProposedViewSize(width: w, height: bounds.height))
+    }
+}
+
+/// Fast flat progress bar rendered with native vector capsules (no `GeometryReader`, no `Canvas`).
+struct StaticBar: View, Equatable {
+    let value: Double
+    var tint: Color = .accentColor
+    var height: CGFloat = 8
+    var trackOpacity: Double = 0.10
+
+    var body: some View {
+        let frac = clamp(value, 0, 1)
+        BarFillLayout(fraction: frac) {
+            Capsule()
+                .fill(tint)
+                .opacity(frac > 0 ? 1 : 0)
+        }
+        .frame(height: height)
+        .background(Color.primary.opacity(trackOpacity), in: .capsule)
+    }
+}
+
 // MARK: - Screen help
 
 extension Screen {
-    /// Category tint for sidebar icons so sections scan quickly.
-    var sectionColor: Color {
-        for (name, items) in Screen.sections where items.contains(self) {
+    private static let sectionColorMap: [Screen: Color] = {
+        var map: [Screen: Color] = [:]
+        for (name, items) in Screen.sections {
+            let color: Color
             switch name {
-            case "Company": return .blue
-            case "Build AI": return .purple
-            case "Evaluate": return .orange
-            case "Infrastructure": return .teal
-            case "R&D": return .pink
-            case "Business": return .green
-            default: return .secondary
+            case "Company": color = .blue
+            case "Build AI": color = .purple
+            case "Evaluate": color = .orange
+            case "Infrastructure": color = .teal
+            case "R&D": color = .pink
+            case "Business": color = .green
+            default: color = .secondary
+            }
+            for item in items where map[item] == nil {
+                map[item] = color
             }
         }
-        return .secondary
+        return map
+    }()
+
+    /// Category tint for sidebar icons so sections scan quickly. O(1) cached lookup.
+    var sectionColor: Color {
+        Self.sectionColorMap[self] ?? .secondary
     }
 
     /// The glossary term closest to what the screen is about, for the page header's "?".

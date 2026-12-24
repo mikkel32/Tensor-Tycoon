@@ -89,3 +89,24 @@ struct ExoticLicense: Codable, Identifiable, Hashable {
     var royaltyMonthly: Double
     var monthsLeft: Int
 }
+
+/// Exact breakdown of daily research-point generation, shared by `Sim.researchRate` and the Research UI.
+struct ResearchBreakdown: Sendable {
+    var founder: Double
+    var people: Double
+    var computePF: Double
+    var computeRP: Double
+    var computeMult: Double
+    var computeFlat: Double
+    var agility: Double
+    var openCommunity: Double
+    var bonusRP: Double
+    var masteryRP: Double
+    var traitRP: Double
+    var friction: Double
+    var foundingKitMult: Double
+    var swarmRP: Double
+    var rsiRP: Double
+    var baseTotal: Double
+    var grandTotal: Double
+}

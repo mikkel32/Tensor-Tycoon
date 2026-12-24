@@ -13,16 +13,16 @@ extension ResearchCatalog {
     /// They are in `all` but not `core` (which seeds new games), the research tree lists them with `core`, and the
     /// research director never picks them before 2027 — so early eras play exactly as before.
     static let lateGame: [ResearchItem] = [
-        late("verified_reasoning", "Verifiable Reasoning Chains", .reasoning, 2028.1, 26_000, ["verifiers", "formal_math"],
+        late("verified_reasoning", "Verifiable Reasoning Chains", .reasoning, 2028.1, 16_500, ["verifiers", "formal_math"],
              [.rl(0.08), .skill(.reasoning, 0.06), .safety(3)],
              "Projected for 2028: every step of a long chain of thought ships with a machine-checkable certificate — Lean proofs for maths, type-checked programs for code, executable tests for the rest. RL stops rewarding answers that are merely convincing."),
-        late("lifelong_agents", "Lifelong Agent Memory", .agents, 2028.4, 28_000, ["continual_learning", "long_horizon_rl"],
+        late("lifelong_agents", "Lifelong Agent Memory", .agents, 2028.4, 18_000, ["continual_learning", "long_horizon_rl"],
              [.skill(.agent, 0.06), .agentQuality(0.12), .skill(.longctx, 0.05)],
              "Projected for 2028: agents that remember every project they have worked on and get better at your codebase week by week, without retraining the base model. Continual learning, finally in production."),
-        late("robot_fm", "Robotics Foundation Models", .multimodal, 2028.6, 32_000, ["world_models", "vla"],
+        late("robot_fm", "Robotics Foundation Models", .multimodal, 2028.6, 20_000, ["world_models", "vla"],
              [.skill(.agent, 0.05), .skill(.vis, 0.08), .enterpriseDemand(0.12), .consumerDemand(0.04)],
              "Projected for 2028: one policy that drives arms, legs and grippers, trained in simulation and on data streamed back from robot fleets. Warehouses, factories and hospitals start signing up."),
-        late("automated_alignment", "Automated Alignment Research", .safety, 2028.8, 34_000, ["auto_research", "ai_control"],
+        late("automated_alignment", "Automated Alignment Research", .safety, 2028.8, 22_000, ["auto_research", "ai_control"],
              [.safety(10), .agentSafety(0.2), .bugGuard(0.15), .enterpriseDemand(0.05)],
              "Projected for 2028–29: trusted AI researchers run interpretability and red-teaming experiments around the clock, so oversight scales with the models it oversees."),
         late("optical_compute", "Photonic Compute Fabrics", .systems, 2029.0, 36_000, ["optical_switching", "fp4_qat"],
@@ -66,10 +66,10 @@ extension ResearchCatalog {
              [.algo(0.15), .rlEfficiency(0.2), .rp(0.15)],
              "Projected for 2034: the optimizer, the loss and the curriculum are all found by search over programs. Training gets cheaper faster than chips do."),
         // 3.6: post-AdamW, optical disaggregation, formal kernels, cyber immunity & agent clearinghouses
-        late("continuous_tta", "Test-Time Weight Adaptation", .reasoning, 2027.8, 22_000, ["continual_learning", "rl_scaling"],
+        late("continuous_tta", "Test-Time Weight Adaptation", .reasoning, 2027.8, 12_500, ["continual_learning", "rl_scaling"],
              [.skill(.reasoning, 0.05), .skill(.code, 0.05), .thinkingEfficiency(0.08)],
              "Projected for late 2027: models perform rapid, isolated LoRA-style gradient updates on a customer's codebase or problem set at inference time, closing the gap between in-context learning and fine-tuning."),
-        late("optical_wafer_disagg", "Optical Wafer-Scale Disaggregation", .inference, 2028.9, 34_000, ["disagg_wafer", "optical_compute"],
+        late("optical_wafer_disagg", "Optical Wafer-Scale Disaggregation", .inference, 2028.9, 23_000, ["disagg_wafer", "optical_compute"],
              [.throughput(0.22), .tps(0.28), .kvMemory(0.08)],
              "Projected for late 2028: co-packaged silicon photonics stream compressed KV blocks directly from GPU prefill clusters into SRAM wafer decode engines with microsecond tail latency."),
         late("self_verifying_kernels", "Self-Verifying Kernel Compilers", .systems, 2029.4, 38_000, ["verified_reasoning", "auto_research"],

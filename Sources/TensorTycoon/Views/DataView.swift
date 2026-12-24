@@ -17,11 +17,12 @@ struct DataView: View {
         let b = store.derived.bonuses
         let active = s.dataSources.compactMap { DataCatalog.byID[$0] }
         let tokens = Physics.availableTokensT(s.dataSources.sorted(), y: s.year, bonuses: b) + DataEconomy.extraUniqueT(s)
-        let risk = active.reduce(0) { $0 + $1.legalRisk } + Double(s.dataEco.holdings.filter { $0.active && $0.quality.provenance < 0.5 }.count) * 0.2
+        let activeHoldings = s.dataEco.holdings.filter(\.active)
+        let risk = active.reduce(0) { $0 + $1.legalRisk } + Double(activeHoldings.filter { $0.quality.provenance < 0.5 }.count) * 0.2
         Page(title: "Training Data", subtitle: "Models are what they eat. Unique tokens let you train bigger without repeating; relevant, high-quality tokens raise the skills a model is built for.", screen: .data) {
             KPIRow {
                 StatTile(title: "Unique tokens", value: Fmt.tokens(tokens), detail: b.dataTokens > 0 ? "Incl. +\(Int(b.dataTokens * 100))% from data research" : "Text you can train on", symbol: "text.word.spacing", tint: .blue)
-                StatTile(title: "Datasets", value: "\(active.count + s.dataEco.holdings.filter(\.active).count)", detail: "\(s.dataEco.holdings.filter(\.exclusive).count) exclusive · \(Fmt.money(DataEconomy.assetValue(s))) book value", symbol: "externaldrive.fill", tint: .purple)
+                StatTile(title: "Datasets", value: "\(active.count + activeHoldings.count)", detail: "\(s.dataEco.holdings.filter(\.exclusive).count) exclusive · \(Fmt.money(DataEconomy.assetValue(s))) book value", symbol: "externaldrive.fill", tint: .purple)
                 StatTile(title: "Data bill", value: "\(Fmt.money(Economy.dataMonthlyCost(s)))/mo", detail: "Licences, annotation, storage", symbol: "doc.text.fill", tint: .orange)
                 StatTile(title: "Spent on data", value: Fmt.money(s.dataEco.spent), detail: s.dataEco.settlements > 0 ? "Incl. \(Fmt.money(s.dataEco.settlements)) in lawsuit settlements" : "Purchases, jobs, transfers; no settlements", symbol: "dollarsign.circle.fill", tint: .teal)
                 StatTile(title: "Legal risk", value: risk > 0.3 ? "High" : (risk > 0.05 ? "Moderate" : "Low"), detail: "Copyright & provenance", symbol: "exclamationmark.shield.fill", tint: risk > 0.3 ? Tone.bad.color : Tone.good.color)
@@ -46,28 +47,30 @@ struct DataView: View {
         HStack(alignment: .top, spacing: 14) {
             Card {
                 CardHeader("Inventory", symbol: "tray.full.fill", subtitle: "Original sources and your datasets. Select one for its quality profile.")
-                ForEach(items) { it in
-                    Button {
-                        selected = it.id
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: it.kind.symbol).frame(width: 18).foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(it.name).font(.callout).lineLimit(1)
-                                Text("\(it.kind.label) · \(it.term)").font(.caption2).foregroundStyle(.secondary)
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(items) { it in
+                        Button {
+                            selected = it.id
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: it.kind.symbol).frame(width: 18).foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(it.name).font(.callout).lineLimit(1)
+                                    Text("\(it.kind.label) · \(it.term)").font(.caption2).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if it.holding?.active == false { Pill(text: "Inactive", color: .secondary) }
+                                Text(Fmt.tokens(it.tokensT)).font(.caption.monospacedDigit())
+                                Text("Q\(Int(it.quality.effective * 100))").font(.caption.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(it.quality.effective > 0.7 ? Color.green : (it.quality.effective > 0.45 ? Color.primary : Color.orange))
+                                    .frame(width: 36, alignment: .trailing)
                             }
-                            Spacer()
-                            if it.holding?.active == false { Pill(text: "Inactive", color: .secondary) }
-                            Text(Fmt.tokens(it.tokensT)).font(.caption.monospacedDigit())
-                            Text("Q\(Int(it.quality.effective * 100))").font(.caption.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(it.quality.effective > 0.7 ? .green : (it.quality.effective > 0.45 ? .primary : .orange))
-                                .frame(width: 36, alignment: .trailing)
+                            .padding(.vertical, 3)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.vertical, 3)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .background(pick?.id == it.id ? Color.accentColor.opacity(0.08) : .clear, in: .rect(cornerRadius: 6))
                     }
-                    .buttonStyle(.plain)
-                    .background(pick?.id == it.id ? Color.accentColor.opacity(0.08) : .clear, in: .rect(cornerRadius: 6))
                 }
             }
             .frame(minWidth: 380)
@@ -75,6 +78,7 @@ struct DataView: View {
                 Card {
                     CardHeader(it.name, symbol: it.kind.symbol, subtitle: "\(it.kind.label) · \(Fmt.tokens(it.tokensT)) · effective quality \(Int(it.quality.effective * 100))")
                     QualityRadar(quality: it.quality)
+                        .equatable()
                         .frame(height: 220)
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 4) {
                         ForEach(it.quality.dims, id: \.0) { dim in
@@ -82,7 +86,7 @@ struct DataView: View {
                                 Text(dim.0).font(.caption).foregroundStyle(.secondary)
                                 Spacer()
                                 Text("\(Int(dim.1 * 100))").font(.caption.monospacedDigit())
-                                    .foregroundStyle((dim.2 ? dim.1 : 1 - dim.1) < 0.4 ? .orange : .primary)
+                                    .foregroundStyle((dim.2 ? dim.1 : 1 - dim.1) < 0.4 ? Color.orange : Color.primary)
                             }
                         }
                     }
@@ -170,10 +174,12 @@ struct DataView: View {
                 .cardStyle()
             }
         }
+        let marketItems = DataMarketCatalog.market.filter { s.year >= $0.available - 1 }
+        let activeHoldingSources = Set(s.dataEco.holdings.filter(\.active).map(\.source))
         Text("Datasets for sale").font(.headline)
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], spacing: 12) {
-            ForEach(DataMarketCatalog.market.filter { s.year >= $0.available - 1 }) { def in
-                let held = s.dataEco.holdings.contains { $0.source == def.id && $0.active }
+            ForEach(marketItems) { def in
+                let held = activeHoldingSources.contains(def.id)
                 let holder = DataEconomy.exclusiveHolder(s, def.id)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -244,33 +250,38 @@ struct DataView: View {
                 }
             }
         }
-        ForEach(DataEconomy.targets(s), id: \.id) { t in
-            Card {
-                HStack {
-                    Image(systemName: t.kind.symbol).foregroundStyle(.secondary)
-                    Text(t.name).font(.headline)
-                    Spacer()
-                    Text("\(Fmt.tokens(t.tokensT)) · Q\(Int(t.quality.effective * 100))").font(.caption.monospacedDigit())
-                }
-                HStack(spacing: 8) {
-                    ForEach(DataStage.allCases) { st in
-                        let doneAlready = s.dataEco.applied[t.id, default: []].contains(st.rawValue)
-                        let running = s.dataEco.jobs.contains { $0.target == t.id }
-                        let locked = st.research.map { !s.researched.contains($0) } ?? false
-                        let c = DataEconomy.jobCost(s, tokensT: t.tokensT, stage: st)
-                        Button {
-                            store.act("\(st.label) started on \(t.name)") { DataEconomy.startJob(&$0, target: t.id, stage: st) }
-                        } label: {
-                            VStack(spacing: 1) {
-                                Text(st.label).font(.caption.weight(.semibold))
-                                Text(doneAlready ? "Done" : (locked ? "Needs research" : "\(Fmt.money(c.cost)) · \(c.days)d"))
-                                    .font(.caption2).foregroundStyle(.secondary)
+        let targets = DataEconomy.targets(s)
+        let runningTargets = Set(s.dataEco.jobs.map(\.target))
+        LazyVStack(spacing: Theme.gap) {
+            ForEach(targets, id: \.id) { t in
+                let appliedSet = s.dataEco.applied[t.id, default: []]
+                let running = runningTargets.contains(t.id)
+                Card {
+                    HStack {
+                        Image(systemName: t.kind.symbol).foregroundStyle(.secondary)
+                        Text(t.name).font(.headline)
+                        Spacer()
+                        Text("\(Fmt.tokens(t.tokensT)) · Q\(Int(t.quality.effective * 100))").font(.caption.monospacedDigit())
+                    }
+                    HStack(spacing: 8) {
+                        ForEach(DataStage.allCases) { st in
+                            let doneAlready = appliedSet.contains(st.rawValue)
+                            let locked = st.research.map { !s.researched.contains($0) } ?? false
+                            let c = DataEconomy.jobCost(s, tokensT: t.tokensT, stage: st)
+                            Button {
+                                store.act("\(st.label) started on \(t.name)") { DataEconomy.startJob(&$0, target: t.id, stage: st) }
+                            } label: {
+                                VStack(spacing: 1) {
+                                    Text(st.label).font(.caption.weight(.semibold))
+                                    Text(doneAlready ? "Done" : (locked ? "Needs research" : "\(Fmt.money(c.cost)) · \(c.days)d"))
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity)
                             }
-                            .frame(maxWidth: .infinity)
+                            .buttonStyle(.bordered)
+                            .disabled(doneAlready || running || locked)
+                            .help(st.detail + " ~\(Fmt.count(c.gpuHours)) H100-hours.")
                         }
-                        .buttonStyle(.bordered)
-                        .disabled(doneAlready || running || locked)
-                        .help(st.detail + " ~\(Fmt.count(c.gpuHours)) H100-hours.")
                     }
                 }
             }
@@ -292,10 +303,12 @@ struct DataView: View {
             }
             .accessibilityElement(children: .combine)
         }
+        let contractsByID = Dictionary(s.dataEco.annotation.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let holdingTokensByID = Dictionary(s.dataEco.holdings.map { ($0.id, $0.tokensT) }, uniquingKeysWith: { first, _ in first })
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], spacing: 12) {
             ForEach(DataMarketCatalog.vendors) { v in
-                let contract = s.dataEco.annotation.first { $0.id == v.id }
-                let produced = s.dataEco.holdings.first { $0.id == "an:" + v.id }?.tokensT ?? 0
+                let contract = contractsByID[v.id]
+                let produced = holdingTokensByID["an:" + v.id] ?? 0
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Image(systemName: v.kind.symbol).foregroundStyle(.secondary)
@@ -376,9 +389,10 @@ struct DataView: View {
                 }
             }
         }
+        let activeRivals = Array(s.competitors.filter { !$0.acquired && !$0.bankrupt && $0.exitNote.isEmpty }.prefix(10))
         Card {
             CardHeader("Rivals' data access", symbol: "person.2.wave.2.fill", subtitle: "Bigger labs license more. Your exclusive contracts cut them off; rare data they win helps them. The effect on their models is small: at most −0.05 / +0.04 log-compute.")
-            ForEach(s.competitors.filter { !$0.acquired && !$0.bankrupt && $0.exitNote.isEmpty }.prefix(10)) { c in
+            ForEach(activeRivals) { c in
                 let a = DataEconomy.rivalAccess(s, c.id)
                 let dc = DataEconomy.rivalC(s, c.id)
                 HStack {
@@ -386,7 +400,7 @@ struct DataView: View {
                     Meter(value: a, tint: .teal)
                     Text("\(Int(a * 100))%").font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
                     Text(abs(dc) < 0.0005 ? "—" : String(format: "%+.3f", dc)).font(.caption.monospacedDigit())
-                        .foregroundStyle(dc < 0 ? .green : (dc > 0 ? .orange : .secondary)).frame(width: 56, alignment: .trailing)
+                        .foregroundStyle(dc < 0 ? Color.green : (dc > 0 ? Color.orange : Color.secondary)).frame(width: 56, alignment: .trailing)
                 }
             }
         }
@@ -404,10 +418,11 @@ private struct SyntheticCard: View {
 
     var body: some View {
         let s = state
+        let b = store.derived.bonuses
         let models = s.models.filter { !$0.preview }.sorted { $0.c > $1.c }
         Card {
             CardHeader("Generate validated synthetic data", symbol: "wand.and.stars", subtitle: "Your own models write training data. Its quality is capped by how good the model is in that domain, it can't teach a design more than its generator knows, its value in a domain approaches but never passes half of your real data's, and the more you generate the more it repeats itself. Past ~40% of the corpus (counting the Model Lab's synthetic slider), model collapse sets in.")
-            if !store.derived.bonuses.has(.syntheticData) {
+            if !b.has(.syntheticData) {
                 Text("Research Synthetic Data Pipelines to generate data with your models.").font(.callout).foregroundStyle(.secondary)
             } else if models.isEmpty {
                 Text("Train a model first.").font(.callout).foregroundStyle(.secondary)
@@ -447,7 +462,7 @@ private struct SyntheticCard: View {
             ForEach(s.dataEco.synth) { j in
                 Text("\(j.modelName): \(Fmt.tokens(j.tokensT)) of \(j.focus.label.lowercased()), ready \(j.done.gameShort)").font(.caption).foregroundStyle(.secondary)
             }
-            let held = Self.heldSynthetic(s, bonuses: store.derived.bonuses)
+            let held = Self.heldSynthetic(s, bonuses: b)
             if held.tokensT > 0 {
                 Text(Self.heldLine(held)).font(.caption)
                     .foregroundStyle(held.share > DataEconomy.collapseStart ? Tone.warning.color : Color.secondary)
@@ -486,37 +501,42 @@ private struct SyntheticCard: View {
 }
 
 /// An eleven-spoke radar of a dataset's quality. "Bad when high" dimensions are drawn inverted so bigger is always better.
-struct QualityRadar: View {
+struct QualityRadar: View, Equatable {
     let quality: DataQuality
 
     var body: some View {
         let dims = quality.dims
-        GeometryReader { geo in
-            let w = geo.size.width, h = geo.size.height
+        let values = dims.map { max(0.03, $0.2 ? $0.1 : 1 - $0.1) }
+        Canvas { ctx, size in
+            let w = size.width, h = size.height
             let center = CGPoint(x: w / 2, y: h / 2)
             let r = max(10, min(w, h) / 2 - 26)
-            let values = dims.map { $0.2 ? $0.1 : 1 - $0.1 }
-            ZStack {
-                ForEach([0.25, 0.5, 0.75, 1.0], id: \.self) { f in
-                    shape(Array(repeating: f, count: dims.count), center: center, r: r).stroke(Color.secondary.opacity(0.25), lineWidth: 0.5)
-                }
-                shape(values.map { max(0.03, $0) }, center: center, r: r).fill(Color.purple.opacity(0.18))
-                shape(values.map { max(0.03, $0) }, center: center, r: r).stroke(Color.purple, lineWidth: 1.5)
-                ForEach(Array(dims.enumerated()), id: \.offset) { i, d in
-                    Text(d.2 ? d.0 : "Low " + d.0.lowercased())
-                        .font(.system(size: 9)).foregroundStyle(.secondary)
-                        .position(point(i, 1, count: dims.count, center: center, r: r + 15))
-                }
+            let count = dims.count
+            let gridColor = Color.secondary.opacity(0.25)
+            for f in [0.25, 0.5, 0.75, 1.0] {
+                ctx.stroke(Self.shape(Array(repeating: f, count: count), center: center, r: r),
+                           with: .color(gridColor), lineWidth: 0.5)
+            }
+            let valPath = Self.shape(values, center: center, r: r)
+            ctx.fill(valPath, with: .color(Color.purple.opacity(0.18)))
+            ctx.stroke(valPath, with: .color(Color.purple), lineWidth: 1.5)
+            for (i, d) in dims.enumerated() {
+                let label = Text(d.2 ? d.0 : "Low " + d.0.lowercased())
+                    .font(.system(size: 9))
+                    .foregroundStyle(Color.secondary)
+                ctx.draw(label, at: Self.point(i, 1, count: count, center: center, r: r + 15), anchor: .center)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Quality profile, effective quality \(Int(quality.effective * 100))")
     }
 
-    private func point(_ i: Int, _ f: Double, count: Int, center: CGPoint, r: Double) -> CGPoint {
+    private static func point(_ i: Int, _ f: Double, count: Int, center: CGPoint, r: Double) -> CGPoint {
         let a = -Double.pi / 2 + 2 * Double.pi * Double(i) / Double(count)
         return CGPoint(x: center.x + cos(a) * r * f, y: center.y + sin(a) * r * f)
     }
 
-    private func shape(_ fr: [Double], center: CGPoint, r: Double) -> Path {
+    private static func shape(_ fr: [Double], center: CGPoint, r: Double) -> Path {
         Path { p in
             for (i, f) in fr.enumerated() {
                 let pt = point(i, f, count: fr.count, center: center, r: r)

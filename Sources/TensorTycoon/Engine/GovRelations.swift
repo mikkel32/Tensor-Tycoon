@@ -150,7 +150,7 @@ enum GovRelations {
         pay(&s, cost)
         pay(&s, s.gov.campaign, marketing: true)
         s.gov.spent += cost + s.gov.campaign + s.lobbyBudget
-        s.politicalCapital = clamp(s.politicalCapital + capitalGain(s), 0, 100)
+        s.politicalCapital = clamp(s.politicalCapital + capitalGain(s) * max(0.5, 1 + s.traits.diplomacy), 0, 100)
         s.gov.exposure = clamp(s.gov.exposure * 0.9 + exposureGain(s), 0, 100)
         let ym = "\(s.date.ym.year)-\(s.date.ym.month)"
         let quiet = s.gov.lastScandal.map { GameCalendar.daysBetween($0, s.date) >= 180 } ?? true

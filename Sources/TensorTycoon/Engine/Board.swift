@@ -53,13 +53,21 @@ enum Board {
 
     static func monthly(_ s: inout GameState) {
         let t = s.traits
-        // Founding anniversary: a culture point a year.
+        // Founding milestone: +1 culture point every 6 months from month 6 onward.
         let start = GameCalendar.components(s.startDate)
         let today = GameCalendar.components(s.date)
-        if today.month == start.month && today.year > start.year {
+        let monthsSinceStart = (today.year - start.year) * 12 + (today.month - start.month)
+        if monthsSinceStart >= 6 && monthsSinceStart % 6 == 0 {
             s.culturePoints += 1
-            Sim.news(&s, "\(today.year - start.year) years of \(s.companyName)", "The team celebrates another year. +1 culture point to spend on Strategy & Traits.",
-                     .company, image: "sf_skyline", good: true)
+            if monthsSinceStart % 12 == 0 {
+                let years = monthsSinceStart / 12
+                Sim.news(&s, "\(years) year\(years == 1 ? "" : "s") of \(s.companyName)", "The team celebrates another year. +1 culture point to spend on Strategy & Traits.",
+                         .company, image: "sf_skyline", good: true)
+            } else {
+                let halfLabel = monthsSinceStart == 6 ? "6 months" : "\(Fmt.trim(Double(monthsSinceStart) / 12.0, 1)) years"
+                Sim.news(&s, "\(halfLabel) of \(s.companyName)", "Half-year milestone. +1 culture point to spend on Strategy & Traits.",
+                         .company, image: "sf_skyline", good: true)
+            }
         }
         if s.isPublicProgram {
             PublicProgram.monthly(&s)
@@ -103,6 +111,7 @@ extension GameState {
         perks.insert(id)
         if p.tier == 4 { Achievements.unlock(&self, "culture") }
         if p.tier == 5 { Achievements.unlock(&self, "culture_t5") }
+        if !CultureCatalog.masteredBranches(perks).isEmpty { Achievements.unlock(&self, "culture_branch_master") }
         Sim.news(&self, "New culture: \(p.name)", "\(p.effect). It's how things are done at \(companyName) now.", .company, good: true)
         return nil
     }

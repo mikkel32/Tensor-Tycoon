@@ -300,16 +300,20 @@ struct HeroBanner<Overlay: View>: View {
             .frame(maxWidth: .infinity)
             .frame(height: height)
             .overlay {
-                LinearGradient(colors: [.black.opacity(0.75), .black.opacity(0.2), .clear], startPoint: .bottomLeading, endPoint: .topTrailing)
-            }
-            .overlay {
-                // A bottom scrim keeps stats on the trailing side readable over bright photos too.
-                LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
+                // Single multi-stop dark scrim keeps overlay titles and trailing stats readable with zero shadow pass.
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .black.opacity(0.28), location: 0.48),
+                        .init(color: .black.opacity(0.80), location: 1.0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
             .overlay(alignment: .bottomLeading) {
                 overlay
                     .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.45), radius: 4, y: 1)
                     .padding(20)
             }
             .overlay(alignment: .topTrailing) {
@@ -605,26 +609,15 @@ struct LegendItem: View {
 
 // MARK: - Bars and progress
 
-struct Meter: View {
+struct Meter: View, Equatable {
     let value: Double
     var tint: Color = .accentColor
     var height: CGFloat = 8
 
     var body: some View {
-        let frac = clamp(value, 0, 1)
-        Canvas { ctx, size in
-            let r = size.height / 2
-            let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: r)
-            ctx.fill(track, with: .color(Color.primary.opacity(0.10)))
-            if frac > 0 {
-                let w = min(size.width, max(size.height, size.width * frac))
-                let fill = Path(roundedRect: CGRect(x: 0, y: 0, width: w, height: size.height), cornerRadius: r)
-                ctx.fill(fill, with: .color(tint))
-            }
-        }
-        .frame(height: height)
-        .accessibilityElement(children: .ignore)
-        .accessibilityValue(Fmt.odds(value))
+        StaticBar(value: value, tint: tint, height: height)
+            .accessibilityElement(children: .ignore)
+            .accessibilityValue(Fmt.odds(value))
     }
 }
 
@@ -943,7 +936,10 @@ struct ToastView: View {
         .padding(.vertical, 12)
         .frame(maxWidth: 520)
         .glassEffect(.regular, in: .capsule)
-        .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
+        .overlay(
+            Capsule()
+                .strokeBorder(toast.isError ? Color.orange.opacity(0.45) : Color.primary.opacity(0.14), lineWidth: 0.75)
+        )
     }
 }
 

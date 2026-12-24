@@ -1647,6 +1647,13 @@ struct GameState: Codable {
     @D var worldMap: WorldMapState = WorldMapState()
     /// 3.9: grand challenges entered and decided, and the open-source community (GrandChallenges, OpenSource).
     @D var challenges: ChallengesState = ChallengesState()
+    /// 3.9 overhaul: Paper Sprint cooldown, Garage power circuit upgrade (0 = default 4 kW), culture respecs, indie wins, startup credits.
+    @D var lastPaperSprintDate: Date? = nil
+    @D var garagePowerKW: Double = 0
+    @D var cultureRespecCount: Int = 0
+    @D var indieContestWins: Int = 0
+    @D var boutiqueCreditsClaimed: Int = 0
+    @D var researchRunsRewarded: Int = 0
 
     var totalShares: Double {
         founderShares + employeePoolShares + publicShares + holdings.reduce(0) { $0 + $1.shares }

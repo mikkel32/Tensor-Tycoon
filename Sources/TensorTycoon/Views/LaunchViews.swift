@@ -49,10 +49,11 @@ struct LaunchPlanPicker: View {
                   : "Hype \(Int(s.hype.meter)) (\(Hype.mood(s.hype.meter).lowercased())): +\(Int((Hype.boostNow(s) * 100).rounded()))% day-one demand on top of the plan, if the model lives up to it.",
                   systemImage: "flame.fill")
                 .font(.caption).foregroundStyle(SpotlightStyle.heat(s.hype.meter))
+            let launchCost = Launches.cost(plan, s)
             if let e = Launches.blocker(plan, s), !plan.isDefault {
                 Label(e, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
-            } else if Launches.cost(plan, s) > 0 {
-                Text("Costs \(Fmt.money(Launches.cost(plan, s))) on launch day.").font(.caption).foregroundStyle(.secondary)
+            } else if launchCost > 0 {
+                Text("Costs \(Fmt.money(launchCost)) on launch day.").font(.caption).foregroundStyle(.secondary)
             }
             if showDefaultButton {
                 HStack {
@@ -251,23 +252,26 @@ struct LaunchHistoryCard: View {
             if list.isEmpty {
                 Text("No launches yet. Release a model from Models & Serving or a run's results screen, and pick a launch plan.")
                     .font(.callout).foregroundStyle(.secondary)
-            }
-            ForEach(list) { r in
-                HStack(spacing: 10) {
-                    Image(systemName: r.plan.strategy.symbol).foregroundStyle(.secondary).frame(width: 18)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(r.modelName).font(.callout.weight(.semibold))
-                        Text("\(r.date.gameShort) · \(r.plan.summary) · #\(r.rank)").font(.caption).foregroundStyle(.secondary)
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(list) { r in
+                        HStack(spacing: 10) {
+                            Image(systemName: r.plan.strategy.symbol).foregroundStyle(.secondary).frame(width: 18)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(r.modelName).font(.callout.weight(.semibold))
+                                Text("\(r.date.gameShort) · \(r.plan.summary) · #\(r.rank)").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if let rep = r.report {
+                                Pill(text: rep.verdictTitle, color: rep.verdictColor, symbol: rep.verdictSymbol)
+                            } else {
+                                Pill(text: "Report \(GameCalendar.addDays(r.date, 7).gameShort)", color: .secondary, symbol: "clock")
+                            }
+                            Button("Report") { store.launchReportID = r.id }.controlSize(.small)
+                        }
+                        .padding(.vertical, 2)
                     }
-                    Spacer()
-                    if let rep = r.report {
-                        Pill(text: rep.verdictTitle, color: rep.verdictColor, symbol: rep.verdictSymbol)
-                    } else {
-                        Pill(text: "Report \(GameCalendar.addDays(r.date, 7).gameShort)", color: .secondary, symbol: "clock")
-                    }
-                    Button("Report") { store.launchReportID = r.id }.controlSize(.small)
                 }
-                .padding(.vertical, 2)
             }
         }
     }

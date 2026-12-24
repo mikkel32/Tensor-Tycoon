@@ -187,6 +187,7 @@ enum ChipBusiness {
             revenue += ((Double(n) - full) * occ + full) * listRate(a, s) * 24 * (1 - platformFee)
             chips += n
         }
+        revenue *= max(0.5, 1 + s.traits.capexSell)
         s.leaseRevenueToday = revenue
         s.cash += revenue
         s.month.revCloud += revenue

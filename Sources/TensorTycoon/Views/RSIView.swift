@@ -20,12 +20,19 @@ struct RSIView: View {
             if !unlocked {
                 LockedRSI(state: s)
             } else {
-                NewRSIRun(state: s)
-                ForEach(s.rsiRuns.filter { $0.status != .halted }) { run in RSIRunCard(run: run) }
+                let activeRuns = s.rsiRuns.filter { $0.status != .halted }
                 let halted = s.rsiRuns.filter { $0.status == .halted }
+                NewRSIRun(state: s)
+                if !activeRuns.isEmpty {
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        ForEach(activeRuns) { run in RSIRunCard(run: run) }
+                    }
+                }
                 if !halted.isEmpty {
                     Text("Halted runs").font(.title3.weight(.semibold))
-                    ForEach(halted) { run in RSIRunCard(run: run) }
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        ForEach(halted) { run in RSIRunCard(run: run) }
+                    }
                 }
             }
         }
@@ -215,10 +222,12 @@ private struct RSIRunCard: View {
 
     var body: some View {
         let d = store.derived
+        let indexSet = d.indexSet
+        let accelName = HardwareCatalog.get(run.accelID)?.name ?? "?"
         let p0 = profile(c: run.cStart)
         let pNow = profile(c: run.cMeasured)
-        let idx0 = BenchmarkCatalog.index(p0, set: d.indexSet)
-        let idxNow = BenchmarkCatalog.index(pNow, set: d.indexSet)
+        let idx0 = BenchmarkCatalog.index(p0, set: indexSet)
+        let idxNow = BenchmarkCatalog.index(pNow, set: indexSet)
         let align = run.alignmentMeasured
         let alignColor: Color = align >= 70 ? .green : (align >= 45 ? .yellow : .red)
         Card {
@@ -231,7 +240,7 @@ private struct RSIRunCard: View {
                         Pill(text: run.target.rawValue, color: .purple)
                         Pill(text: RSIRun.autonomyNames[run.autonomy], color: run.autonomy == 2 ? .red : .secondary)
                     }
-                    Text("Generation \(run.generation) · \(Fmt.int(run.chips))× \(HardwareCatalog.get(run.accelID)?.name ?? "?") · oversight \(Int(run.oversight * 100))% · started \(run.started.gameShort)")
+                    Text("Generation \(run.generation) · \(Fmt.int(run.chips))× \(accelName) · oversight \(Int(run.oversight * 100))% · started \(run.started.gameShort)")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -295,9 +304,9 @@ private struct RSIRunCard: View {
                     Text("The first checkpoint saves after \(run.checkpointEvery) generation\(run.checkpointEvery == 1 ? "" : "s").").font(.callout).foregroundStyle(.secondary)
                 } else {
                     ScrollView(.horizontal) {
-                        HStack(spacing: 10) {
+                        LazyHStack(spacing: 10) {
                             ForEach(run.checkpoints.reversed()) { cp in
-                                RSICheckpointCard(cp: cp, run: run, index: BenchmarkCatalog.index(profile(c: cp.cMeasured), set: d.indexSet))
+                                RSICheckpointCard(cp: cp, run: run, index: BenchmarkCatalog.index(profile(c: cp.cMeasured), set: indexSet))
                             }
                         }
                         .padding(.bottom, 4)
@@ -327,7 +336,7 @@ private struct RSIRunCard: View {
                 }
             }
             DisclosureGroup("Run log", isExpanded: $showLog) {
-                VStack(alignment: .leading, spacing: 3) {
+                LazyVStack(alignment: .leading, spacing: 3) {
                     ForEach(Array(run.log.prefix(12).enumerated()), id: \.offset) { _, line in
                         Text(line).font(.caption.monospaced()).foregroundStyle(line.contains("Incident") || line.contains("hacking") ? .orange : .secondary)
                     }

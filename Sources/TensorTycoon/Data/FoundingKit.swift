@@ -140,6 +140,12 @@ enum FoundingKit {
         FoundingCard(id: "olympiad", name: "Olympiad alumni", category: .rl, cost: 2, symbol: "medal.fill",
                      blurb: "Half the team has a gold medal in something.",
                      pros: ["+0.06 reasoning", "+0.03 coding"]),
+        FoundingCard(id: "distill_playbook", name: "Distillation playbook", category: .rl, cost: 2, symbol: "drop.triangle.fill",
+                     blurb: "Logit-matching scripts and teacher queues battle-tested across a dozen model sizes.",
+                     pros: ["+25% distillation bonus", "−12% post-training cost"]),
+        FoundingCard(id: "lora_forge", name: "LoRA forge", category: .rl, cost: 2, symbol: "wand.and.rays",
+                     blurb: "Spin up rank-64 specialists before lunch and merge them before dinner.",
+                     pros: ["+15% distillation bonus", "+10% tokens/sec", "−10% RL compute"]),
 
         // MARK: Compute
         FoundingCard(id: "angel_cluster", name: "Angel GPU cluster", category: .compute, cost: 3, symbol: "square.stack.3d.up.fill",
@@ -163,6 +169,12 @@ enum FoundingKit {
         FoundingCard(id: "nordic_wind", name: "Nordic wind consortium", category: .compute, cost: 3, symbol: "wind",
                      blurb: "Long-term offshore wind contracts and cold air keep every rack humming for pennies.",
                      pros: ["−20% power costs", "−15% hardware lead times", "+0.3 board confidence a month"]),
+        FoundingCard(id: "tiny_garage_power", name: "Extension-cord garage", category: .compute, cost: -3, symbol: "powerplug.fill",
+                     blurb: "Blown breakers, loud fans, and a landlord checking the meter twice a week.",
+                     pros: [], cons: ["+15% power costs", "+5% hardware & rentals"]),
+        FoundingCard(id: "vendor_lockin", name: "Single-vendor lock-in", category: .compute, cost: -3, symbol: "lock.fill",
+                     blurb: "One rebate contract kept the lights on—now nobody else returns your calls.",
+                     pros: ["−6% hardware & rentals"], cons: ["−25% vendor allocation"]),
 
         // MARK: Money
         FoundingCard(id: "rich_uncle", name: "Rich uncle", category: .money, cost: 3, symbol: "banknote.fill",
@@ -208,6 +220,15 @@ enum FoundingKit {
         FoundingCard(id: "data_curator", name: "Data curator", category: .data, cost: 2, symbol: "tray.full.fill",
                      blurb: "Knows which pages to throw away.",
                      pros: ["A skill-84 Data Curator joins", "Fewer contaminated benchmarks"]),
+        FoundingCard(id: "multimodal_archive", name: "Multimodal archive", category: .data, cost: 3, symbol: "photo.stack.fill",
+                     blurb: "Petabytes of aligned video, audio, diagrams, and captions already indexed.",
+                     pros: ["+20% usable training tokens"]),
+        FoundingCard(id: "open_web_commons", name: "Open-web commons scrape", category: .data, cost: 1, symbol: "network",
+                     blurb: "Huge, messy, and minimally filtered—gold if you can stomach the noise.",
+                     pros: ["×1.15 data efficiency"], cons: ["−2 safety"]),
+        FoundingCard(id: "textbook_vault", name: "Textbook vault", category: .data, cost: 2, symbol: "books.vertical.fill",
+                     blurb: "Licensed academic presses and clean problem sets, vetted by copyright lawyers.",
+                     pros: ["×1.12 data efficiency", "−15% fines and settlements"]),
 
         // MARK: Product
         FoundingCard(id: "viral_launch", name: "Viral launch", category: .product, cost: 3, symbol: "flame.fill",
@@ -219,6 +240,15 @@ enum FoundingKit {
         FoundingCard(id: "dev_darling", name: "Developer darling", category: .product, cost: 2, symbol: "chevron.left.forwardslash.chevron.right",
                      blurb: "Your open-source library has more stars than some countries.",
                      pros: ["+20% API demand", "+0.2 brand a month"]),
+        FoundingCard(id: "agentic_commerce_sdk", name: "Agentic commerce SDK", category: .product, cost: 3, symbol: "cart.fill",
+                     blurb: "Checkout rails, approvals, and receipts built for autonomous buyers from day one.",
+                     pros: ["+20% agent seats", "+10% digital-workforce market"]),
+        FoundingCard(id: "gov_pipeline", name: "Public-sector pipeline", category: .product, cost: 2, symbol: "building.columns.fill",
+                     blurb: "Security questionnaires and procurement contacts already warmed up.",
+                     pros: ["+30% diplomacy", "+15% enterprise deals"]),
+        FoundingCard(id: "oss_hype_machine", name: "Open-source hype machine", category: .product, cost: 2, symbol: "antenna.radiowaves.left.and.right.circle.fill",
+                     blurb: "Every Friday drop trends worldwide before the weights finish uploading.",
+                     pros: ["+80% open-weights brand", "+25% open community"]),
 
         // MARK: Wildcards
         FoundingCard(id: "alien_signal", name: "Alien signal", category: .wildcard, cost: 3, symbol: "antenna.radiowaves.left.and.right",
@@ -242,6 +272,12 @@ enum FoundingKit {
         FoundingCard(id: "tech_debt", name: "Legacy codebase debt", category: .wildcard, cost: -2, symbol: "wrench.and.screwdriver.fill",
                      blurb: "Your early framework is held together by bash scripts and prayers.",
                      pros: [], cons: ["−2 pts MFU", "−8% research speed"]),
+        FoundingCard(id: "strict_open_charter", name: "Strict open charter", category: .wildcard, cost: -2, symbol: "doc.text.fill",
+                     blurb: "Your bylaws legally guarantee weights go public—VCs wince, builders cheer.",
+                     pros: ["+50% open-weights brand"], cons: ["−10% valuation in rounds"]),
+        FoundingCard(id: "academic_bureaucracy", name: "Academic spinout committee", category: .wildcard, cost: -2, symbol: "building.columns",
+                     blurb: "Great seminars, slow product reviews, and three committees per launch.",
+                     pros: ["+8% research speed"], cons: ["−15% API demand", "−10% consumer demand"]),
     ]
 
     static let byID: [String: FoundingCard] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
@@ -292,6 +328,18 @@ enum FoundingKit {
         case "nordic_wind": t.power += 0.20; t.leadTime += 0.15; t.confidence += 0.3
         case "export_scrutiny": t.allocation -= 0.15; t.leadTime -= 0.20; t.fines -= 0.30
         case "tech_debt": t.mfu -= 0.02; t.rp -= 0.08
+        case "multimodal_archive": t.dataTokens += 0.20
+        case "open_web_commons": t.dataEfficiency += 0.06; t.safety -= 2
+        case "textbook_vault": t.dataEfficiency += 0.05; t.fines += 0.15
+        case "agentic_commerce_sdk": t.agentSeats += 0.20; t.labor += 0.10
+        case "gov_pipeline": t.diplomacy += 0.30; t.enterprise += 0.15
+        case "oss_hype_machine": t.openBrand += 0.8; t.openCommunity += 0.25
+        case "tiny_garage_power": t.power -= 0.15; t.hardware -= 0.05
+        case "strict_open_charter": t.valuation -= 0.10; t.openBrand += 0.5
+        case "academic_bureaucracy": t.api -= 0.15; t.consumer -= 0.10; t.rp += 0.08
+        case "vendor_lockin": t.allocation -= 0.25; t.hardware += 0.06
+        case "distill_playbook": t.distill += 0.25; t.postTrainCost += 0.12
+        case "lora_forge": t.distill += 0.15; t.tps += 0.10; t.rlEfficiency += 0.10
         default: break
         }
     }

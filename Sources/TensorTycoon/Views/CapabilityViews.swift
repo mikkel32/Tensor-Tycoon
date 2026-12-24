@@ -44,38 +44,37 @@ struct DomainRadar: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width, h = geo.size.height
+        let doms = domains
+        let rg = range
+        let span = max(rg.hi - rg.lo, 1e-6)
+        Canvas { ctx, size in
+            let w = size.width, h = size.height
             let center = CGPoint(x: w / 2, y: h / 2)
             let r = max(10, min(w, h) / 2 - (labels ? 22 : 4))
-            let rg = range
-            ZStack {
-                ForEach([0.34, 0.67, 1.0], id: \.self) { f in
-                    outline(Array(repeating: f, count: domains.count), center: center, r: r)
-                        .stroke(Color.secondary.opacity(0.25), lineWidth: 0.5)
-                }
-                ForEach(domains) { d in
-                    Path { p in
-                        p.move(to: center)
-                        p.addLine(to: point(d.index, 1, center: center, r: r))
-                    }
-                    .stroke(Color.secondary.opacity(0.2), lineWidth: 0.5)
-                }
-                ForEach(series) { sr in
-                    let fr = domains.map { clamp((sr.scores[$0] - rg.lo) / (rg.hi - rg.lo), 0.03, 1) }
-                    outline(fr, center: center, r: r).fill(sr.color.opacity(0.16))
-                    outline(fr, center: center, r: r).stroke(sr.color, lineWidth: 1.5)
-                }
-                if labels {
-                    ForEach(domains) { d in
-                        Text(d.short)
-                            .font(.system(size: 9))
-                            .foregroundStyle(.secondary)
-                            .position(point(d.index, 1, center: center, r: r + 13))
-                    }
+            for f in [0.34, 0.67, 1.0] {
+                ctx.stroke(outline(Array(repeating: f, count: doms.count), center: center, r: r),
+                           with: .color(Color.secondary.opacity(0.25)), lineWidth: 0.5)
+            }
+            var spokes = Path()
+            for d in doms {
+                spokes.move(to: center)
+                spokes.addLine(to: point(d.index, 1, center: center, r: r))
+            }
+            ctx.stroke(spokes, with: .color(Color.secondary.opacity(0.2)), lineWidth: 0.5)
+            for sr in series {
+                let fr = doms.map { clamp((sr.scores[$0] - rg.lo) / span, 0.03, 1) }
+                let shape = outline(fr, center: center, r: r)
+                ctx.fill(shape, with: .color(sr.color.opacity(0.16)))
+                ctx.stroke(shape, with: .color(sr.color), lineWidth: 1.5)
+            }
+            if labels {
+                for d in doms {
+                    let pt = point(d.index, 1, center: center, r: r + 13)
+                    ctx.draw(Text(d.short).font(.system(size: 9)).foregroundStyle(.secondary), at: pt, anchor: .center)
                 }
             }
         }
+        .accessibilityLabel("Capability domain radar chart")
     }
 
     private func point(_ i: Int, _ f: Double, center: CGPoint, r: Double) -> CGPoint {
@@ -211,10 +210,11 @@ struct LabCapabilitiesCard: View {
                 Text("No AI milestones reached first yet.").font(.caption).foregroundStyle(.secondary)
             } else {
                 Text("First to \(wins.count) AI milestone\(wins.count == 1 ? "" : "s")").font(.caption.weight(.semibold))
-                ForEach(wins.suffix(5).reversed()) { w in
+                ForEach(Array(wins.suffix(5).reversed())) { w in
+                    let ms = MilestoneCatalog.byID[w.id]
                     HStack {
-                        Image(systemName: MilestoneCatalog.byID[w.id]?.symbol ?? "signpost.right.fill").font(.caption2).foregroundStyle(.secondary)
-                        Text(MilestoneCatalog.byID[w.id]?.title ?? w.id).font(.caption)
+                        Image(systemName: ms?.symbol ?? "signpost.right.fill").font(.caption2).foregroundStyle(.secondary)
+                        Text(ms?.title ?? w.id).font(.caption)
                         Spacer()
                         Text("\(w.model) · \(w.date.gameMonth)").font(.caption2).foregroundStyle(.secondary)
                     }
@@ -277,7 +277,8 @@ struct DomainRaceCard: View {
                             Text(verbatim: "\(Int(r.score.rounded()))").frame(width: 70, alignment: .trailing)
                             Text(r.lab.isEmpty ? "—" : CapStyle.labName(r.lab, s)).lineLimit(1).frame(width: 130, alignment: .leading)
                             if let m = mine {
-                                Text(CapStyle.delta(m[d] - r.score)).foregroundStyle(CapStyle.deltaColor(m[d] - r.score))
+                                let gap = m[d] - r.score
+                                Text(CapStyle.delta(gap)).foregroundStyle(CapStyle.deltaColor(gap))
                                     .frame(width: 44, alignment: .trailing)
                             } else {
                                 Text("—").frame(width: 44, alignment: .trailing)
@@ -286,9 +287,12 @@ struct DomainRaceCard: View {
                         .font(.caption.monospacedDigit())
                         .help(d.about)
                     }
-                    if let u = unreleased, let m = mine, CapDomain.allCases.contains(where: { u[$0] > m[$0] + 0.5 }) {
-                        Text("An unreleased model of yours is stronger in \(CapDomain.allCases.filter { u[$0] > m[$0] + 0.5 }.map(\.short).joined(separator: ", ")). Ship it to count.")
-                            .font(.caption2).foregroundStyle(.orange)
+                    if let u = unreleased, let m = mine {
+                        let stronger = CapDomain.allCases.filter { u[$0] > m[$0] + 0.5 }
+                        if !stronger.isEmpty {
+                            Text("An unreleased model of yours is stronger in \(stronger.map(\.short).joined(separator: ", ")). Ship it to count.")
+                                .font(.caption2).foregroundStyle(.orange)
+                        }
                     }
                     Text(CapStyle.scaleNote).font(.caption2).foregroundStyle(.secondary)
                 }

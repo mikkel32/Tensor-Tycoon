@@ -215,8 +215,8 @@ enum Physics {
         return 6 * d.activeParamsB * 1e9 * d.tokensT * 1e12 * ctx
     }
 
-    static func postTrainFLOPs(_ d: ModelDesign, pretrain: Double, bonuses b: ResearchBonuses) -> Double {
-        Training.stages(d, pretrain: pretrain, bonuses: b).filter { !$0.isPre }.reduce(0) { $0 + $1.flops }
+    static func postTrainFLOPs(_ d: ModelDesign, pretrain: Double, bonuses b: ResearchBonuses, traits: TraitBonuses? = nil) -> Double {
+        Training.stages(d, pretrain: pretrain, bonuses: b, traits: traits).filter { !$0.isPre }.reduce(0) { $0 + $1.flops }
     }
 
     static func clusterFLOPS(_ d: ModelDesign, accel: Accelerator, state s: GameState, bonuses b: ResearchBonuses) -> Double {
@@ -251,7 +251,7 @@ enum Physics {
         guard let accel = HardwareCatalog.get(d.accelID) else { return nil }
         let b = s.bonuses
         let pre = pretrainFLOPs(d)
-        let post = postTrainFLOPs(d, pretrain: pre, bonuses: b)
+        let post = postTrainFLOPs(d, pretrain: pre, bonuses: b, traits: s.traits)
         let cov = Training.plannedCoverage(s, chips: d.allChips)
         let m = runMFU(d, accel: accel, coverage: cov, state: s, bonuses: b)
         let g = Training.goodput(chips: d.allChips, coverage: cov, state: s, bonuses: b, spares: d.spares)
@@ -328,9 +328,9 @@ enum Physics {
 
     // MARK: Data
 
-    static func availableTokensT(_ sources: [String], y: Double, bonuses b: ResearchBonuses) -> Double {
+    static func availableTokensT(_ sources: [String], y: Double, bonuses b: ResearchBonuses, traits: TraitBonuses? = nil) -> Double {
         let raw = sources.sorted().compactMap { DataCatalog.byID[$0] }.reduce(0) { $0 + $1.tokensT(y) }   // 3.7: fixed order
-        return raw * (1 + b.dataTokens)
+        return raw * (1 + b.dataTokens) * (1 + max(0, traits?.dataTokens ?? 0))
     }
 
     /// Capability of an open-weights model (or one of its distilled sizes) the player can fine-tune.
@@ -441,12 +441,12 @@ enum Physics {
     /// (`kvFactor` covers it, so their KV-memory research isn't counted twice) and lift throughput only there, and
     /// multi-token prediction speeds up decoding only for models trained with its heads. Older models keep the rules
     /// they were balanced with.
-    static func servingBonuses(_ m: AIModel, _ b: ResearchBonuses) -> ResearchBonuses {
+    static func servingBonuses(_ m: AIModel, _ b: ResearchBonuses, mastery: [String: Int] = [:]) -> ResearchBonuses {
         guard m.archV2 else { return b }
         var out = b
         let d = m.design
         func q(_ id: String) -> Double { b.researched.contains(id) ? b.result(id) : 0 }
-        out.kvMemory = min(b.has(.turboQuant) ? 0.90 : 0.85, max(0, rawKVMemory(b) - 0.5 * q("gqa") - 0.3 * q("mla")))
+        out.kvMemory = min(b.has(.turboQuant) ? 0.90 : 0.85, max(0, rawKVMemory(b, mastery: mastery) - 0.5 * q("gqa") - 0.3 * q("mla")))
         if d.attention == .mha { out.throughput -= 0.15 * q("gqa") + 0.2 * q("mla") }
         if d.attention == .gqa { out.throughput -= 0.2 * q("mla") }
         if !d.mtp { out.tps -= 0.15 * q("mtp") }
@@ -454,20 +454,27 @@ enum Physics {
     }
 
     /// KV-memory research before the 85% cap (so taking the attention items out of it is exact).
-    static func rawKVMemory(_ b: ResearchBonuses) -> Double {
+    /// Includes virtual items (fusions, alien codecs) and exotic mastery multipliers matching `ResearchCatalog.bonuses`.
+    static func rawKVMemory(_ b: ResearchBonuses, mastery: [String: Int] = [:]) -> Double {
         var sum = 0.0
         for id in b.researched.sorted() {
-            guard let item = ResearchCatalog.byID[id] else { continue }
-            for e in item.effects { if case .kvMemory(let x) = e { sum += x * b.result(id) } }
+            guard let item = ResearchCatalog.byID[id] ?? ResearchCatalog.virtualByID[id] else { continue }
+            let isVirtual = ResearchCatalog.byID[id] == nil
+            let m = item.isExotic && !isVirtual ? Breakthroughs.masteryMultiplier(mastery[id] ?? 1) : 1
+            for e in item.effects {
+                if case .kvMemory(let x) = e {
+                    sum += x * b.result(id) * (x > 0 ? m : 1)
+                }
+            }
         }
         return sum
     }
 
-    static func kvOverhead(_ m: AIModel, bonuses b: ResearchBonuses) -> Double {
+    static func kvOverhead(_ m: AIModel, bonuses b: ResearchBonuses, mastery: [String: Int] = [:]) -> Double {
         let ctx = m.design.contextK >= 512 ? 2.0 : (m.design.contextK >= 128 ? 1.4 : (m.design.contextK >= 32 ? 1.15 : 1.0))
         let base: Double
         if m.archV2 {
-            base = 0.3 * ctx * kvFactor(m.design) * (1 - servingBonuses(m, b).kvMemory)
+            base = 0.3 * ctx * kvFactor(m.design) * (1 - servingBonuses(m, b, mastery: mastery).kvMemory)
         } else {
             base = 0.3 * ctx * (1 - b.kvMemory)
         }
@@ -543,9 +550,9 @@ enum Physics {
         return (prefill, decode, capMult, tpsMult)
     }
 
-    static func chipsPerReplica(_ m: AIModel, accel: Accelerator, precision: Precision, bonuses b: ResearchBonuses) -> Int {
+    static func chipsPerReplica(_ m: AIModel, accel: Accelerator, precision: Precision, bonuses b: ResearchBonuses, mastery: [String: Int] = [:]) -> Int {
         let weights = m.design.paramsB * precision.bytesPerParam
-        let need = weights * (1 + kvOverhead(m, bonuses: b))
+        let need = weights * (1 + kvOverhead(m, bonuses: b, mastery: mastery))
         return max(1, Int(ceil(need / (accel.memoryGB * 0.92))))
     }
 
@@ -554,10 +561,10 @@ enum Physics {
     }
 
     /// Max tokens/day a deployment can produce.
-    static func capacity(_ m: AIModel, deployment dep: Deployment, bonuses b0: ResearchBonuses) -> Double {
+    static func capacity(_ m: AIModel, deployment dep: Deployment, bonuses b0: ResearchBonuses, mastery: [String: Int] = [:]) -> Double {
         guard let accel = HardwareCatalog.get(dep.accelID) else { return 0 }
-        let b = servingBonuses(m, b0)
-        let k = chipsPerReplica(m, accel: accel, precision: m.servingPrecision, bonuses: b0)
+        let b = servingBonuses(m, b0, mastery: mastery)
+        let k = chipsPerReplica(m, accel: accel, precision: m.servingPrecision, bonuses: b0, mastery: mastery)
         let usable = (dep.chips / k) * k
         guard usable > 0 else { return 0 }
         let flopsPerToken = 2 * max(m.design.activeParamsB, 0.001) * 1e9
@@ -568,7 +575,7 @@ enum Physics {
     /// 3.6: total serving capacity of `m` across all deployments, including prefix caching, speculative draft overhead,
     /// disaggregated prefill/decode gain, and Optical Disaggregation Fabric signature.
     static func modelCapacity(_ m: AIModel, state s: GameState, bonuses b: ResearchBonuses) -> Double {
-        var cap = m.deployments.reduce(0.0) { $0 + capacity(m, deployment: $1, bonuses: b) }
+        var cap = m.deployments.reduce(0.0) { $0 + capacity(m, deployment: $1, bonuses: b, mastery: s.exoticMastery) }
         guard cap > 0 else { return 0 }
         if let draft = activeDraft(for: m, in: s, bonuses: b) {
             cap *= speculativeStats(main: m, draft: draft, bonuses: b).capMult
@@ -576,14 +583,15 @@ enum Physics {
         if let dis = disaggregationProfile(m, state: s, bonuses: b) {
             cap *= dis.capMult
         }
+        if s.traits.throughput != 0 { cap *= max(0.5, 1 + s.traits.throughput) }
         if s.signatureAt(.fabric, 5) { cap *= 1.20 }
         return cap
     }
 
     /// Per-user decode speed in tokens/second.
-    static func tps(_ m: AIModel, accel: Accelerator, precision: Precision, bonuses b0: ResearchBonuses, load: Double = 0.5) -> Double {
-        let k = chipsPerReplica(m, accel: accel, precision: precision, bonuses: b0)
-        let b = servingBonuses(m, b0)
+    static func tps(_ m: AIModel, accel: Accelerator, precision: Precision, bonuses b0: ResearchBonuses, load: Double = 0.5, mastery: [String: Int] = [:]) -> Double {
+        let k = chipsPerReplica(m, accel: accel, precision: precision, bonuses: b0, mastery: mastery)
+        let b = servingBonuses(m, b0, mastery: mastery)
         let bw = Double(k) * accel.bandwidthTBs * 1e12 * accel.decodeEff
         let effParams = m.design.activeParamsB + 0.25 * (m.design.paramsB - m.design.activeParamsB)
         var bytesPerToken = max(effParams, 0.001) * 1e9 * precision.bytesPerParam
@@ -617,11 +625,11 @@ enum Physics {
         } else {
             return 0
         }
-        var t = tps(m, accel: baseAccel, precision: m.servingPrecision, bonuses: b, load: load)
+        var t = tps(m, accel: baseAccel, precision: m.servingPrecision, bonuses: b, load: load, mastery: s.exoticMastery)
         if let draft = activeDraft(for: m, in: s, bonuses: b) {
             mult *= speculativeStats(main: m, draft: draft, bonuses: b).tpsMult
         }
-        if s.background == .inferenceArchitect { mult *= 1.25 }
+        if s.traits.tps != 0 { mult *= max(0.5, 1 + s.traits.tps) }
         if s.signatureAt(.fabric, 5) { mult *= 1.20 }
         t = min(t * mult, 6_000)
         return t
@@ -736,7 +744,7 @@ enum LabMath {
             }
             design.chips = max(1, design.chips - excess)
         }
-        let post = Physics.postTrainFLOPs(design, pretrain: 1e24, bonuses: b) / 1e24
+        let post = Physics.postTrainFLOPs(design, pretrain: 1e24, bonuses: b, traits: s.traits) / 1e24
         let perDay = Physics.flopsPerDay(design, state: s, lr: lr, interval: interval)
         if let note = size(&design, flops: perDay * days / (1 + post), overtrain: overtrain, accel: a, state: s) { notes.append(note) }
         return notes.isEmpty ? nil : notes.joined(separator: " ")

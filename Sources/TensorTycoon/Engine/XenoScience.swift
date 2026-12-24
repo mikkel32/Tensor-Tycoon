@@ -60,6 +60,9 @@ enum XenoScience {
         for (k, v) in scale where k != .architecture { out.append(("xeno:\(k.rawValue)", v)) }
         if risk > 0 { out.append(("xeno:cognition_risk", risk)) }
         if megaDone(s, "contact") { out.append(("xeno:contact", 1)) }
+        for id in ["chrono_cache", "manifold_vault", "biosphere_ark", "null_spire"] where megaDone(s, id) {
+            out.append(("xeno:\(id)", 1))
+        }
         return out
     }
 
@@ -162,6 +165,10 @@ enum XenoScience {
         case "supergrid": ok = has(s, .materials)
         case "panacea": ok = has(s, .biology)
         case "contact": ok = discoveries(s) >= 4 && megaDone(s, "babel")
+        case "chrono_cache": ok = has(s, .codec) && has(s, .optimizer)
+        case "manifold_vault": ok = has(s, .mathematics) && megaDone(s, "babel")
+        case "biosphere_ark": ok = has(s, .biology) && has(s, .materials)
+        case "null_spire": ok = has(s, .cognition) && megaDone(s, "babel")
         default: ok = false
         }
         if !ok { return "Needs: \(m.requirement.lowercased())." }

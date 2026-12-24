@@ -38,18 +38,22 @@ struct TrainingView: View {
             if !firsts.isEmpty { LabHistoryCard(firsts: firsts) }
             TrainingOutcomeInsights(state: s)
             if !past.isEmpty {
+                let modelsByID = Dictionary(s.models.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 Text("History").font(.title3.weight(.semibold)).padding(.top, 6)
                 Card {
-                    ForEach(Array(past.prefix(historyLimit))) { run in
-                        // Finished runs open their results; cancelled runs and scaling ladders have none, so they're plain rows.
-                        if run.modelID != nil {
-                            Button { store.reportRunID = run.id } label: { historyRow(run, s) }
-                                .buttonStyle(.plain)
-                                .help("Open the results")
-                        } else {
-                            historyRow(run, s)
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(past.prefix(historyLimit))) { run in
+                            let model = run.modelID.flatMap { modelsByID[$0] }
+                            // Finished runs open their results; cancelled runs and scaling ladders have none, so they're plain rows.
+                            if run.modelID != nil {
+                                Button { store.reportRunID = run.id } label: { historyRow(run, model: model) }
+                                    .buttonStyle(.plain)
+                                    .help("Open the results")
+                            } else {
+                                historyRow(run, model: model)
+                            }
+                            Divider()
                         }
-                        Divider()
                     }
                     if past.count > historyLimit {
                         Button("Show \(min(12, past.count - historyLimit)) more of \(past.count) runs", systemImage: "chevron.down.circle") {
@@ -76,11 +80,10 @@ struct TrainingView: View {
 
 extension TrainingView {
     /// One finished, cancelled or ladder run in the history list.
-    func historyRow(_ run: TrainingRun, _ s: GameState) -> some View {
-        let model = run.modelID.flatMap { id in s.models.first { $0.id == id } }
+    func historyRow(_ run: TrainingRun, model: AIModel?) -> some View {
         return HStack {
             Image(systemName: run.kind == .proxy ? "chart.line.uptrend.xyaxis" : (run.status == .done ? "checkmark.circle.fill" : "xmark.circle.fill"))
-                .foregroundStyle(run.status == .done ? (run.kind == .proxy ? .indigo : .green) : .secondary)
+                .foregroundStyle(run.status == .done ? (run.kind == .proxy ? Color.indigo : Color.green) : Color.secondary)
             Text(run.design.name).font(.callout.weight(.semibold))
             Text(run.kind == .proxy ? "scaling ladder · \(Fmt.flops(run.flopsTotal))" : "\(Fmt.params(run.design.paramsB)) · \(Fmt.tokens(run.design.tokensT)) tokens · \(run.design.parts.map { "\(Fmt.int($0.chips))× \(HardwareCatalog.get($0.accelID)?.name ?? "")" }.joined(separator: " + "))")
                 .font(.caption).foregroundStyle(.secondary)
@@ -115,11 +118,12 @@ private struct RunSwitcher: View {
     let select: (UUID) -> Void
 
     var body: some View {
+        let waitingIDs = Set(decisions.map(\.ref))
         ScrollView(.horizontal) {
-            HStack(spacing: 8) {
+            LazyHStack(spacing: 8) {
                 ForEach(runs) { run in
                     let on = run.id == selected
-                    let waiting = decisions.contains { $0.ref == run.id.uuidString }
+                    let waiting = waitingIDs.contains(run.id.uuidString)
                     Button { select(run.id) } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 5) {
@@ -588,7 +592,7 @@ private struct CommandCentre: View {
                     Text("The first checkpoint saves at \(Int(run.interval * 100))%.").font(.callout).foregroundStyle(.secondary)
                 } else {
                     ScrollView(.horizontal) {
-                        HStack(spacing: 10) {
+                        LazyHStack(spacing: 10) {
                             ForEach(run.saved.reversed()) { cp in
                                 CheckpointCard(cp: cp, runID: run.id, canRollback: true)
                             }
@@ -839,6 +843,7 @@ private struct InterventionsPanel: View {
 
     var body: some View {
         let s = state
+        let b = store.derived.bonuses
         let diag = TrainingInterventions.diagnoseBlocker(s, run)
         let cost = TrainingInterventions.diagnoseCost(s, run)
         let rep = TrainingInterventions.repetition(run)
@@ -883,14 +888,14 @@ private struct InterventionsPanel: View {
                      result: latest("Diagnostic sweep"), blocker: diag, action: "Run the sweep") {
                     store.act("Diagnostic sweep done") { $0.diagnoseRun(run.id) }
                 }
-                if store.derived.bonuses.has(.muon2) && (run.design.optimizer != .muon2 || run.muon2Swapped) {
+                if b.has(.muon2) && (run.design.optimizer != .muon2 || run.muon2Swapped) {
                     tile("Hot-swap to Muon²", symbol: "function",
                          body: "Rebuild optimizer moments onto Muon² mid-run (costs 1 day of compute): boosts remaining MFU (+3.5 pts), cuts future loss spikes, and raises final capability.",
                          result: run.muon2Swapped ? "Swapped to Muon²." : nil, blocker: muonSwap, action: "Swap to Muon²") {
                         store.act("Optimizer swapped to Muon²") { $0.swapRunToMuon2(run.id) }
                     }
                 }
-                if store.derived.bonuses.has(.curriculum) {
+                if b.has(.curriculum) {
                     tile("High-density annealing", symbol: "sparkles.rectangle.stack",
                          body: "Inject ultra-clean curated data into the final 28% cooldown (\(Fmt.money(TrainingInterventions.annealBoostCost(s, run)))): +0.038 c, +reasoning & +coding.",
                          result: run.annealBoosted ? "High-density annealing active." : nil, blocker: annealBoost, action: "Boost annealing") {
@@ -923,7 +928,7 @@ private struct InterventionsPanel: View {
                     confirmStop = true
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    tile("Extend pre-training", symbol: "plus.forwardslash.minus", body: extendBody(extPreview, planned: planned, wsd: run.design.schedule == .wsd && store.derived.bonuses.has(.wsd)),
+                    tile("Extend pre-training", symbol: "plus.forwardslash.minus", body: extendBody(extPreview, planned: planned, wsd: run.design.schedule == .wsd && b.has(.wsd)),
                          result: run.extendedBy > 0 ? "Extended by \(Int(run.extendedBy * 100))% so far." : nil, blocker: ext, action: "Extend") {
                         store.act("Run extended") { $0.extendRun(run.id, by: extendBy) }
                     }
@@ -1082,8 +1087,11 @@ private struct OpsAssignSheet: View {
         let s = store.game
         let d = store.derived
         let b = d.bonuses
-        let models = s.models.filter { !$0.retired }
-            .sorted { Swarms.quality($0, s, mission: .trainingOps) > Swarms.quality($1, s, mission: .trainingOps) }
+        let modelQualities = s.models.filter { !$0.retired }
+            .map { (model: $0, quality: Swarms.quality($0, s, mission: .trainingOps)) }
+            .sorted { $0.quality > $1.quality }
+        let models = modelQualities.map(\.model)
+        let qualityByID = Dictionary(modelQualities.map { ($0.model.id, $0.quality) }, uniquingKeysWith: { first, _ in first })
         let existing = s.swarms.filter { $0.mission == .trainingOps }
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -1119,7 +1127,7 @@ private struct OpsAssignSheet: View {
             } else {
                 Picker("Model", selection: $modelID) {
                     ForEach(models) { m in
-                        let q = Swarms.quality(m, s, mission: .trainingOps)
+                        let q = qualityByID[m.id] ?? 0
                         Text("\(m.name) · \(Swarms.tier(q)) · \(Fmt.trim(q, 2)) engineer-eq per agent").tag(UUID?.some(m.id))
                     }
                 }
@@ -1192,7 +1200,7 @@ private struct StageTimeline: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 4) {
                         Image(systemName: progress >= 1 ? "checkmark.circle.fill" : (progress > 0 ? "circle.dotted.circle" : "circle"))
-                            .foregroundStyle(progress >= 1 ? .green : (progress > 0 ? StageColors.color(st.name) : .secondary))
+                            .foregroundStyle(progress >= 1 ? Color.green : (progress > 0 ? StageColors.color(st.name) : Color.secondary))
                             .symbolEffect(.pulse, isActive: progress > 0 && progress < 1 && run.status != .paused)
                         Text(st.name).font(.caption.weight(.semibold)).lineLimit(1)
                     }
@@ -1466,10 +1474,20 @@ struct ClusterHeatmap: View {
     let active: Bool
 
     @State private var selected: Int?
+    @State private var canvasSize: CGSize = .zero
 
     /// Cells drawn: one per scale-up domain up to 384, then groups of domains.
     var cells: Int { max(1, min(384, run.design.chips / max(1, min(scaleUp, run.design.chips)))) }
     var chipsPerCell: Int { max(1, run.design.chips / cells) }
+
+    private func gridLayout(for size: CGSize) -> (cols: Int, rows: Int, side: CGFloat, ox: CGFloat, oy: CGFloat) {
+        let cols = max(1, Int(ceil(sqrt(Double(cells) * size.width / max(size.height, 1)))))
+        let rows = max(1, Int(ceil(Double(cells) / Double(cols))))
+        let side = min(size.width / CGFloat(cols), size.height / CGFloat(rows), 30)
+        let ox = (size.width - side * CGFloat(cols)) / 2
+        let oy = (size.height - side * CGFloat(rows)) / 2
+        return (cols, rows, side, ox, oy)
+    }
 
     struct CellState {
         var lastFault: Int?      // days since the most recent fault in this cell
@@ -1504,48 +1522,48 @@ struct ClusterHeatmap: View {
     var body: some View {
         let st = states()
         let post = run.status == .postTraining
+        let recentFaults = st.reduce(0) { $0 + (($1.lastFault ?? 99) <= 6 ? 1 : 0) }
         VStack(alignment: .leading, spacing: 4) {
-            GeometryReader { geo in
-                let size = geo.size
-                let cols = max(1, Int(ceil(sqrt(Double(cells) * size.width / max(size.height, 1)))))
-                let rows = max(1, Int(ceil(Double(cells) / Double(cols))))
-                let side = min(size.width / CGFloat(cols), size.height / CGFloat(rows), 30)
-                let ox = (size.width - side * CGFloat(cols)) / 2
-                let oy = (size.height - side * CGFloat(rows)) / 2
-                Canvas { g, _ in
-                    g.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black.opacity(0.85)))
-                    let bright = clamp(mfu / 0.7, 0.25, 1)
-                    for i in 0..<cells {
-                        let r = i / cols, c = i % cols
-                        let rect = CGRect(x: ox + CGFloat(c) * side + 1, y: oy + CGFloat(r) * side + 1, width: max(1, side - 2), height: max(1, side - 2))
-                        let cell = st[i]
-                        let color: Color
-                        if !active {
-                            color = .gray.opacity(0.3)
-                        } else if let age = cell.lastFault, age <= 6 {
-                            color = age == 0 ? .red : .orange.opacity(max(0.35, 0.9 - Double(age) * 0.1))
-                        } else if cell.quarantined > 0 {
-                            color = .purple.opacity(0.8)
-                        } else {
-                            color = (post ? Color.indigo : Color.green).opacity(bright)
-                        }
-                        g.fill(Path(roundedRect: rect, cornerRadius: side * 0.2), with: .color(color))
-                        if cell.watched && side >= 6 {
-                            g.stroke(Path(roundedRect: rect, cornerRadius: side * 0.2), with: .color(.cyan.opacity(0.55)), lineWidth: 0.6)
-                        }
-                        if selected == i {
-                            g.stroke(Path(roundedRect: rect.insetBy(dx: -1, dy: -1), cornerRadius: side * 0.2), with: .color(.white), lineWidth: 1.5)
-                        }
+            Canvas { g, size in
+                let layout = gridLayout(for: size)
+                let cols = layout.cols, side = layout.side, ox = layout.ox, oy = layout.oy
+                g.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black.opacity(0.85)))
+                let bright = clamp(mfu / 0.7, 0.25, 1)
+                for i in 0..<cells {
+                    let r = i / cols, c = i % cols
+                    let rect = CGRect(x: ox + CGFloat(c) * side + 1, y: oy + CGFloat(r) * side + 1, width: max(1, side - 2), height: max(1, side - 2))
+                    let cell = st[i]
+                    let color: Color
+                    if !active {
+                        color = .gray.opacity(0.3)
+                    } else if let age = cell.lastFault, age <= 6 {
+                        color = age == 0 ? .red : .orange.opacity(max(0.35, 0.9 - Double(age) * 0.1))
+                    } else if cell.quarantined > 0 {
+                        color = .purple.opacity(0.8)
+                    } else {
+                        color = (post ? Color.indigo : Color.green).opacity(bright)
+                    }
+                    g.fill(Path(roundedRect: rect, cornerRadius: side * 0.2), with: .color(color))
+                    if cell.watched && side >= 6 {
+                        g.stroke(Path(roundedRect: rect, cornerRadius: side * 0.2), with: .color(.cyan.opacity(0.55)), lineWidth: 0.6)
+                    }
+                    if selected == i {
+                        g.stroke(Path(roundedRect: rect.insetBy(dx: -1, dy: -1), cornerRadius: side * 0.2), with: .color(.white), lineWidth: 1.5)
                     }
                 }
-                .contentShape(.rect)
-                .onTapGesture { p in
-                    let c = Int((p.x - ox) / side), r = Int((p.y - oy) / side)
-                    let i = r * cols + c
-                    selected = (c >= 0 && c < cols && r >= 0 && i >= 0 && i < cells && selected != i) ? i : nil
-                }
             }
-            .accessibilityLabel("Cluster map: \(cells) cells of \(Fmt.int(chipsPerCell)) chips, \(st.filter { ($0.lastFault ?? 99) <= 6 }.count) with faults in the last week, MFU \(Int(mfu * 100))%")
+            .onGeometryChange(for: CGSize.self, of: { $0.size }) { _, newSize in
+                canvasSize = newSize
+            }
+            .contentShape(.rect)
+            .onTapGesture { p in
+                guard canvasSize.width > 0, canvasSize.height > 0 else { return }
+                let layout = gridLayout(for: canvasSize)
+                let c = Int((p.x - layout.ox) / layout.side), r = Int((p.y - layout.oy) / layout.side)
+                let i = r * layout.cols + c
+                selected = (c >= 0 && c < layout.cols && r >= 0 && i >= 0 && i < cells && selected != i) ? i : nil
+            }
+            .accessibilityLabel("Cluster map: \(cells) cells of \(Fmt.int(chipsPerCell)) chips, \(recentFaults) with faults in the last week, MFU \(Int(mfu * 100))%")
             if let i = selected, i < st.count {
                 Text(cellDetail(i, st[i]))
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(2)

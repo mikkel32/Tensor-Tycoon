@@ -66,29 +66,32 @@ private struct MilestoneNextUpCard: View {
             CardHeader("Next up", symbol: "scope", subtitle: "The open milestones the field is closest to, and how close each lab is")
             if next.isEmpty {
                 Text("Every milestone has been reached.").font(.callout).foregroundStyle(.secondary)
-            }
-            ForEach(next) { ms in
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Image(systemName: ms.symbol).foregroundStyle(.secondary)
-                        Text(ms.title).font(.callout.weight(.semibold))
-                        if ms.tier >= 3 { Pill(text: "Historic", color: .purple) }
-                        Spacer()
-                        Text(ms.real ? "Real world: \(ms.whenLabel)" : "Forecast: \(Int(ms.year))").font(.caption2).foregroundStyle(.secondary)
-                    }
-                    Text(ms.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    MilestoneNeeds(needs: ms.needs)
-                    ForEach(Milestones.field(s, ms, limit: 4), id: \.lab) { row in
-                        HStack(spacing: 8) {
-                            Text(row.name).font(.caption).lineLimit(1).frame(width: 150, alignment: .leading)
-                                .foregroundStyle(row.lab == "player" ? Color.primary : Color.secondary)
-                            Meter(value: row.closeness, tint: CapStyle.labColor(row.lab, s), height: 7)
-                            Text(Fmt.pct(row.closeness, decimals: 0)).font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(next) { ms in
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Image(systemName: ms.symbol).foregroundStyle(.secondary)
+                                Text(ms.title).font(.callout.weight(.semibold))
+                                if ms.tier >= 3 { Pill(text: "Historic", color: .purple) }
+                                Spacer()
+                                Text(ms.real ? "Real world: \(ms.whenLabel)" : "Forecast: \(Int(ms.year))").font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Text(ms.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            MilestoneNeeds(needs: ms.needs)
+                            ForEach(Milestones.field(s, ms, limit: 4), id: \.lab) { row in
+                                HStack(spacing: 8) {
+                                    Text(row.name).font(.caption).lineLimit(1).frame(width: 150, alignment: .leading)
+                                        .foregroundStyle(row.lab == "player" ? Color.primary : Color.secondary)
+                                    Meter(value: row.closeness, tint: CapStyle.labColor(row.lab, s), height: 7)
+                                    Text(Fmt.pct(row.closeness, decimals: 0)).font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
+                                }
+                            }
                         }
+                        .padding(.vertical, 4)
+                        if ms.id != next.last?.id { Divider() }
                     }
                 }
-                .padding(.vertical, 4)
-                if ms.id != next.last?.id { Divider() }
             }
             Text("Closeness: 0% means \(Int(Milestones.span)) capability points short on the weakest requirement (about three years of frontier progress); 100% is there.")
                 .font(.caption2).foregroundStyle(.secondary)
@@ -113,8 +116,10 @@ private struct MilestoneProgressCard: View {
             if released == nil {
                 Text("Release a model to enter the race.").font(.callout).foregroundStyle(.secondary)
             }
-            ForEach(Array(open.prefix(8))) { ms in
-                MilestoneProgressRow(ms: ms, scores: released)
+            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                ForEach(Array(open.prefix(8))) { ms in
+                    MilestoneProgressRow(ms: ms, scores: released)
+                }
             }
             if !shippable.isEmpty {
                 Label(shipNote(shippable), systemImage: "shippingbox.fill").font(.caption).foregroundStyle(.orange)
@@ -122,7 +127,9 @@ private struct MilestoneProgressCard: View {
             if !mine.isEmpty {
                 Divider()
                 Text("Firsts you hold").font(.caption.weight(.semibold))
-                ForEach(mine) { w in MilestoneWinRow(win: w, color: .green) }
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(mine) { w in MilestoneWinRow(win: w, color: .green) }
+                }
             }
         }
     }
@@ -179,33 +186,37 @@ private struct MilestoneTimelineCard: View {
 
     var body: some View {
         let s = state
-        let wins = s.milestoneWins.reversed()
+        let wins = Array(s.milestoneWins.reversed())
+        let byID = MilestoneCatalog.byID
         Card {
             CardHeader("Timeline", symbol: "calendar", subtitle: "Who got there first, with which model, and when (newest first)")
             if wins.isEmpty {
                 Text("No milestone has been reached yet.").font(.callout).foregroundStyle(.secondary)
-            }
-            ForEach(Array(wins)) { w in
-                if let ms = MilestoneCatalog.byID[w.id] {
-                    HStack(alignment: .top, spacing: 10) {
-                        Text(w.date.gameMonth).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 74, alignment: .leading)
-                        Image(systemName: ms.symbol).foregroundStyle(CapStyle.labColor(w.labID, s)).frame(width: 18)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(ms.title).font(.callout.weight(ms.tier >= 3 ? .semibold : .regular))
-                                if w.isPlayer { Pill(text: "You", color: .green, symbol: "flag.fill") }
-                                if w.history { Pill(text: "Before you started", color: .secondary) }
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(wins) { w in
+                        if let ms = byID[w.id] {
+                            HStack(alignment: .top, spacing: 10) {
+                                Text(w.date.gameMonth).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 74, alignment: .leading)
+                                Image(systemName: ms.symbol).foregroundStyle(CapStyle.labColor(w.labID, s)).frame(width: 18)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(ms.title).font(.callout.weight(ms.tier >= 3 ? .semibold : .regular))
+                                        if w.isPlayer { Pill(text: "You", color: .green, symbol: "flag.fill") }
+                                        if w.history { Pill(text: "Before you started", color: .secondary) }
+                                    }
+                                    Text(ms.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                                }
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    labLink(w, s)
+                                    Text(w.model).font(.caption2).foregroundStyle(.secondary)
+                                    Text(ms.real ? "Real world: \(ms.whenLabel)" : "Forecast: \(Int(ms.year))").font(.caption2).foregroundStyle(.tertiary)
+                                }
                             }
-                            Text(ms.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 2) {
-                            labLink(w, s)
-                            Text(w.model).font(.caption2).foregroundStyle(.secondary)
-                            Text(ms.real ? "Real world: \(ms.whenLabel)" : "Forecast: \(Int(ms.year))").font(.caption2).foregroundStyle(.tertiary)
+                            .padding(.vertical, 2)
                         }
                     }
-                    .padding(.vertical, 2)
                 }
             }
         }
@@ -230,19 +241,22 @@ private struct MilestoneOpenCard: View {
     var body: some View {
         let s = state
         let reached = Milestones.won(s)
+        let playerScores = s.labDomains["player"]
         let rest = MilestoneCatalog.all.filter { !reached.contains($0.id) && !shown.contains($0.id) }.sorted { $0.year < $1.year }
         if !rest.isEmpty {
             Card {
                 CardHeader("Further out", symbol: "binoculars.fill", subtitle: "Still open, by when forecasters expect them")
-                ForEach(rest) { ms in
-                    HStack(spacing: 10) {
-                        Text(ms.real ? ms.whenLabel : "~\(Int(ms.year))").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 74, alignment: .leading)
-                        Image(systemName: ms.symbol).foregroundStyle(.secondary).frame(width: 18)
-                        Text(ms.title).font(.callout)
-                        Spacer()
-                        MilestoneNeeds(needs: ms.needs, scores: s.labDomains["player"])
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(rest) { ms in
+                        HStack(spacing: 10) {
+                            Text(ms.real ? ms.whenLabel : "~\(Int(ms.year))").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 74, alignment: .leading)
+                            Image(systemName: ms.symbol).foregroundStyle(.secondary).frame(width: 18)
+                            Text(ms.title).font(.callout)
+                            Spacer()
+                            MilestoneNeeds(needs: ms.needs, scores: playerScores)
+                        }
+                        .help(ms.detail)
                     }
-                    .help(ms.detail)
                 }
             }
         }
@@ -260,15 +274,19 @@ struct MilestonesCard: View {
         let latest = s.milestoneWins.suffix(3).reversed()
         let next = Milestones.nextUp(s, count: 2)
         let mine = s.milestoneWins.filter(\.isPlayer).count
+        let byID = MilestoneCatalog.byID
+        let playerScores = s.labDomains["player"]
+        let playerColor = CapStyle.labColor("player", s)
         Card {
             CardHeader(title: "AI milestones", symbol: "signpost.right.fill",
                        subtitle: "\(s.milestoneWins.count) of \(MilestoneCatalog.all.count) reached · \(mine) first by you") {
                 Button("All milestones") { store.open(.milestones) }.buttonStyle(.link)
             }
             ForEach(Array(latest)) { w in
+                let ms = byID[w.id]
                 HStack(spacing: 8) {
-                    Image(systemName: MilestoneCatalog.byID[w.id]?.symbol ?? "flag.fill").font(.caption).foregroundStyle(CapStyle.labColor(w.labID, s))
-                    Text(MilestoneCatalog.byID[w.id]?.title ?? w.id).font(.caption).lineLimit(1)
+                    Image(systemName: ms?.symbol ?? "flag.fill").font(.caption).foregroundStyle(CapStyle.labColor(w.labID, s))
+                    Text(ms?.title ?? w.id).font(.caption).lineLimit(1)
                     Spacer()
                     Text("\(w.isPlayer ? "You" : w.lab) · \(w.date.gameMonth)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -276,7 +294,7 @@ struct MilestonesCard: View {
             if !next.isEmpty { Divider() }
             ForEach(next) { ms in
                 let field = Milestones.field(s, ms, limit: 1)
-                let me = Milestones.closeness(s.labDomains["player"], ms)
+                let me = Milestones.closeness(playerScores, ms)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
                         Text("Next: \(ms.title)").font(.caption.weight(.semibold)).lineLimit(1)
@@ -285,7 +303,7 @@ struct MilestonesCard: View {
                             Text("\(lead.lab == "player" ? "You lead" : lead.name) \(Fmt.pct(lead.closeness, decimals: 0))").font(.caption2).foregroundStyle(.secondary)
                         }
                     }
-                    Meter(value: me, tint: CapStyle.labColor("player", s), height: 6)
+                    Meter(value: me, tint: playerColor, height: 6)
                     Text("You: \(Fmt.pct(me, decimals: 0)) of the way").font(.caption2).foregroundStyle(.secondary)
                 }
             }
