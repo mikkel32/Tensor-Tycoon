@@ -81,6 +81,25 @@ extension ResearchCatalog {
         late("multi_agent_clearing", "Multi-Agent Economic Clearinghouses", .agents, 2031.1, 58_000, ["agent_orgs", "provable_agents"],
              [.agentQuality(0.14), .apiDemand(0.10), .enterpriseDemand(0.10)],
              "Projected for 2031: cryptographically audited agent-to-agent settlement protocols let autonomous software fleets contract compute, data and fulfilment directly across global markets."),
+        // 4.1: verifiable audits, automated circuits, federated RL, continuous latent diffusion, markets & photonics
+        late("zk_model_audits", "Zero-Knowledge Weight & Eval Audits", .safety, 2028.2, 17_500, ["c2pa_provenance", "eval_containment"],
+             [.safety(6), .distillGuard(0.20), .enterpriseDemand(0.06)],
+             "Projected for 2028: cryptographic commitments prove a deployed endpoint runs the exact evaluated weights and safety harness without exposing proprietary parameters to external auditors."),
+        late("auto_mech_circuits", "Automated Mechanistic Circuit Discovery", .safety, 2028.5, 19_500, ["nla", "deception_probes"],
+             [.safety(8), .legibility(0.12), .bugGuard(0.15)],
+             "Projected for 2028: sparse-circuit search agents automatically isolate, label and stress-test subgraphs responsible for reasoning, refusal and deception before every major checkpoint ships."),
+        late("dist_fed_rl", "Distributed Federated Async RL", .reasoning, 2028.7, 21_000, ["async_grpo", "diloco"],
+             [.rl(0.07), .rlEfficiency(0.15), .scaleOut(0.08)],
+             "Projected for 2028: geographically dispersed rollout farms train asynchronously over low-bandwidth outer-loop syncs, pooling heterogeneous sandboxes worldwide without a single-campus bottleneck."),
+        late("continuous_latent_diff", "Continuous Latent-Space Diffusion", .multimodal, 2029.0, 34_000, ["video_dit", "latent_diffusion"],
+             [.skill(.vis, 0.14), .tps(0.12), .consumerDemand(0.08)],
+             "Projected for 2029: unified flow-matching and continuous latent diffusion replaces discrete visual tokenizers across images, video and 3D scenes, delivering sharper physics with fewer sampling steps."),
+        late("agent_market_mech", "Agent Mechanism Design & Marketplaces", .agents, 2029.4, 39_000, ["agentic_commerce", "swarm_governance"],
+             [.coordination(0.025), .agentQuality(0.12), .apiDemand(0.08)],
+             "Projected for 2029: incentive-compatible auctions, slashing bonds and escrow primitives stop self-interested agent fleets from colluding or spamming shared compute and tool markets."),
+        late("photonic_tensor_cores", "On-Package Photonic Tensor Cores", .systems, 2030.2, 48_000, ["optical_compute", "auto_rtl_verify"],
+             [.mfu(0.06), .throughput(0.24), .tps(0.18)],
+             "Projected for 2030: silicon-photonic Mach–Zehnder matrix engines bonded directly alongside SRAM stacks perform dense projections at the speed of light, slash interconnect heat and double rack density."),
     ]
 
     static let lateGameIDs: Set<String> = Set(lateGame.map(\.id))

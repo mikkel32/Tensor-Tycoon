@@ -50,11 +50,16 @@ struct DatacentersView: View {
 // MARK: - Company GW dashboard
 
 private struct PowerDashboard: View {
+    @Environment(GameStore.self) private var store
     let state: GameState
     let p: PowerSummary
 
     var body: some View {
         let s = state
+        let spotMult = DCMarket.spotMultiplier(s)
+        let spotRegime = DCMarket.spotRegime(spotMult)
+        let spotTint: Color = spotRegime == .surge ? Color.orange : (spotRegime == .low ? Color.green : Color.blue)
+        let spotSymbol = spotRegime == .surge ? "flame.fill" : (spotRegime == .low ? "arrow.down.circle.fill" : "chart.line.uptrend.xyaxis")
         let totals = s.sites.reduce(into: (rent: 0.0, sublease: 0.0)) { acc, site in
             acc.rent += site.monthlyFee
             acc.sublease += site.subleasedKW * site.subleaseRate
@@ -79,6 +84,24 @@ private struct PowerDashboard: View {
                     (p.chipKW, Color.blue, "Your chips"), (p.reservedKW, Color.teal, "Reserved for orders"), (p.subleasedKW, Color.purple, "Sublet"), (p.freeKW, Color.green, "Free"),
                     (p.buildingKW, Color.orange, "Building"), (p.leasePendingKW, Color.yellow, "Leased, not handed over"), (p.plannedKW, Color.gray, "Later phases"),
                 ])
+                HStack(spacing: 8) {
+                    Image(systemName: spotSymbol).foregroundStyle(spotTint).accessibilityHidden(true)
+                    Text(spotRegime == .surge
+                         ? "Spot surge at \(Fmt.trim(spotMult, 2))× — strained grids and demand lifted idle GPU clearing rates. Auto-sell idle owned chips on Compute to capture the spread."
+                         : (spotRegime == .low
+                            ? "Spot dip at \(Fmt.trim(spotMult, 2))× — good window to stockpile burst compute credits for future cloud rentals on Compute."
+                            : "Live GPU Spot Exchange: \(Fmt.trim(spotMult, 2))× (Fair) · grid stress \(Fmt.trim(clamp(s.world.gridStress.isFinite ? s.world.gridStress : 0, 0, 100), 0))%." ))
+                        .font(.caption)
+                        .foregroundStyle(spotRegime == .fair ? Color.secondary : spotTint)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 6)
+                    Button("Spot Exchange") { store.open(.compute) }
+                        .buttonStyle(.borderless)
+                        .font(.caption.weight(.semibold))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(spotTint.opacity(spotRegime == .fair ? 0.06 : 0.10), in: .rect(cornerRadius: Theme.Radius.control))
             }
         }
     }

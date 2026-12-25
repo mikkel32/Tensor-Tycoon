@@ -15,6 +15,9 @@ struct SemiconductorsView: View {
         let readyChips = Int(makingDesigns.reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
         let teamEngineers = s.semi.teams.reduce(0) { $0 + $1.engineers }
         let activeShocks = Semis.activeShocks(s)
+        let mat = SemiWorld.yieldMaturity(s)
+        let co = SemiWorld.coDesignBonus(s)
+        let slaRows = SemiWorld.binSLASummary(s)
         Page(title: "Semiconductors",
              subtitle: "Design your own accelerators, tape them out at a process node, book balanced wafer/packaging/HBM kits or build a fab, and sell what you make — or deploy every chip straight into your fleet.", screen: .semiconductors) {
             HeroBanner(image: "fab_cleanroom", height: 150) {
@@ -25,6 +28,12 @@ struct SemiconductorsView: View {
                             .font(.callout)
                         HStack(spacing: 6) {
                             PhotoPill(text: "Illustrative photo", symbol: "photo")
+                            if s.semi.engaged {
+                                PhotoPill(text: "Yield \(Fmt.trim(mat.factor, 2))× · \(mat.stage)", color: mat.factor >= 1.0 ? Color.green : Color.orange, symbol: "waveform.path.ecg")
+                            }
+                            if co.qualifiedCount > 0 {
+                                PhotoPill(text: "+\(Fmt.trim(co.mfuPts, 1)) MFU · +\(Int(((co.tpsMult - 1) * 100).rounded()))% TPS", color: Color.indigo, symbol: "sparkles")
+                            }
                             if readyChips >= 64 {
                                 PhotoPill(text: "\(Fmt.int(readyChips)) ready to deploy", color: .green, symbol: "shippingbox.fill")
                             }
@@ -60,6 +69,23 @@ struct SemiconductorsView: View {
                 StatTile(title: "Supply shocks", value: "\(activeShocks.count)",
                          detail: activeShocks.first?.title ?? "Packaging \(Semis.tightWords(Semis.tightness("pack", s.year))), HBM \(Semis.tightWords(Semis.tightness("hbm", s.year)))",
                          symbol: "exclamationmark.triangle.fill", tint: activeShocks.isEmpty ? .teal : .red)
+            }
+            if s.semi.engaged {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Pill(text: "Foundry yield: \(Fmt.trim(mat.factor, 2))× (\(mat.stage))",
+                             color: mat.factor >= 1.0 ? Color.green : Color.orange,
+                             symbol: "waveform.path.ecg")
+                        CoDesignBonusBadge(mfuPts: co.mfuPts, tpsMult: co.tpsMult, qualifiedCount: co.qualifiedCount).equatable()
+                        ForEach(slaRows) { r in
+                            let slaColor: Color = r.risk == "Healthy" ? Color.green : (r.risk == "Tight" ? Color.orange : (r.risk == "At Risk" ? Color.red : Color.secondary))
+                            let slaSym = r.risk == "Healthy" ? "checkmark.shield.fill" : (r.risk == "Tight" ? "exclamationmark.triangle.fill" : (r.risk == "At Risk" ? "xmark.shield.fill" : "minus.circle"))
+                            Pill(text: "\(r.name) SLA: \(r.risk == "Idle" ? "Idle" : Fmt.pct(r.fillRate, decimals: 0))",
+                                 color: slaColor,
+                                 symbol: slaSym)
+                        }
+                    }
+                }
             }
             SectionTabs(selection: $store.semiTab, options: SemiTab.allCases)
             switch store.semiTab {
@@ -126,6 +152,7 @@ private struct SemiDesignTab: View {
             if locked { SemiUnlockRoadmapCard(state: s) }
             SemiTeamsCard(state: s)
             SoftwareStackCard(state: s)
+            FoundryYieldMaturityCard(state: s)
             if !s.semi.teams.isEmpty { NewDesignCard(state: s) }
             ForEach(reversedDesigns) { d in DesignCard(design: d, state: s) }
         }
@@ -228,7 +255,8 @@ private struct NewDesignCard: View {
         let n = SemiCatalog.node(nodeID)
         let opensAt = SemiCatalog.foundries.map { Semis.opens(n, $0, s) }.min() ?? Semis.launch(n, s)
         let fsw = SemiCatalog.foundryByID["fsw"]!
-        let launchYield = Semis.previewYield(node: nodeID, die: die, foundry: fsw, s, at: s.year + p.months / 12)
+        let launchYield = SemiWorld.effectiveYield(Semis.previewYield(node: nodeID, die: die, foundry: fsw, s, at: s.year + p.months / 12), s)
+        let coBonus = SemiWorld.coDesignBonus(s)
         let estUnitCost = Semis.unitCost(probe, foundry: fsw, s).total
         let ref = Silicon.reference(s)
         let estQualDate = GameCalendar.addDays(s.date, Int(p.phaseDays.reduce(0, +)))
@@ -376,6 +404,7 @@ private struct NewDesignCard: View {
                         Text("Packaging: \(Fmt.trim(Semis.slotsPerChip(probe), 2)) slots · assembly \(Fmt.pct(Semis.assemblyYield(probe, s), decimals: 1))")
                             .font(.caption).foregroundStyle(stacks > 8 || link == .optical ? Theme.warning : Color.secondary)
                     }
+                    CoDesignBonusBadge(mfuPts: coBonus.mfuPts, tpsMult: coBonus.tpsMult, qualifiedCount: coBonus.qualifiedCount).equatable()
                     if opensAt > s.year {
                         Text("No foundry offers \(n.short) yet: tape-out waits until \(Fmt.trim(opensAt, 1)).").font(.caption).foregroundStyle(.orange)
                     }
@@ -584,7 +613,9 @@ private struct ChipBinsTable: View {
         }
         Why("Bins: perfect dies that clock high are Ultra; slower perfect dies and dies with one defect in a spare block are Standard (0.88×); dies with blocks fused off are Lite (0.7×, three quarters of the HBM).")
         if let a = d.chipIDs.first.flatMap({ HardwareCatalog.get($0) }) {
-            Why("Training MFU \(Fmt.pct(a.baseMFU, decimals: 1)) before your lab's bonuses (software maturity \(Fmt.pct(state.semi.software, decimals: 0))) · serving ×\(Fmt.trim(a.serveFactor, 2)) · \(a.interconnect), \(a.scaleUp)-chip domains at \(Fmt.count(a.interconnectGBs)) GB/s.")
+            let co = SemiWorld.coDesignBonus(state)
+            let coNote = co.qualifiedCount > 0 ? " · co-design kernel readout: +\(Fmt.trim(co.mfuPts, 1)) pts MFU, +\(Int(((co.tpsMult - 1) * 100).rounded()))% TPS" : ""
+            Why("Training MFU \(Fmt.pct(a.baseMFU, decimals: 1)) before your lab's bonuses (software maturity \(Fmt.pct(state.semi.software, decimals: 0)))\(coNote) · serving ×\(Fmt.trim(a.serveFactor, 2)) · \(a.interconnect), \(a.scaleUp)-chip domains at \(Fmt.count(a.interconnectGBs)) GB/s.")
         }
     }
 }
@@ -595,6 +626,7 @@ private struct SemiFabsTab: View {
     let state: GameState
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 16) {
+            FoundryYieldMaturityCard(state: state)
             SupplyKitPlannerCard(state: state)
             FoundryBookingCard(state: state)
             BookingsCard(state: state)
@@ -693,9 +725,10 @@ private struct FoundryBookingCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(Fmt.money(price)) a wafer · \(Fmt.money(price * wafers))/month · deposit \(Fmt.money(price * wafers)), returned when the booking ends · 6-month minimum").font(.callout)
                     if let t = target {
-                        let y = t.inProduction ? Semis.productYield(t, foundry: f, s) : Semis.previewYield(node: t.node, die: t.die, foundry: f, s)
+                        let rawY = t.inProduction ? Semis.productYield(t, foundry: f, s) : Semis.previewYield(node: t.node, die: t.die, foundry: f, s)
+                        let y = SemiWorld.effectiveYield(rawY, s)
                         let chips = wafers * y.diesPerWafer * y.good / Double(SemiCatalog.die(t.die).dies)
-                        Text("≈ \(Fmt.count(chips)) \(t.name) chips a month at today's yield (\(Fmt.pct(y.good, decimals: 0)) good dies, \(Int(y.diesPerWafer)) a wafer)").font(.caption).foregroundStyle(.secondary)
+                        Text("≈ \(Fmt.count(chips)) \(t.name) chips a month at today's yield (\(Fmt.pct(y.good, decimals: 0)) good dies, \(Int(y.diesPerWafer)) a wafer, ×\(Fmt.trim(SemiWorld.yieldMaturity(s).factor, 2)) maturity)").font(.caption).foregroundStyle(.secondary)
                     }
                     if let why = fBlocker ?? blocker { Text(why).font(.caption).foregroundStyle(.red) }
                 }
@@ -921,6 +954,8 @@ private struct SemiSupplyTab: View {
         let prodDesigns = s.semi.designs.filter(\.inProduction)
         let needsKit = s.semi.designs.contains { $0.phase != .retired && Semis.sources($0, s).isEmpty }
         LazyVStack(alignment: .leading, spacing: 16) {
+            FoundryYieldMaturityCard(state: s)
+            if !prodDesigns.isEmpty { BinSLASummaryCard(state: s) }
             if needsKit { SupplyKitPlannerCard(state: s) }
             ForEach(prodDesigns) { d in FlowCard(design: d, state: s) }
             WorldSupplyCard(state: s)
@@ -972,13 +1007,15 @@ private struct FlowCard: View {
                 FlowStep(title: "HBM", value: Fmt.count(hbm), detail: "needs \(Fmt.count(needHBM)) stacks", fill: needHBM > 0 ? clamp((hbm + s.semi.hbmStock) / needHBM, 0, 1) : 1, ok: hbm + s.semi.hbmStock >= needHBM)
             }
             YieldCurveChart(nodeID: d.node, dieID: d.die, foundryID: primaryFoundryID, wafersDone: d.wafersDone,
-                            yearBucket: Int(s.year * 4), defectScale: AdvancedProjects.defectFactor(s) * AgentOrgs.defectFactor(s))
+                            yearBucket: Int(s.year * 4), defectScale: AdvancedProjects.defectFactor(s) * AgentOrgs.defectFactor(s),
+                            maturityFactor: SemiWorld.yieldMaturity(s).factor)
                 .equatable()
             ForEach(Array(src.enumerated()), id: \.offset) { _, x in
+                let ey = SemiWorld.effectiveYield(x.yield, s)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(x.name): \(Fmt.count(x.wafersDay * 30.4)) wafers/month · \(Int(x.yield.diesPerWafer)) dies a wafer · \(Fmt.pct(x.yield.good, decimals: 0)) good (Ultra \(Fmt.pct(x.yield.bins[0], decimals: 0)), Standard \(Fmt.pct(x.yield.bins[1], decimals: 0)), Lite \(Fmt.pct(x.yield.bins[2], decimals: 0)), scrap \(Fmt.pct(x.yield.scrap, decimals: 0)))")
+                    Text("\(x.name): \(Fmt.count(x.wafersDay * 30.4)) wafers/month · \(Int(ey.diesPerWafer)) dies a wafer · \(Fmt.pct(ey.good, decimals: 0)) good (Ultra \(Fmt.pct(ey.bins[0], decimals: 0)), Standard \(Fmt.pct(ey.bins[1], decimals: 0)), Lite \(Fmt.pct(ey.bins[2], decimals: 0)), scrap \(Fmt.pct(ey.scrap, decimals: 0)))")
                         .font(.caption)
-                    Why("\(x.yield.why). Defects per die λ = D0 × \(Int(die.area)) mm² = \(Fmt.trim(x.yield.lambda, 2)); a die is perfect with probability e^−λ = \(Fmt.pct(exp(-x.yield.lambda), decimals: 0)); \(Fmt.pct(x.yield.speed, decimals: 0)) of perfect dies hit Ultra clocks.")
+                    Why("\(ey.why). Defects per die λ = D0 × \(Int(die.area)) mm² = \(Fmt.trim(ey.lambda, 2)); a die is perfect with probability e^−λ = \(Fmt.pct(exp(-ey.lambda), decimals: 0)); \(Fmt.pct(ey.speed, decimals: 0)) of perfect dies hit Ultra clocks.")
                 }
             }
             if src.isEmpty { Text("No wafers: book some at a foundry or use the balanced supply kit above.").font(.caption).foregroundStyle(.orange) }
@@ -1162,6 +1199,7 @@ private struct SemiSalesTab: View {
         let saleDesigns = s.semi.designs.filter { $0.inProduction || $0.phase == .retired }
         LazyVStack(alignment: .leading, spacing: 16) {
             SemiChartsCard(state: s)
+            BinSLASummaryCard(state: s)
             SalesPolicyCard(state: s)
             ComputeEconomicsCard(state: s)
             if saleDesigns.isEmpty {
@@ -1460,9 +1498,12 @@ private struct SoftwareStackCard: View {
         let s = state
         let m = s.semi.software
         let rates = Semis.softwareRates(s)
+        let co = SemiWorld.coDesignBonus(s)
         Card {
-            CardHeader("Software stack", symbol: "chevron.left.forwardslash.chevron.right",
-                       subtitle: "A chip is only as fast as its compiler. Maturity sets your chips' training MFU, serving throughput and how far buyers trust them.")
+            CardHeader(title: "Software stack", symbol: "chevron.left.forwardslash.chevron.right",
+                       subtitle: "A chip is only as fast as its compiler. Maturity sets your chips' training MFU, serving throughput and how far buyers trust them.") {
+                CoDesignBonusBadge(mfuPts: co.mfuPts, tpsMult: co.tpsMult, qualifiedCount: co.qualifiedCount).equatable()
+            }
             HStack(alignment: .top, spacing: 18) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -1516,9 +1557,12 @@ struct ComputeEconomicsCard: View {
     var body: some View {
         let s = state
         let ec = Semis.computeEconomics(s, store.derived.bonuses)
+        let co = SemiWorld.coDesignBonus(s)
         Card {
-            CardHeader("Compute economics", symbol: "dollarsign.arrow.circlepath",
-                       subtitle: "Dollars per PFLOP-day actually delivered: a day of the chip (four-year amortisation and power, or rent) over its FP8 peak × the MFU you reach (training) or × your serving utilisation (inference).")
+            CardHeader(title: "Compute economics", symbol: "dollarsign.arrow.circlepath",
+                       subtitle: "Dollars per PFLOP-day actually delivered: a day of the chip (four-year amortisation and power, or rent) over its FP8 peak × the MFU you reach (training) or × your serving utilisation (inference).") {
+                CoDesignBonusBadge(mfuPts: co.mfuPts, tpsMult: co.tpsMult, qualifiedCount: co.qualifiedCount).equatable()
+            }
             if ec.mine.isEmpty {
                 Text("None of your chips is in production yet.").font(.callout).foregroundStyle(.secondary)
             }

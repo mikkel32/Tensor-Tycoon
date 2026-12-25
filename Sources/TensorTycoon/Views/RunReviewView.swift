@@ -105,6 +105,9 @@ struct RunReviewSheet: View {
             SpecRow(label: "Passes over the data", value: design.mode == .scratch ? epochText : "—")
             SpecRow(label: "Tokens per active parameter", value: tpp.isFinite ? Fmt.int(Int(tpp.rounded())) : "—")
             SpecRow(label: "Mixture", value: design.dataMix.rawValue + (design.mixShift == .keep ? "" : " → \(design.mixShift.rawValue.lowercased())"))
+            if s.researched.contains("mid_training") && design.mode == .scratch {
+                SpecRow(label: "Mid-training stage", value: "Curated bridge (+longctx/math/code, −8% σ)")
+            }
             if design.syntheticShare > 0 { SpecRow(label: "Synthetic share", value: Fmt.pct(design.syntheticShare, decimals: 0)) }
         }
     }
@@ -117,6 +120,7 @@ struct RunReviewSheet: View {
             SpecRow(label: "Pre-training + post-training", value: "\(Fmt.flops(e.flops)) + \(Fmt.flops(e.postFlops)) FLOPs")
             // 3.9: a whole-fleet run lists every chip group.
             SpecRow(label: "Accelerators", value: design.parts.map { "\(Fmt.int($0.chips))× \(HardwareCatalog.get($0.accelID)?.name ?? $0.accelID)" }.joined(separator: " + "))
+            SpecRow(label: "Optimizer", value: optimizerSummary())
             SpecRow(label: "Precision", value: design.precision.short)
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
@@ -263,9 +267,11 @@ struct RunReviewSheet: View {
 
     @ViewBuilder
     private func risksCard(_ r: TrainingExperience.Review) -> some View {
+        let diag = Training.stabilityDiagnostic(design, lr: lr, toy: r.est.toy, state: store.game)
         Card {
             CardHeader("Risks", symbol: "exclamationmark.shield")
             SpecRow(label: "Hardware faults expected", value: Fmt.count(r.expectedFailures))
+            StabilityDiagnosticBanner(diagnostic: diag)
             if r.est.toy {
                 Label("Experiment-sized: no mid-run incidents.", systemImage: "checkmark.shield").font(.caption).foregroundStyle(.secondary)
             }
@@ -273,6 +279,18 @@ struct RunReviewSheet: View {
                 Label(risk, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private func optimizerSummary() -> String {
+        let s = store.game
+        var tags: [String] = []
+        if design.optimizer == .muon2 && s.researched.contains("muon2_f") { tags.append("12.5 B/p") }
+        if design.optimizer == .normuon {
+            tags.append(s.researched.contains("muon2_f") ? "12.0 B/p" : "13.5 B/p")
+            if s.researched.contains("normuon") && (design.isMoE || Physics.shape(design).dModel >= 4096) { tags.append("+1.5 pts MFU") }
+        }
+        if design.optimizer == .scion && s.researched.contains("scion_opt") { tags.append("−12% σ") }
+        return tags.isEmpty ? design.optimizer.rawValue : "\(design.optimizer.rawValue) (\(tags.joined(separator: ", ")))"
     }
 
     private func footer(_ r: TrainingExperience.Review) -> some View {
@@ -506,7 +524,7 @@ struct ArchitectureDiagram: View {
             contextBar(a)
             DisclosureGroup("Technical details", isExpanded: $details) {
                 VStack(alignment: .leading, spacing: 3) {
-                    SpecRow(label: "Layers", value: a.ssmLayers > 0 ? "\(a.layers) (\(a.attentionLayers) attention, \(a.ssmLayers) state-space)" : "\(a.layers)")
+                    SpecRow(label: "Layers", value: layerLine(a))
                     SpecRow(label: "Model width", value: Fmt.int(a.dModel))
                     SpecRow(label: "Attention", value: attentionLine(a))
                     SpecRow(label: design.isMoE ? "Expert FFN width" : "FFN width", value: Fmt.int(a.ffn))
@@ -531,11 +549,31 @@ struct ArchitectureDiagram: View {
         return "\(kind) · \(a.layers) layers · \(design.attention.rawValue) attention"
     }
 
+    private func layerLine(_ a: TrainingExperience.ArchSketch) -> String {
+        guard a.ssmLayers > 0 else { return "\(a.layers)" }
+        let kind = (design.mixer != .hybrid && (design.attention == .linear || design.attention == .dualPath)) ? "delta-rule linear" : "state-space"
+        return "\(a.layers) (\(a.attentionLayers) attention, \(a.ssmLayers) \(kind))"
+    }
+
     private func attentionLine(_ a: TrainingExperience.ArchSketch) -> String {
         switch design.attention {
         case .mha: "\(a.heads) heads, multi-head"
         case .gqa: "\(a.heads) query heads, \(a.kvHeads) key/value heads"
         case .mla: "\(a.heads) heads, \(a.latent)-wide latent KV"
+        case .sparse: "\(a.heads) heads, \(a.kvHeads) KV heads, top-k sparse blocks"
+        case .linear: "\(a.ssmLayers) delta-rule linear, \(a.attentionLayers) grouped full (\(a.kvHeads) KV)"
+        case .dualPath: "\(a.ssmLayers) linear local, \(a.attentionLayers) sparse global (\(a.kvHeads) KV)"
+        }
+    }
+
+    private func attentionNodeTitle() -> String {
+        switch design.attention {
+        case .mha: "Multi-head attention"
+        case .gqa: "Grouped-query attention"
+        case .mla: "Latent attention"
+        case .sparse: "Sparse attention (NSA/DSA)"
+        case .linear: "Linear attention (Delta-Rule)"
+        case .dualPath: "Dual-path hybrid attention"
         }
     }
 
@@ -568,10 +606,12 @@ struct ArchitectureDiagram: View {
                 Spacer()
             }
             if a.ssmLayers > 0 {
-                node("\(a.ssmLayers / max(1, a.attentionLayers))× state-space (Mamba) per attention layer", symbol: "waveform.path", tint: .cyan)
+                let ssmLabel = (design.mixer != .hybrid && (design.attention == .linear || design.attention == .dualPath))
+                    ? "\(a.ssmLayers / max(1, a.attentionLayers))× delta-rule linear per attention layer"
+                    : "\(a.ssmLayers / max(1, a.attentionLayers))× state-space (Mamba) per attention layer"
+                node(ssmLabel, symbol: "waveform.path", tint: .cyan)
             }
-            node(design.attention == .mla ? "Latent attention" : (design.attention == .gqa ? "Grouped-query attention" : "Multi-head attention"),
-                 symbol: "eye", tint: .purple)
+            node(attentionNodeTitle(), symbol: "eye", tint: .purple)
             if design.isMoE {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Router → top-\(a.activeExperts) of \(a.experts) experts").font(.caption2.weight(.semibold))

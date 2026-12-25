@@ -22,7 +22,7 @@ struct SecurityView: View {
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Security level \(s.security.title)").font(.title.weight(.bold))
-                        Text("Stops: \(s.security.stops.lowercased()) · \(Fmt.plural(s.attacksFoiled, "attack")) foiled · \(Fmt.plural(s.thefts, "theft"))")
+                        Text("Stops: \(s.security.stops.lowercased()) · \(Fmt.plural(s.attacksFoiled, "attack")) foiled · \(Fmt.plural(s.thefts, "theft"))\(s.frontier.honeypotsTriggered > 0 ? " · \(Fmt.plural(s.frontier.honeypotsTriggered, "rival")) caught" : "")")
                             .font(.callout).opacity(0.9)
                     }
                     Spacer()
@@ -37,6 +37,7 @@ struct SecurityView: View {
                 SecurityCard(state: s)
                 ThreatCard(state: s)
             }
+            ActiveDefenseCard(state: s)
             LobbyCard(state: s)
             BillsCard(state: s)
             GovRelationsLinkCard(state: s)   // 3.9
@@ -227,6 +228,19 @@ private struct ThreatCard: View {
                         .frame(width: 96, alignment: .trailing)
                 }
             }
+            if s.frontier.honeypotEnabled || s.frontier.redTeamBounty {
+                HStack(spacing: 6) {
+                    if s.frontier.honeypotEnabled {
+                        Pill(text: "Honeypot: 35% catch", color: Color.green, symbol: "scope")
+                            .help("Blocks weight theft on catch, exposes the rival, +8 political capital, +2 brand, and triggers a rival setback.")
+                    }
+                    if s.frontier.redTeamBounty {
+                        Pill(text: "Red-team: −20% attack success", color: Color.teal, symbol: "checkmark.shield.fill")
+                            .help("Active public bug bounty cuts attack success by 20% and adds +3 effective safety score.")
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
             if !s.models.contains(where: { !$0.retired && !($0.released && $0.openWeights) }) {
                 Text("No private model weights are at risk right now — attackers have nothing to steal.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -236,6 +250,119 @@ private struct ThreatCard: View {
             if !s.stolenC.isEmpty {
                 Text("Labs running your stolen weights: \(s.stolenC.keys.compactMap { CompetitorCatalog.byID[$0]?.name }.sorted().joined(separator: ", "))")
                     .font(.caption).foregroundStyle(.red)
+            }
+        }
+    }
+}
+
+private struct ActiveDefenseCard: View {
+    @Environment(GameStore.self) private var store
+    let state: GameState
+
+    var body: some View {
+        let s = state
+        let honeyCost = SecurityOps.honeypotUpkeep(s)
+        let bountyCost = SecurityOps.redTeamBountyUpkeep(s)
+        let cmUpkeep = SecurityOps.counterMeasureUpkeep(s)
+        let totalUpkeep = SecurityOps.totalMonthlyUpkeep(s)
+        let bd = SecurityOps.safetyBreakdown(s)
+        Card {
+            CardHeader(title: "Active counter-measures", symbol: "shield.lefthalf.filled",
+                       subtitle: "Optional traps and public bug bounties running alongside your \(s.security.title) controls") {
+                Pill(text: cmUpkeep > 0 ? "\(Fmt.money(cmUpkeep))/mo active" : "None active",
+                     color: cmUpkeep > 0 ? Color.teal : Color.secondary,
+                     symbol: "dollarsign.circle")
+                    .help("Live monthly upkeep for enabled active counter-measures.")
+            }
+            HStack(alignment: .top, spacing: Theme.Space.m) {
+                Image(systemName: "scope")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(s.frontier.honeypotEnabled ? Color.green : Color.secondary)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text("Honeypot checkpoints").font(.callout.weight(.semibold))
+                        Pill(text: s.frontier.honeypotEnabled ? "Armed" : "Off",
+                             color: s.frontier.honeypotEnabled ? Color.green : Color.secondary)
+                        Pill(text: "\(Fmt.plural(s.frontier.honeypotsTriggered, "caught"))",
+                             color: s.frontier.honeypotsTriggered > 0 ? Color.green : Color.secondary,
+                             symbol: "checkmark.shield.fill")
+                            .help("Rival theft attempts caught red-handed in decoy weight vaults.")
+                    }
+                    Text("Decoy weight vaults with forensic markers. When a rival attempts weight theft, 35% chance to catch them red-handed: blocks the theft, exposes the rival in news, +8 political capital, +2 brand, and triggers a rival setback.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: Theme.Space.s)
+                VStack(alignment: .trailing, spacing: 4) {
+                    Toggle("Honeypot checkpoints", isOn: Binding(
+                        get: { s.frontier.honeypotEnabled },
+                        set: { on in store.mutate { SecurityOps.setHoneypot(&$0, on) } }
+                    ))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .accessibilityLabel("Honeypot checkpoints")
+                    .help(s.frontier.honeypotEnabled ? "Pause decoy weight vaults (saves \(Fmt.money(honeyCost))/mo)." : "Deploy decoy weight vaults for \(Fmt.money(honeyCost))/mo.")
+                    Text("\(Fmt.money(honeyCost))/mo")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(s.frontier.honeypotEnabled ? Color.primary : Color.secondary)
+                }
+            }
+            Divider()
+            HStack(alignment: .top, spacing: Theme.Space.m) {
+                Image(systemName: "checkmark.shield.fill")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(s.frontier.redTeamBounty ? Color.teal : Color.secondary)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text("Public red-team bounty").font(.callout.weight(.semibold))
+                        Pill(text: s.frontier.redTeamBounty ? "Live" : "Off",
+                             color: s.frontier.redTeamBounty ? Color.teal : Color.secondary)
+                        Pill(text: "+\(Int(SecurityOps.redTeamSafetyBonus)) safety",
+                             color: s.frontier.redTeamBounty ? Color.green : Color.secondary,
+                             symbol: "shield.fill")
+                        Pill(text: "−25% reward-hack",
+                             color: s.frontier.redTeamBounty ? Color.teal : Color.secondary,
+                             symbol: "exclamationmark.lock.fill")
+                            .help("Reduces reasoning-RL reward-hack risk by ×0.75 in Forecast & Model Lab.")
+                    }
+                    Text("Funds independent researchers to probe your model weights and RL graders. Cuts attack success by 20%, adds +3 effective safety score, grants +0.15 brand/mo, and cuts reward-hack risk (×0.75).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: Theme.Space.s)
+                VStack(alignment: .trailing, spacing: 4) {
+                    Toggle("Public red-team bounty", isOn: Binding(
+                        get: { s.frontier.redTeamBounty },
+                        set: { on in store.mutate { SecurityOps.setRedTeamBounty(&$0, on) } }
+                    ))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .accessibilityLabel("Public red-team bounty")
+                    .help(s.frontier.redTeamBounty ? "Pause the public red-team bounty (saves \(Fmt.money(bountyCost))/mo)." : "Launch the public red-team bounty for \(Fmt.money(bountyCost))/mo.")
+                    Text("\(Fmt.money(bountyCost))/mo")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(s.frontier.redTeamBounty ? Color.primary : Color.secondary)
+                }
+            }
+            Divider()
+            HStack(spacing: Theme.Space.m) {
+                HStack(spacing: 6) {
+                    Text("Safety score:").font(.caption).foregroundStyle(.secondary)
+                    Text("\(Int(bd.total.rounded()))/100").font(.caption.weight(.semibold).monospacedDigit())
+                    Text(bd.bounty > 0 ? "(base \(Int(bd.base.rounded())) + \(Int(bd.bounty.rounded())) bounty)" : "(base \(Int(bd.base.rounded())))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(bd.bounty > 0 ? Color.teal : Color.secondary)
+                }
+                Spacer(minLength: Theme.Space.s)
+                Text("Total monthly upkeep: \(Fmt.money(totalUpkeep))/mo")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .help("\(s.security.title) \(Fmt.money(SecurityOps.upkeep(s.security, s)))/mo + counter-measures \(Fmt.money(cmUpkeep))/mo.")
             }
         }
     }

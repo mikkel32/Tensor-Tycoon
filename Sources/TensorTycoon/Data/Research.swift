@@ -782,6 +782,23 @@ enum ResearchCatalog {
           [.scaleOut(0.14), .failureCost(0.12), .throughput(0.08)],
           "2027: silicon-photonic engines sit directly beside switch ASICs inside liquid-cooled racks, cutting copper loss and boosting all-to-all bandwidth for trillion-parameter MoEs."),
 
+        // MARK: 2026–2027 architecture, kernel & fabric advances (4.1)
+        r("titans_v2", "Titans-2 Test-Time Neural Memory", .architecture, 2026.9, 6_600, ["nested_learning", "linear_attention"],
+          [.skill(.longctx, 0.14), .skill(.agent, 0.05), .kvMemory(0.08)],
+          "Late 2026: second-generation neural memory blocks combine persistent slow weights with gated momentum updates at test time, recalling million-token histories without inflating the KV cache."),
+        r("compiler_quant", "Compiler-Fused FP4/MXFP4 Kernels", .systems, 2027.0, 7_200, ["mxfp4_activations", "kernel_compilers"],
+          [.mfu(0.03), .throughput(0.14), .tps(0.08)],
+          "2027: compiler passes fuse micro-exponent dequantisation, epilogues and stochastic rounding straight into Triton and CuTe tensor-core schedules, removing memory-traffic stalls from 4-bit runs."),
+        r("hybrid_mamba_mla", "Hybrid SSM + MLA Interleaving", .architecture, 2027.2, 8_200, ["ssm_hybrid", "mla"],
+          [.kvMemory(0.18), .throughput(0.12), .skill(.longctx, 0.08)],
+          "2027: interleave selective state-space layers with compressed multi-head latent attention blocks, pairing linear-time sequence streaming with sharp exact recall at multi-million-token horizons."),
+        r("sparse_hw_kernels", "Hardware-Aware Block-Sparse Kernels", .inference, 2027.4, 8_800, ["sparse_attention", "flash_attention4"],
+          [.throughput(0.16), .tps(0.14), .mfu(0.02)],
+          "2027: warp-aligned block-sparse attention schedules match active token tiles directly to tensor-core MMA shapes, turning theoretical sparsity into real serving speedups."),
+        r("self_healing_fabric", "Self-Healing Optical/NVLink Fabrics", .systems, 2027.7, 10_200, ["elastic", "optical_switching"],
+          [.failureCost(0.28), .scaleOut(0.12), .stability(0.05)],
+          "2027: autonomous fabric telemetry reroutes all-reduce rings across spare optical switches and NVLink lanes in milliseconds, keeping 100K-chip jobs alive through link flaps and degraded optics."),
+
         // MARK: More of the field, 2016–2026 (added in 3.3 from a sourced survey)
         r("activation_ckpt", "Activation Checkpointing", .systems, 2016.3, 60, [],
           [.mfu(0.01)],
@@ -1190,6 +1207,26 @@ enum ResearchCatalog {
           [.mfu(0.07), .throughput(0.25), .chipDesign(0.20)],
           "Coding agents write hardware-native CuTe, PTX and Triton kernels for every new accelerator generation on day one.",
           rival: RivalBoost(c: 0.06, tps: 1.25, price: 0.85)),
+        // Added in 4.1: late-game exotic breakthroughs.
+        r("x_zero_copy_kv", "Zero-Copy RDMA KV Fabrics", .exotic, 2027.3, 9_500, ["disagg_wafer", "radix_attention"],
+          [.kvMemory(0.32), .throughput(0.38), .tps(0.28), .stability(-0.05)],
+          "Map remote GPU and wafer SRAM KV pages into a single zero-copy RDMA address space so decode workers read prompt state directly without serialisation or hop buffers.",
+          tradeoff: "Fabric stalls ripple across entire decode pools (−5% stability).",
+          rival: RivalBoost(tps: 1.32, price: 0.76)),
+        r("x_reversible_grad", "Reversible Gradient-Free Backprop", .exotic, 2027.6, 10_500, ["selective_recompute", "modern_block"],
+          [.mfu(0.06), .algo(0.05), .scaleOut(0.15), .stability(-0.08)],
+          "Algebraically invertible residual blocks reconstruct activations from final outputs on the fly, erasing activation memory walls across gigantic sequence lengths and depths.",
+          tradeoff: "Floating-point drift in the inverse pass makes deep runs touchier (−8% stability).",
+          rival: RivalBoost(c: 0.07, tps: 1.1)),
+        r("x_causal_world_graph", "Causal World-Graph Pre-training", .exotic, 2028.4, 16_500, ["world_models", "circuit_tracing"],
+          [.algo(0.12), .skill(.reasoning, 0.14), .skill(.agent, 0.09), .safety(4)],
+          "Factor world-model transitions into explicit interventional causal graphs rather than correlational frames, letting agents answer counterfactuals and spot spurious shortcuts before acting.",
+          rival: RivalBoost(c: 0.09, reasoning: 0.14, agent: 0.10)),
+        r("x_analog_attn", "Analog Crossbar Attention Arrays", .exotic, 2029.9, 32_000, ["analog_inference", "flash_attention4"],
+          [.throughput(0.75), .tps(0.45), .kvMemory(0.20), .skill(.reasoning, -0.04)],
+          "Compute QKᵀ dot products physically via Kirchhoff's law inside resistive crossbar arrays, turning quadratic attention into a single analogue current settling step.",
+          tradeoff: "Thermal drift and DAC quantisation blur delicate chains of thought (−0.04 reasoning).",
+          rival: RivalBoost(tps: 1.45, price: 0.55)),
     ]
 
     static let byID: [String: ResearchItem] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })

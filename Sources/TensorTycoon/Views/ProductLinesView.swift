@@ -1,15 +1,61 @@
 import SwiftUI
 
-// MARK: - 3.4: product lines that capabilities unlock
+// MARK: - 3.4 / 4.1: product lines that capabilities unlock
+
+private enum ProductFilter: String, CaseIterable, Identifiable {
+    case all = "All"
+    case live = "Live"
+    case ready = "Ready"
+    case locked = "Locked"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .all: "square.grid.2x2"
+        case .live: "checkmark.circle.fill"
+        case .ready: "sparkles"
+        case .locked: "lock.fill"
+        }
+    }
+
+    var helpText: String {
+        switch self {
+        case .all: "Show all product lines in the catalog"
+        case .live: "Show only product lines currently on sale"
+        case .ready: "Show only unlocked product lines ready to launch"
+        case .locked: "Show only product lines still missing research or domain bars"
+        }
+    }
+}
 
 struct ProductLinesView: View {
     @Environment(GameStore.self) private var store
+    @State private var filter: ProductFilter = .all
 
     var body: some View {
         let s = store.game
         let last = ProductLines.lastMonth(s)
         let lifetime = s.productLines.reduce(0) { $0 + $1.lifetime }
-        let open = ProductLines.catalog.filter { p in ProductLines.status(p, s).ok && !s.productLines.contains { $0.id == p.id } }.count
+        let liveIDs = Set(s.productLines.map(\.id))
+        let readyIDs = Set(ProductLines.catalog.filter { p in !liveIDs.contains(p.id) && ProductLines.status(p, s).ok }.map(\.id))
+        let open = readyIDs.count
+        let lockedCount = ProductLines.catalog.count - ProductLines.catalog.filter { liveIDs.contains($0.id) || readyIDs.contains($0.id) }.count
+        let synergyCount = ProductLines.catalog.filter { ProductLines.domainEdgeBonus($0, s) > 0 }.count
+        let filtered: [ProductDef] = ProductLines.catalog.filter { p in
+            switch filter {
+            case .all: return true
+            case .live: return liveIDs.contains(p.id)
+            case .ready: return readyIDs.contains(p.id)
+            case .locked: return !liveIDs.contains(p.id) && !readyIDs.contains(p.id)
+            }
+        }
+        let counts: [ProductFilter: Int] = [
+            .all: ProductLines.catalog.count,
+            .live: ProductLines.catalog.filter { liveIDs.contains($0.id) }.count,
+            .ready: open,
+            .locked: lockedCount
+        ]
         Page(title: "Product Lines",
              subtitle: "Products beyond chat, API, agents and contracts. Each opens when your best released model clears its domain bars and you've done the research that makes it shippable. Your share follows your product's quality against the rivals selling one, your brand and your reach.", screen: .products) {
             KPIRow {
@@ -22,7 +68,9 @@ struct ProductLinesView: View {
                 StatTile(title: "Costs last month", value: Fmt.money(last.cost),
                          detail: s.productLines.isEmpty ? "No upkeep yet" : "Serving compute and upkeep",
                          symbol: "arrow.down.circle.fill", tint: .orange)
-                StatTile(title: "Lifetime revenue", value: Fmt.money(lifetime), symbol: "chart.line.uptrend.xyaxis", tint: .teal)
+                StatTile(title: "Lifetime revenue", value: Fmt.money(lifetime),
+                         detail: synergyCount > 0 ? "\(Fmt.plural(synergyCount, "domain lead")) active" : "No primary-domain leads yet",
+                         symbol: "chart.line.uptrend.xyaxis", tint: .teal)
             }
             if s.productLines.isEmpty {
                 Card {
@@ -38,13 +86,73 @@ struct ProductLinesView: View {
             }
             Card {
                 CardHeader("How product share works", symbol: "info.circle")
-                Text("Each product's quality is a mix of capability domains on your best released models (shown on every card). Against each rival product, every 10 points of quality is worth about 4.5× the pull, like the API market. Brand helps, and so does reach: labs sell new products first to the API, chat and agent customers they already have (your reach today: ×\(Fmt.trim(ProductLines.playerReach(s), 2))). Product lines run on your serving fleet, so they lose customers when it's overloaded, like the API (you serve \(Fmt.pct(s.reliability, decimals: 0)) of demand). Specialist companies keep part of every market. Customers sign up over a few months, so share builds slowly after a launch.")
+                Text("Each product's quality is a mix of capability domains on your best released models (shown on every card). Against each rival product, every 10 points of quality is worth about 4.5× the pull, like the API market. Leading a product's primary domain unlocks a Domain Edge Synergy bonus (+15% to +25% share pull). Brand helps, and so does reach: labs sell new products first to the API, chat and agent customers they already have (your reach today: ×\(Fmt.trim(ProductLines.playerReach(s), 2))). Product lines run on your serving fleet, so they lose customers when it's overloaded, like the API (you serve \(Fmt.pct(s.reliability, decimals: 0)) of demand). Specialist companies keep part of every market. Customers sign up over a few months, so share builds slowly after a launch.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            LazyVGrid(columns: Theme.cardColumns, alignment: .leading, spacing: Theme.gap) {
-                ForEach(ProductLines.catalog) { p in ProductCard(product: p, state: s) }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(ProductFilter.allCases) { f in
+                        ProductFilterPill(
+                            filter: f,
+                            count: counts[f] ?? 0,
+                            selected: filter == f
+                        ) {
+                            filter = f
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            if filtered.isEmpty {
+                Card {
+                    VStack(spacing: 10) {
+                        EmptyStateView(
+                            symbol: filter.symbol,
+                            title: "No \(filter.rawValue.lowercased()) product lines",
+                            message: "Switch filters to inspect the rest of the catalog.",
+                            compact: true
+                        )
+                        Button("Show all products") { filter = .all }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Reset filter to show all \(ProductLines.catalog.count) product lines.")
+                    }
+                }
+            } else {
+                LazyVGrid(columns: Theme.cardColumns, alignment: .leading, spacing: Theme.gap) {
+                    ForEach(filtered) { p in ProductCard(product: p, state: s) }
+                }
             }
         }
+    }
+}
+
+private struct ProductFilterPill: View {
+    let filter: ProductFilter
+    let count: Int
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: filter.symbol).accessibilityHidden(true)
+                Text(filter.rawValue)
+                Text(Fmt.int(count))
+                    .foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
+            }
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .foregroundStyle(selected ? Color.white : Color.accentColor)
+            .background(selected ? Color.accentColor : Color.accentColor.opacity(0.12), in: .capsule)
+            .overlay(Capsule().strokeBorder(selected ? Color.clear : Color.accentColor.opacity(0.24), lineWidth: 0.5))
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .help(filter.helpText)
+        .accessibilityLabel("\(filter.rawValue), \(Fmt.plural(count, "product line"))")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -63,6 +171,9 @@ private struct ProductCard: View {
         let rivals = s.rivalProducts.filter { $0.product == p.id }.sorted { $0.share > $1.share }
         let mine = ProductLines.quality(p, s.labDomains["player"])
         let bestRival = rivals.map(\.quality).max()
+        let primaryDomain = ProductLines.primaryDomain(p)
+        let edgeBonus = ProductLines.domainEdgeBonus(p, s)
+        let edgePct = Int((edgeBonus * 100).rounded())
         let launchCost = ProductLines.launchCost(p, s.year)
         let canAfford = s.cash >= launchCost
         let launchDisabledReason: String? = !st.ok
@@ -95,10 +206,23 @@ private struct ProductCard: View {
             SpecRow(label: "Market today", value: market > 0 ? "\(Fmt.money(market))/year" : "Opens soon")
             SpecRow(label: "How it earns", value: p.earns)
             VStack(alignment: .leading, spacing: 4) {
-                Text("Quality mix").font(.caption).foregroundStyle(.secondary)
                 HStack(spacing: 6) {
-                    ForEach(Array(p.mix.enumerated()), id: \.offset) { _, m in
-                        Pill(text: "\(m.0.short) \(Int((m.1 * 100).rounded()))%", color: .secondary, symbol: m.0.symbol)
+                    Text("Quality mix").font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    if edgeBonus > 0, let primaryDomain {
+                        Pill(text: "+\(edgePct)% lead bonus", color: .purple, symbol: "bolt.fill")
+                            .help("Domain Edge Synergy: your best released model leads \(primaryDomain.label), boosting \(p.name) share pull by +\(edgePct)% (scales from +15% to +25% with your lead).")
+                    }
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(Array(p.mix.enumerated()), id: \.offset) { _, m in
+                            Pill(
+                                text: "\(m.0.short) \(Int((m.1 * 100).rounded()))%",
+                                color: (edgeBonus > 0 && m.0 == primaryDomain) ? Color.purple : Color.secondary,
+                                symbol: m.0.symbol
+                            )
+                        }
                     }
                 }
             }
@@ -112,16 +236,18 @@ private struct ProductCard: View {
                         Spacer()
                         Text("\(Fmt.pct(line.share)) → \(Fmt.pct(line.target))").font(.caption.monospacedDigit())
                     }
-                    Meter(value: line.share / max(0.01, max(line.share, line.target, rivals.first?.share ?? 0)), tint: s.reliability < 0.8 ? .orange : .green, height: 7)
+                    Meter(value: line.share / max(0.01, max(line.share, line.target, rivals.first?.share ?? 0)), tint: s.reliability < 0.8 ? Color.orange : Color.green, height: 7)
                     Text("Last month: \(Fmt.money(line.lastRevenue)) revenue, \(Fmt.money(line.lastCost)) costs · since \(line.launched.gameMonth)")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 Button("Close this product line…", role: .destructive) { confirmClose = true }
                     .buttonStyle(.link).font(.caption)
-                    .help("Stop selling \(p.name). Customers move to rivals and specialists.")
+                    .help("Close \(p.name). Customers move to rivals and specialists; relaunching later costs \(Fmt.money(launchCost)).")
                     .confirmationDialog("Close \(p.name)?", isPresented: $confirmClose, titleVisibility: .visible) {
                         Button("Close it", role: .destructive) { store.mutate { $0.closeProduct(p.id) } }
+                            .help("Confirm closing \(p.name).")
                         Button("Keep it", role: .cancel) {}
+                            .help("Keep \(p.name) on sale.")
                     } message: {
                         Text("Customers will move to rivals and specialists. You can relaunch later by paying the launch cost again.")
                     }
@@ -142,7 +268,7 @@ private struct ProductCard: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(launchDisabledReason != nil)
-                    .help(launchDisabledReason ?? "Launch \(p.name) now.")
+                    .help(launchDisabledReason ?? "Launch \(p.name) for \(Fmt.money(launchCost)). \(edgeBonus > 0 ? "Starts with a +\(edgePct)% primary-domain lead bonus on share pull." : "Builds share over several months as customers sign up.")")
                     .accessibilityLabel("Launch \(p.name) for \(Fmt.money(launchCost))")
                     Text("Then \(Fmt.money(ProductLines.upkeep(p, s.year)))/mo upkeep + \(Int((p.serving * 100).rounded()))% of revenue for serving.")
                         .font(.caption2).foregroundStyle(.secondary)

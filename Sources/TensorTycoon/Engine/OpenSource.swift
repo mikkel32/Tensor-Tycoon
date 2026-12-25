@@ -7,9 +7,161 @@ import Foundation
 /// so API demand), and top contributors ask to join (sourced candidates on the Team page). It costs maintainers'
 /// salaries, rivals build on your code (Competitors.plannedC) and powerful open releases draw safety scrutiny, which
 /// can turn into incidents and regulators' questions.
+/// 4.1: open-weights release license options (backed by `GameState.frontier.releaseLicense`).
+enum ReleaseLicense: String, CaseIterable, Identifiable, Sendable {
+    case apache2 = "apache2"
+    case noncommercial = "noncommercial"
+    case enterprise = "enterprise"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .apache2: "Apache 2.0"
+        case .noncommercial: "Non-Commercial Research"
+        case .enterprise: "Restricted Enterprise"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .apache2: "Apache 2.0"
+        case .noncommercial: "Non-Commercial"
+        case .enterprise: "Enterprise"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .apache2: "lock.open.fill"
+        case .noncommercial: "graduationcap.fill"
+        case .enterprise: "building.2.crop.circle.fill"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .apache2: "Permissive commercial use. Fastest developer ecosystem and fork flywheel, highest rival distillation exposure."
+        case .noncommercial: "Free for academics and hobbyists; commercial teams must pay for your API. Cuts rival distillation exposure."
+        case .enterprise: "Restrictive commercial seat terms. Strongest distillation shield and enterprise API pull; modest developer backlash."
+        }
+    }
+
+    /// Multiplier on open-weights community star potential, ecosystem pull and fork flywheel speed.
+    var communityGrowth: Double {
+        switch self {
+        case .apache2: 1.25
+        case .noncommercial: 0.85
+        case .enterprise: 0.55
+        }
+    }
+
+    /// Multiplier on rival distillation exposure (lower shields your outputs better).
+    var distillExposure: Double {
+        switch self {
+        case .apache2: 1.15
+        case .noncommercial: 0.65
+        case .enterprise: 0.45
+        }
+    }
+
+    /// Multiplier on commercial API demand / conversion for open-weights models.
+    var apiConversion: Double {
+        switch self {
+        case .apache2: 1.0
+        case .noncommercial: 1.20
+        case .enterprise: 1.35
+        }
+    }
+
+    /// Multiplier on community goodwill / brand lift (Apache 2.0 +20%, Non-Commercial neutral, Enterprise −5%).
+    var brandFactor: Double {
+        switch self {
+        case .apache2: 1.20
+        case .noncommercial: 1.0
+        case .enterprise: 0.95
+        }
+    }
+
+    var distillShieldSummary: String {
+        switch self {
+        case .apache2: "×1.15 exposure"
+        case .noncommercial: "−35% distill"
+        case .enterprise: "−55% distill"
+        }
+    }
+
+    var sentimentSummary: String {
+        switch self {
+        case .apache2: "+20% goodwill"
+        case .noncommercial: "Neutral brand"
+        case .enterprise: "−5% dev sentiment"
+        }
+    }
+
+    var pillGrowth: String {
+        switch self {
+        case .apache2: "Growth ×1.25"
+        case .noncommercial: "Growth ×0.85"
+        case .enterprise: "Growth ×0.55"
+        }
+    }
+
+    var pillDistill: String {
+        switch self {
+        case .apache2: "Distill ×1.15"
+        case .noncommercial: "Distill ×0.65"
+        case .enterprise: "Distill ×0.45"
+        }
+    }
+
+    var pillAPI: String {
+        switch self {
+        case .apache2: "API ×1.0"
+        case .noncommercial: "API ×1.20"
+        case .enterprise: "API ×1.35"
+        }
+    }
+}
+
 enum OpenSource {
     static let scrutinyKind = "oss_scrutiny"
     static let incidentCooldown = 120
+
+    static let forkKinds: [(label: String, rpWeight: Double)] = [
+        ("LoRA adapter", 1.0),
+        ("quantized GGUF", 0.9),
+        ("inference kernel", 1.35),
+        ("eval PR", 1.1),
+        ("tool-calling fine-tune", 1.05),
+        ("speculative draft head", 1.25),
+    ]
+
+    static func activeLicense(_ s: GameState) -> ReleaseLicense {
+        ReleaseLicense(rawValue: s.frontier.releaseLicense) ?? .apache2
+    }
+
+    /// Sets the lab's active open-weights release license with symmetric developer standing adjustment (no toggle farming).
+    static func setLicense(_ s: inout GameState, _ lic: ReleaseLicense) {
+        let prev = activeLicense(s)
+        guard s.frontier.releaseLicense != lic.rawValue else { return }
+        s.frontier.releaseLicense = lic.rawValue
+        let hasOpen = s.models.contains { $0.openWeights && $0.released && !$0.retired }
+        if hasOpen {
+            func bias(_ l: ReleaseLicense) -> Double {
+                switch l {
+                case .apache2: 1.0
+                case .noncommercial: 0.0
+                case .enterprise: -1.5
+                }
+            }
+            let devDelta = bias(lic) - bias(prev)
+            if abs(devDelta) > 0.01 {
+                Stakeholders.move(&s, ["developers": devDelta], "Changed open-weights license to \(lic.title)")
+            }
+        }
+        note(&s, "Open-weights license set to \(lic.title) (community ×\(Fmt.trim(lic.communityGrowth, 2)), distill ×\(Fmt.trim(lic.distillExposure, 2)), API ×\(Fmt.trim(lic.apiConversion, 2))).")
+    }
 
     // MARK: Numbers
 
@@ -54,6 +206,21 @@ enum OpenSource {
         return max(0.5, 1 + trait)
     }
 
+    /// Combined multiplier on the community fork flywheel (`ReleaseLicense.communityGrowth` × `openCommunity`).
+    static func activeForkMultiplier(_ s: GameState) -> Double {
+        activeLicense(s).communityGrowth * communityMultiplier(s)
+    }
+
+    /// Released, non-retired open-weights models strong enough to keep spawning external community forks, sorted deterministically.
+    static func qualifyingForkModels(_ s: GameState) -> [AIModel] {
+        s.models
+            .filter { $0.openWeights && $0.released && !$0.retired && modelQuality($0, s) >= 0.45 }
+            .sorted {
+                if $0.c != $1.c { return $0.c > $1.c }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+    }
+
     /// Stars a repo can reach today.
     static func potential(_ r: OpenRepo, _ s: GameState) -> Double {
         let base: Double
@@ -66,7 +233,8 @@ enum OpenSource {
         case .challenge: base = 4_000
         }
         let care = r.maintained || r.kind == .model ? 1.0 : 0.7
-        return base * q * q * era(s.year) * care * (1 + s.challenges.goodwill / 200) * (s.challenges.grants ? 1.15 : 1) * communityMultiplier(s)
+        let licenseMult = r.kind == .model ? activeLicense(s).communityGrowth : 1.0
+        return base * q * q * era(s.year) * care * (1 + s.challenges.goodwill / 200) * (s.challenges.grants ? 1.15 : 1) * communityMultiplier(s) * licenseMult
     }
 
     static func contributorRate(_ r: OpenRepo) -> Double {
@@ -95,7 +263,18 @@ enum OpenSource {
         case .developers: fromTools = maintained.reduce(0) { $0 + $1.developers }
         default: return 0
         }
-        return min(6, fromTools * 0.5 + s.challenges.goodwill / 25)
+        let base = fromTools * 0.5 + s.challenges.goodwill / 25
+        guard s.challenges.repos.contains(where: { $0.kind == .model }) else { return min(6, base) }
+        let lic = activeLicense(s)
+        switch who {
+        case .developers:
+            // Apache 2.0 lifts goodwill/standing (+20%), Non-Commercial is neutral, Enterprise trims dev sentiment modestly.
+            return clamp(base * lic.brandFactor + (lic == .enterprise ? -0.5 : 0), -2, 6)
+        case .researchers:
+            return min(6, base * (lic == .apache2 ? 1.1 : 1.0))
+        default:
+            return 0
+        }
     }
 
     /// Capability rivals gain from the tools you've published (log10 compute units, up to 0.08): code stays out there
@@ -147,7 +326,10 @@ enum OpenSource {
         r.forks = (r.stars * (kind == .model ? 0.17 : 0.12)).rounded()
         r.contributors = (r.stars * contributorRate(r) * (silent ? 1 : 0.3)).rounded()
         s.challenges.repos.append(r)
-        if !silent { note(&s, "\(name) launched: \(Fmt.count(r.stars)) stars on day one.") }
+        if !silent {
+            let tag = kind == .model ? " (\(activeLicense(s).title))" : ""
+            note(&s, "\(name) launched\(tag): \(Fmt.count(r.stars)) stars on day one.")
+        }
     }
 
     static func setMaintained(_ s: inout GameState, _ id: String, _ on: Bool) -> String? {
@@ -211,9 +393,12 @@ enum OpenSource {
         let tools = s.challenges.repos.filter { $0.kind != .model && $0.maintained }.count
         let recent = s.releasedModels.filter { $0.openWeights && GameCalendar.daysBetween($0.releaseDate ?? $0.created, s.date) < 730 }
         let weights: Double = recent.contains { $0.c >= Macro.frontier(s.year) - 0.6 } ? 10 : (recent.isEmpty ? 0 : 4)
+        let hasOpenModel = s.challenges.repos.contains { $0.kind == .model }
+        let lic = activeLicense(s)
         var target = 12 * log10(1 + s.challenges.contributors / 5) + 4 * Double(min(5, tools)) + weights
         target += (s.publication == .open ? 6 : s.publication == .secret ? -6 : 0) + (s.challenges.grants ? 6 : 0)
         target -= 0.15 * max(0, s.challenges.scrutiny - 40)
+        if hasOpenModel { target *= lic.brandFactor }
         target = clamp(target, 0, 100)
         let g = s.challenges.goodwill
         s.challenges.goodwill = g + (target - g) * (target > g ? 0.1 : 0.05)
@@ -226,9 +411,95 @@ enum OpenSource {
             s.month.costOther += cost - maintenanceMonth(s)
             s.challenges.spent += cost
         }
+        communityForkFlywheel(&s)
         milestones(&s, before: before)
         contributorHire(&s)
         incident(&s)
+    }
+
+    /// 4.1: strong open-weights models spawn external community forks (LoRA adapters, quantized GGUFs, inference
+    /// kernels, eval PRs) each month, feeding real RP directly into the #1 queued research (or `researchBanked`).
+    static func communityForkFlywheel(_ s: inout GameState) {
+        let models = qualifyingForkModels(s)
+        guard !models.isEmpty else { return }
+        let lic = activeLicense(s)
+        let totalMult = activeForkMultiplier(s)
+        let grantsMult = s.challenges.grants ? 1.25 : 1.0
+        let frontier = Macro.frontier(s.year)
+        let dayIdx = RivalIntel.dayIndex(s.date)
+        let rawRate = Sim.researchRate(s, s.bonuses)
+        let dailyRP = rawRate.isFinite ? max(1.0, rawRate) : 1.0
+        let baseRPPerFork = max(4.0, dailyRP * 0.35)
+        let weights: [Double] = [1.0, 0.6, 0.35]
+
+        var totalForks = 0
+        var totalRP = 0.0
+        var sampleLabels: [String] = []
+        var topModelName = models[0].name
+
+        for (idx, m) in models.prefix(3).enumerated() {
+            let q = modelQuality(m, s)
+            let nearBonus = m.c >= frontier - 0.3 ? 0.8 : 0.0
+            let rawForks = (q * q * 1.4 + nearBonus) * totalMult * grantsMult
+            let baseCount = Int(floor(rawForks))
+            let frac = rawForks - Double(baseCount)
+            let roll = RivalIntel.unit("fork|\(s.lifecycleSalt)|\(m.id.uuidString)|\(dayIdx)")
+            let count = clamp(baseCount + (roll < frac ? 1 : 0), 0, 6)
+            guard count > 0 else { continue }
+            if totalForks == 0 { topModelName = m.name }
+            totalForks += count
+            let rankWeight = weights[min(idx, weights.count - 1)]
+            for slot in 0..<count {
+                let kindRoll = RivalIntel.unit("forkKind|\(s.lifecycleSalt)|\(m.id.uuidString)|\(dayIdx)|\(slot)")
+                let ki = min(forkKinds.count - 1, max(0, Int(kindRoll * Double(forkKinds.count))))
+                let kind = forkKinds[ki]
+                if sampleLabels.count < 3 && !sampleLabels.contains(kind.label) {
+                    sampleLabels.append(kind.label)
+                }
+                totalRP += baseRPPerFork * q * kind.rpWeight * rankWeight
+            }
+        }
+
+        guard totalForks > 0 else { return }
+        let cap = max(24.0, dailyRP * 4.5)
+        let rpAwarded = max(1.0, min(cap, totalRP)).rounded()
+        s.frontier.communityForksCount += totalForks
+        s.frontier.communityForksRP += rpAwarded
+        let targetName = creditResearchRP(&s, rpAwarded)
+
+        var brandNote = ""
+        if lic == .apache2 {
+            let brandAdd = clamp(Double(totalForks) * 0.15 * lic.brandFactor, 0.05, 0.6)
+            s.brand = min(100, s.brand + brandAdd)
+            brandNote = ", +\(Fmt.trim(brandAdd, 1)) brand"
+        }
+        let kindText = sampleLabels.isEmpty ? "derivatives" : sampleLabels.joined(separator: ", ")
+        note(&s, "Fork flywheel on \(topModelName): +\(totalForks) (\(kindText)) · +\(Fmt.count(rpAwarded)) RP → \(targetName)\(brandNote) [\(lic.shortTitle)].")
+    }
+
+    /// Credits RP into `#1` queued research (respecting `itemSpeedMultiplier` & overflowing to `researchBanked`), mirroring `ResearchLab.creditQueueRP`.
+    private static func creditResearchRP(_ s: inout GameState, _ rp: Double) -> String {
+        let gain = max(0, rp).rounded()
+        guard gain > 0 else { return "banked RP" }
+        if let head = s.researchQueue.first {
+            let mult: Double = ResearchCatalog.byID[head].map { ResearchLab.itemSpeedMultiplier(s, $0) } ?? 1.0
+            let cost = ResearchLab.entryCost(s, head)
+            let existing = s.researchProgress[head] ?? 0
+            if cost > 0 {
+                let room = max(0, cost - existing)
+                let apply = min(room, gain * mult)
+                s.researchProgress[head] = existing + apply
+                let used = mult > 0 ? apply / mult : gain
+                let overflow = max(0, gain - used)
+                if overflow > 0.01 { s.researchBanked += overflow }
+            } else {
+                s.researchProgress[head] = existing + gain * mult
+            }
+            return ResearchLab.entryName(head)
+        } else {
+            s.researchBanked += gain
+            return "banked RP"
+        }
     }
 
     static let starMarks: [(Double, String)] = [(1_000, "1k"), (10_000, "10k"), (50_000, "50k"), (100_000, "100k"), (250_000, "250k"), (500_000, "500k"), (1_000_000, "1M")]
@@ -407,7 +678,7 @@ enum OpenLab {
                   + " · you: \(e.place > 0 ? Contests.ordinal(e.place) : "not entered") · prize \(Fmt.money(e.prize))\(e.grandBy.isEmpty ? "" : " · grand prize \(GrandChallenges.teamName(e.grandBy, s))")")
         }
         guard day % 30 == 0 else { return }
-        print("    OPENLAB: prizes \(Fmt.money(c.prizeMoney)) · wins \(c.wins) podiums \(c.podiums) grand \(c.grandPrizes) · stars \(Fmt.count(c.stars)) forks \(Fmt.count(c.forks)) contributors \(Int(c.contributors)) · comm ×\(Fmt.trim(OpenSource.communityMultiplier(s), 2)) · goodwill \(Fmt.trim(c.goodwill, 1)) scrutiny \(Fmt.trim(c.scrutiny, 1)) · eco lift \(Fmt.trim(OpenSource.ecosystemLift(s), 1)) devEco \(Fmt.trim(s.marketMoves.devEcosystem, 1)) · standing +\(Fmt.trim(OpenSource.standing(s, .researchers), 1)) res / +\(Fmt.trim(OpenSource.standing(s, .developers), 1)) dev · rivals +\(Fmt.trim(OpenSource.rivalC(s), 3)) c · cost \(Fmt.money(OpenSource.monthlyCost(s)))/mo · hires \(c.contributorHires) incidents \(c.incidents) · best rival c \(Fmt.trim(s.competitors.flatMap(\.models).map(\.c).max() ?? 0, 2)) vs frontier \(Fmt.trim(Macro.frontier(s.year), 2))")
+        print("    OPENLAB: prizes \(Fmt.money(c.prizeMoney)) · wins \(c.wins) podiums \(c.podiums) grand \(c.grandPrizes) · stars \(Fmt.count(c.stars)) forks \(Fmt.count(c.forks)) contributors \(Int(c.contributors)) · lic \(OpenSource.activeLicense(s).rawValue) flywheel \(s.frontier.communityForksCount)/+\(Fmt.count(s.frontier.communityForksRP))RP · comm ×\(Fmt.trim(OpenSource.communityMultiplier(s), 2)) · goodwill \(Fmt.trim(c.goodwill, 1)) scrutiny \(Fmt.trim(c.scrutiny, 1)) · eco lift \(Fmt.trim(OpenSource.ecosystemLift(s), 1)) devEco \(Fmt.trim(s.marketMoves.devEcosystem, 1)) · standing +\(Fmt.trim(OpenSource.standing(s, .researchers), 1)) res / +\(Fmt.trim(OpenSource.standing(s, .developers), 1)) dev · rivals +\(Fmt.trim(OpenSource.rivalC(s), 3)) c · cost \(Fmt.money(OpenSource.monthlyCost(s)))/mo · hires \(c.contributorHires) incidents \(c.incidents) · best rival c \(Fmt.trim(s.competitors.flatMap(\.models).map(\.c).max() ?? 0, 2)) vs frontier \(Fmt.trim(Macro.frontier(s.year), 2))")
         for e in GrandChallenges.live(s) {
             guard let d = e.def else { continue }
             let o = GrandChallenges.odds(d, s, effort: e.effort == .none ? .standard : e.effort, pushed: e.pushed, key: e.id)
@@ -424,6 +695,7 @@ extension GameState {
     mutating func pushChallenge(_ id: String) -> String? { GrandChallenges.push(&self, id) }
     mutating func openSourceTool(_ id: String) -> String? { OpenSource.releaseTool(&self, id) }
     mutating func setRepoMaintained(_ id: String, _ on: Bool) -> String? { OpenSource.setMaintained(&self, id, on) }
+    mutating func setReleaseLicense(_ lic: ReleaseLicense) -> String? { OpenSource.setLicense(&self, lic); return nil }
     mutating func setCommunityGrants(_ on: Bool) -> String? {
         challenges.grants = on
         OpenSource.note(&self, on ? "Contributor grants and bug bounties started (\(Fmt.money(OpenSource.grantsMonth(self)))/month)." : "Contributor grants stopped.")

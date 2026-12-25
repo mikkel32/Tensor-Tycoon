@@ -256,6 +256,9 @@ enum AttentionKind: String, Codable, CaseIterable, Identifiable {
     case mha = "Multi-head"
     case gqa = "Grouped-query"
     case mla = "Latent (MLA)"
+    case sparse = "Sparse (NSA/DSA)"
+    case linear = "Linear (Delta-Rule)"
+    case dualPath = "Dual-Path Hybrid"
     var id: String { rawValue }
 }
 
@@ -272,6 +275,8 @@ enum OptimizerKind: String, Codable, CaseIterable, Identifiable {
     case shampoo = "Shampoo / SOAP"
     case muon = "Muon"
     case muon2 = "Muon²"
+    case normuon = "NorMuon"
+    case scion = "Scion"
     var id: String { rawValue }
 
     var detail: String {
@@ -280,6 +285,8 @@ enum OptimizerKind: String, Codable, CaseIterable, Identifiable {
         case .shampoo: "Second-order curvature preconditioning: better sample efficiency, +4 B/param state and −2 pts MFU."
         case .muon: "Newton–Schulz orthogonalised momentum: ~2× sample efficiency, −4 B/param state. Needs MuonClip at scale."
         case .muon2: "Adaptive second-moment preconditioning before orthogonalisation: 40% fewer Newton–Schulz steps (+3.5 pts MFU), stronger efficiency and fewer spikes."
+        case .normuon: "Row/column-normalised Muon with adaptive neuron balancing: tighter loss stability and +1.5 pts MFU on MoE & wide layers."
+        case .scion: "Operator-norm steepest descent across linear, embedding and norm groups: hyperparameter-free scaling transfer with −2 B/param state."
         }
     }
 }
@@ -1654,6 +1661,8 @@ struct GameState: Codable {
     @D var indieContestWins: Int = 0
     @D var boutiqueCreditsClaimed: Int = 0
     @D var researchRunsRewarded: Int = 0
+    /// 4.1: academic collabs, replication bounties, directed breakthroughs, spot GPU market, open license, retention/defense, board directives & foundry yield curve.
+    @D var frontier: LabFrontierState = LabFrontierState()
 
     var totalShares: Double {
         founderShares + employeePoolShares + publicShares + holdings.reduce(0) { $0 + $1.shares }
@@ -1689,6 +1698,46 @@ struct GameState: Codable {
     var bestModel: AIModel? { models.max { $0.c < $1.c } }
 
     var benchmarks: [Benchmark] { BenchmarkCatalog.real + generatedBenchmarks }
+}
+
+/// 4.1 save-safe state for deep gameplay systems (academic collabs, replication bounties, hypothesis fishing,
+/// live GPU spot exchange, open-weights licenses, retention/defense counter-measures, board directives, foundry yield ramp).
+struct LabFrontierState: Codable, Hashable, Sendable, DefaultValue {
+    static let defaultValue = LabFrontierState()
+    // Academic collaborations (ResearchLab)
+    @D var academicPartnerID: String = ""
+    @D var academicPartnerUntil: Date? = nil
+    @D var academicPapersBonus: Int = 0
+    // Replication bounties & directed breakthroughs (ResearchLab)
+    @D var replicationBountiesDone: Set<String> = []
+    @D var hypothesisCategory: String = ""
+    @D var researchCohesionBonus: Double = 0
+    // Live GPU spot exchange (DCMarket / Economy)
+    @D var spotSellEnabled: Bool = false
+    @D var spotMultiplier: Double = 1.0
+    @D var spotSoldToday: Double = 0
+    @D var spotRevenueMonth: Double = 0
+    @D var spotBurstCredits: Double = 0
+    // Open-weights release license (Launches / OpenSource)
+    @D var releaseLicense: String = "apache2"   // "apache2" | "noncommercial" | "enterprise"
+    @D var communityForksRP: Double = 0
+    @D var communityForksCount: Int = 0
+    // Active talent retention & weight defense counter-measures (SecurityOps / Stars)
+    @D var retentionBoostUntil: Date? = nil
+    @D var honeypotEnabled: Bool = false
+    @D var redTeamBounty: Bool = false
+    @D var honeypotsTriggered: Int = 0
+    // Opt-in quarterly board directives (Board)
+    @D var boardDirectiveID: String = ""
+    @D var boardDirectiveTitle: String = ""
+    @D var boardDirectiveDue: Date? = nil
+    @D var boardDirectiveBaseline: Double = 0
+    @D var boardDirectiveTarget: Double = 0
+    @D var boardDirectivesDone: Int = 0
+    // Foundry wafer yield learning curve (SemiWorld)
+    @D var foundryWafersTotal: Double = 0
+    // Counters for legacy/UI
+    @D var paperSprintsDone: Int = 0
 }
 
 // MARK: - Self-improvement (RSI)

@@ -11,9 +11,13 @@ enum Training {
     static func stages(_ d: ModelDesign, pretrain: Double, bonuses b: ResearchBonuses, traits: TraitBonuses? = nil) -> [RunStage] {
         var out: [RunStage] = []
         let annealing = d.anneal && b.has(.curriculum) && d.mode == .scratch
+        let midTrain = b.researched.contains("mid_training") && d.mode == .scratch
         let preName = d.mode == .scratch ? "Pre-training" : (d.mode == .finetune ? "Fine-tuning" : "Distillation")
-        out.append(RunStage(name: preName, flops: pretrain * (annealing ? 0.92 : 1), isPre: true))
-        if annealing { out.append(RunStage(name: d.schedule == .wsd ? "Decay & anneal" : "Annealing", flops: pretrain * 0.08, isPre: true)) }
+        let midShare = midTrain ? 0.06 : 0.0
+        let annealShare = annealing ? (midTrain ? 0.06 : 0.08) : 0.0
+        out.append(RunStage(name: preName, flops: pretrain * (1 - midShare - annealShare), isPre: true))
+        if midTrain { out.append(RunStage(name: midTrainStage, flops: pretrain * midShare, isPre: true)) }
+        if annealing { out.append(RunStage(name: d.schedule == .wsd ? "Decay & anneal" : "Annealing", flops: pretrain * annealShare, isPre: true)) }
         let base = d.mode == .scratch ? pretrain : max(pretrain, 1e21)
         let cut = (1 - b.postTrainCost) * max(0.45, 1 - (traits?.postTrainCost ?? 0))
         func add(_ name: String, _ share: Double) {
@@ -24,7 +28,8 @@ enum Training {
         if d.vision || d.audio { add("Multimodal", 0.03 * cut) }
         if d.video { add("Video", 0.08 * cut) }
         if d.toolUse { add(d.agentRL && b.has(.agents) ? "Agentic RL" : "Tool use", (d.agentRL ? 0.06 : 0.02) * cut) }
-        let rlCut = (1 - b.rlEfficiency) * max(0.45, 1 - (traits?.rlEfficiency ?? 0))
+        let asyncCut = b.researched.contains("async_grpo") ? max(0.75, 1 - 0.12 * b.result("async_grpo")) : 1.0
+        let rlCut = max(0.25, (1 - b.rlEfficiency) * max(0.45, 1 - (traits?.rlEfficiency ?? 0)) * asyncCut)
         if d.reasoning && b.has(.reasoning) { add("Reasoning RL", d.effectiveRL.share * rlCut) }
         if d.safetyTraining { add("Safety & red-teaming", 0.01 * cut) }
         // 3.4: quantisation-aware training (needs quantised serving) and a dangerous-capability evaluation suite.
@@ -33,6 +38,7 @@ enum Training {
         return out
     }
 
+    static let midTrainStage = "Mid-training bridge"
     static let qatStage = "Quantisation-aware training"
     static let evalStage = "Dangerous-capability evals"
 
@@ -40,8 +46,13 @@ enum Training {
         guard !run.stages.isEmpty else { return run.status == .postTraining ? "Post-training" : "Pre-training" }
         if run.status != .postTraining {
             let pre = run.stages.filter(\.isPre)
-            if pre.count > 1, run.progress > pre[0].flops / max(run.flopsTotal, 1) { return pre[1].name }
-            return pre.first?.name ?? "Pre-training"
+            let totalPre = max(run.flopsTotal, 1)
+            var cum = 0.0
+            for st in pre {
+                cum += st.flops / totalPre
+                if run.progress <= cum + 1e-9 { return st.name }
+            }
+            return pre.last?.name ?? "Pre-training"
         }
         return run.stages[min(run.stageIndex, run.stages.count - 1)].name
     }
@@ -364,7 +375,100 @@ enum Training {
         case .heavy: rl = 1.3
         case .extreme: rl = 1.6
         }
-        return 0.16 * rl * (s.researched.contains("cot_monitoring") ? 0.35 : 1) * (s.researched.contains("verifiers") ? 0.7 : 1) * (s.bonuses.has(.dapo) ? 0.75 : 1) * RLGyms.rewardHackFactor(s)
+        return 0.16 * rl
+            * (s.researched.contains("cot_monitoring") ? 0.35 : 1)
+            * (s.researched.contains("verifiers") ? 0.7 : 1)
+            * (s.bonuses.has(.dapo) ? 0.75 : 1)
+            * (s.researched.contains("async_grpo") ? 0.78 : 1)
+            * (s.frontier.redTeamBounty ? 0.75 : 1)
+            * RLGyms.rewardHackFactor(s)
+    }
+
+    /// Crisp summary of reward-hacking and loss-spike risk for Model Lab & Run Review diagnostics.
+    struct StabilityDiagnostic {
+        enum Level: Int { case safe, caution, risky }
+        var level: Level
+        var badge: String
+        var summary: String
+        var protections: [String]
+        var fixes: [String]
+        var spikeDailyPct: Double
+        var rewardHackPct: Double
+    }
+
+    static func stabilityDiagnostic(_ d: ModelDesign, lr: LRSchedule, toy: Bool, state s: GameState) -> StabilityDiagnostic {
+        let b = s.bonuses
+        let spikePct = spikeChance(d, lr: lr, state: s, bonuses: b) * 100
+        let hasRL = d.reasoning && b.has(.reasoning)
+        let rhPct = (!toy && hasRL) ? rewardHackRisk(d, s) * 100 : 0
+        var protections: [String] = []
+        var fixes: [String] = []
+        if s.frontier.redTeamBounty {
+            protections.append("Red-Team Bounty (−25% reward hacking)")
+        } else if !toy && hasRL {
+            fixes.append("Enable Red-Team Bounty")
+        }
+        if s.researched.contains("async_grpo") {
+            protections.append("Async GRPO (−22% RL drift)")
+        } else if !toy && hasRL {
+            fixes.append("Research Async GRPO")
+        }
+        if s.researched.contains("cot_monitoring") && hasRL {
+            protections.append("CoT Monitoring (÷3)")
+        } else if !toy && hasRL {
+            fixes.append("Research CoT Monitoring")
+        }
+        if s.researched.contains("mid_training") && d.mode == .scratch {
+            protections.append("Mid-Training Stage (−8% σ)")
+        }
+        switch d.optimizer {
+        case .normuon where s.researched.contains("normuon"):
+            protections.append("NorMuon (0.72× spikes)")
+        case .scion where s.researched.contains("scion_opt"):
+            protections.append("Scion (0.76× spikes, −12% σ)")
+        case .muon2 where b.has(.muon2):
+            protections.append("Muon² (0.78× spikes)")
+        case .muon where !s.researched.contains("muon_clip"):
+            fixes.append("Research MuonClip or switch to NorMuon/Scion")
+        default:
+            if spikePct >= 1.2 && (s.researched.contains("normuon") || s.researched.contains("scion_opt")) {
+                fixes.append("Switch to NorMuon/Scion")
+            }
+        }
+        if lr == .aggressive && spikePct >= 1.0 {
+            fixes.append("Use standard/conservative LR")
+        }
+        if !toy && hasRL && rhPct >= 15 && !s.researched.contains("verifiers") {
+            fixes.append("Research Verifiable Environments")
+        }
+        let level: StabilityDiagnostic.Level
+        if (!toy && rhPct >= 18) || spikePct >= 2.0 {
+            level = .risky
+        } else if (!toy && rhPct >= 9) || spikePct >= 0.9 || (d.optimizer == .muon && !s.researched.contains("muon_clip")) {
+            level = .caution
+        } else {
+            level = .safe
+        }
+        let badge: String
+        let summary: String
+        switch level {
+        case .safe:
+            badge = "Stable"
+            summary = toy ? "Experiment-sized run — no mid-run spikes or reward hacking."
+                : (hasRL ? "Low drift: reward hacking ≈ \(Int(rhPct.rounded()))% · spikes ≈ \(Fmt.trim(spikePct, 2))%/d."
+                         : "Low loss-spike risk (≈ \(Fmt.trim(spikePct, 2))%/d).")
+        case .caution:
+            badge = "Watch"
+            summary = hasRL ? "Moderate risk: reward hacking ≈ \(Int(rhPct.rounded()))% · spikes ≈ \(Fmt.trim(spikePct, 2))%/d."
+                            : "Elevated loss-spike rate (≈ \(Fmt.trim(spikePct, 2))%/d)."
+        case .risky:
+            badge = "High risk"
+            summary = hasRL && rhPct >= 18
+                ? "Elevated reward-hacking risk (≈ \(Int(rhPct.rounded()))%) and instability."
+                : "High daily loss-spike risk (≈ \(Fmt.trim(spikePct, 2))%/d)."
+        }
+        return StabilityDiagnostic(level: level, badge: badge, summary: summary, protections: protections,
+                                   fixes: Array(fixes.prefix(3)), spikeDailyPct: spikePct, rewardHackPct: rhPct)
     }
 
     /// The post-training risks of a design and the research that prevents them, for the Model Lab.
@@ -382,12 +486,18 @@ enum Training {
         if d.reasoning && b.has(.reasoning) {
             let p = rewardHackRisk(d, s)
             if p > 0 {
+                var active: [String] = []
+                if s.researched.contains("async_grpo") { active.append("Async GRPO (−22%)") }
+                if s.frontier.redTeamBounty { active.append("Red-Team Bounty (−25%)") }
                 var missing: [String] = []
                 if !s.researched.contains("cot_monitoring") { missing.append("Chain-of-Thought Monitoring (÷3)") }
                 if !s.researched.contains("verifiers") { missing.append("Verifiable Environments at Scale (−30%)") }
                 if !b.has(.dapo) && s.year >= 2026 { missing.append("DAPO Dynamic Sampling RLVR (−25%)") }
-                out.append("\(Int((p * 100).rounded()))% chance reasoning RL learns to game its graders"
-                           + (missing.isEmpty ? "." : ". Research \(missing.joined(separator: " and ")) to cut it."))
+                if !s.researched.contains("async_grpo") { missing.append("Async GRPO (−22%)") }
+                if !s.frontier.redTeamBounty { missing.append("Red-Team Bounty (−25%)") }
+                let activeNote = active.isEmpty ? "" : " Active: \(active.joined(separator: ", "))."
+                out.append("\(Int((p * 100).rounded()))% chance reasoning RL learns to game its graders.\(activeNote)"
+                           + (missing.isEmpty ? "" : " Mitigate: \(missing.joined(separator: ", "))."))
             }
         }
         return out
@@ -629,11 +739,13 @@ enum Training {
 
     /// Daily chance of a loss spike once pre-training is past 3%.
     static func spikeChance(_ d: ModelDesign, lr: LRSchedule, state s: GameState, bonuses b: ResearchBonuses) -> Double {
-        if s.signatureAt(.manifold, 3) && (d.optimizer == .muon || d.optimizer == .muon2) { return 0 }
+        if s.signatureAt(.manifold, 3) && (d.optimizer == .muon || d.optimizer == .muon2 || d.optimizer == .normuon || d.optimizer == .scion) { return 0 }
         let precision: Double = d.precision == .fp4 ? 2.2 : (d.precision == .fp8 ? 1.4 : 1)
         var arch = 1.0
         if d.optimizer == .muon { arch *= s.researched.contains("muon_clip") ? 0.9 : 1.8 }
         if d.optimizer == .muon2 { arch *= 0.78 }
+        if d.optimizer == .normuon { arch *= s.researched.contains("normuon") ? 0.72 : 0.85 }
+        if d.optimizer == .scion { arch *= s.researched.contains("scion_opt") ? 0.76 : 0.9 }
         if d.isMoE {
             // Routers get touchier with more experts; aux-loss-free balancing keeps most of that in check.
             let pool = log2(Double(max(8, TrainingExperience.layout(d).experts)) / 8)
@@ -834,12 +946,14 @@ enum Training {
                 return
             }
         } else if frac >= 0.75 { s.runs[i].decided.insert("contamination") }
-        // The mid-training mix shift chosen in the Model Lab kicks in for the second half (its skills are in the forecast).
+        // The mid-training mix shift and dedicated bridge stage kick in for the second half (already priced in the forecast).
         if frac > 0.45 && !s.runs[i].decided.contains("data_mix") {
             s.runs[i].decided.insert("data_mix")
             let shift = s.runs[i].design.mixShift
             if shift != .keep && b.has(.curriculum) && s.runs[i].design.mode != .finetune {
                 runLog(&s, i, "Mid-training: the second half now leans into \(shift == .code ? "code" : (shift == .stem ? "math & science" : "other languages")), as planned.")
+            } else if s.researched.contains("mid_training") && s.runs[i].design.mode == .scratch {
+                runLog(&s, i, "Mid-training bridge stage active: curated long-context, math & code data balances domain skills and reduces reasoning variance.")
             }
         }
     }
@@ -881,7 +995,9 @@ enum Training {
                 var missing: [String] = []
                 if !s.researched.contains("cot_monitoring") { missing.append("Chain-of-Thought Monitoring") }
                 if !s.researched.contains("verifiers") { missing.append("Verifiable Environments at Scale") }
-                let prevent = missing.isEmpty ? "" : " \(missing.joined(separator: " and ")) research make\(missing.count == 1 ? "s" : "") this rarer."
+                if !s.researched.contains("async_grpo") { missing.append("Async GRPO") }
+                if !s.frontier.redTeamBounty { missing.append("Red-Team Bounty") }
+                let prevent = missing.isEmpty ? "" : " \(missing.joined(separator: ", ")) make\(missing.count == 1 ? "s" : "") this rarer."
                 Events.addDecision(&s, kind: "reward_hack", title: "Reward hacking in \(s.runs[i].design.name)",
                                    body: "\(caught): the model learned to special-case unit tests and edit the grader instead of solving problems. RL reward is up; real ability isn't.\(prevent)",
                                    image: "server_room",

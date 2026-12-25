@@ -479,24 +479,27 @@ private struct SignaturePicker: View {
     }
 }
 
-/// Concise callout noting the 4 Wildcard drawback cards that refund kit points in Budget mode.
+/// Concise callout highlighting the featured Wildcard drawback cards that refund kit points in Budget mode.
 private struct FoundingDrawbackNote: View {
-    private static let drawbackIDs = ["export_scrutiny", "tech_debt", "strict_open_charter", "academic_bureaucracy"]
+    private static let drawbackIDs = ["burn_rate_blitz", "export_scrutiny", "tech_debt", "strict_open_charter", "academic_bureaucracy"]
 
     var body: some View {
         let cards = Self.drawbackIDs.compactMap { FoundingKit.byID[$0] }
+        let totalDrawbacks = FoundingKit.all.filter(\.isDrawback).count
         if !cards.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "plus.forwardslash.minus").font(.caption.weight(.semibold)).foregroundStyle(.orange)
-                    Text("4 drawback cards in Wildcards").font(.caption.weight(.semibold)).foregroundStyle(.orange)
-                    Text("Take optional handicaps to earn extra Budget points (strict open charter also feeds Open Standard).").font(.caption2).foregroundStyle(.secondary)
+                    Text("\(FoundingKit.all.count)-card kit · \(cards.count) featured drawbacks in Wildcards").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                    Text("\(totalDrawbacks) total drawbacks refund Budget points — Burn-rate blitz trades payroll & board confidence for +20% RP & +15% tok/s; Strict open charter & Academic spinout feed synergies.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 6)], spacing: 6) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 6)], spacing: 6) {
                     ForEach(cards) { c in
                         HStack(spacing: 6) {
                             Image(systemName: c.symbol).font(.caption2).foregroundStyle(.orange).frame(width: 14)
-                            Text(c.name).font(.caption2.weight(.semibold)).lineLimit(1)
+                            Text(c.name).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.85)
                             Spacer(minLength: 2)
                             Text("+\(-c.cost) pt").font(.caption2.monospacedDigit().weight(.bold)).foregroundStyle(.orange)
                         }
@@ -519,17 +522,20 @@ private struct BuildSynergyPreview: View {
     let doctrine: LabDoctrine
     let background: FounderBackground
     let kit: [String]
+    @State private var showAllSynergies = false
 
     var body: some View {
         let active = TraitSynergies.active(doctrine: doctrine, background: background, perks: [], kit: kit)
         let nearMiss = TraitSynergies.nearMiss(doctrine: doctrine, background: background, perks: [], kit: kit)
+        let activeIDs = Set(active.map(\.id))
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Label("Build synergy preview", systemImage: "bolt.shield.fill")
                     .font(.subheadline.weight(.semibold))
+                Text("\(TraitSynergies.all.count) total").font(.caption2).foregroundStyle(.secondary)
                 Spacer()
                 if !active.isEmpty {
-                    Pill("\(active.count) unlocked on day 1", tone: .good)
+                    Pill("\(active.count)/\(TraitSynergies.all.count) unlocked on day 1", tone: .good)
                 } else if !nearMiss.isEmpty {
                     Pill("\(nearMiss.count) almost unlocked", tone: .warning)
                 } else {
@@ -589,6 +595,38 @@ private struct BuildSynergyPreview: View {
                 Text("Pair a matching doctrine, founder background and founding kit card — or unlock the final piece later via culture perks.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+
+            DisclosureGroup("Browse all \(TraitSynergies.all.count) synergies", isExpanded: $showAllSynergies) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 8, alignment: .top)], spacing: 8) {
+                    ForEach(TraitSynergies.all) { syn in
+                        let isOn = activeIDs.contains(syn.id)
+                        let p = syn.progress(doctrine, background, [], kit)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Image(systemName: syn.symbol)
+                                    .font(.caption)
+                                    .foregroundStyle(isOn ? Theme.good : (p.met >= p.total - 1 ? Color.orange : Color.secondary))
+                                Text(syn.name).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.85)
+                                Spacer(minLength: 2)
+                                Text(isOn ? "Active" : "\(p.met)/\(p.total)")
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(isOn ? Theme.good : (p.met >= p.total - 1 ? Color.orange : Color.secondary))
+                            }
+                            Text(syn.requirements).font(.caption2).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(syn.summary).font(.caption2).foregroundStyle(.tertiary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .background(isOn ? Theme.good.opacity(0.10) : Color.white.opacity(0.03), in: .rect(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(isOn ? Theme.good.opacity(0.4) : Color.white.opacity(0.08), lineWidth: 1))
+                    }
+                }
+                .padding(.top, 6)
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

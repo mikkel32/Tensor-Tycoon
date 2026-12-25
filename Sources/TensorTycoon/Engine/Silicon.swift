@@ -45,7 +45,13 @@ enum Silicon {
             .max { $0.bf16 < $1.bf16 } ?? HardwareCatalog.h100
     }
 
+    /// Custom silicon co-design kernel bonus (read-only/additive readout; see `SemiWorld.coDesignBonus`).
+    static func coDesignBonus(_ s: GameState) -> (mfuPts: Double, tpsMult: Double, qualifiedCount: Int) {
+        SemiWorld.coDesignBonus(s)
+    }
+
     static func daily(_ s: inout GameState) {
+        SemiWorld.syncWafersTotal(&s)
         for i in s.chipProjects.indices where !s.chipProjects[i].done {
             let p = s.chipProjects[i]
             let perDay = p.budget / max(1, totalDays(p, s))

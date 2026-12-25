@@ -271,8 +271,13 @@ extension GameState {
         if d.optimizer == .muon && !b.has(.muon) { return "Research the Muon optimizer first." }
         if d.optimizer == .muon2 && !b.has(.muon2) { return "Research the Muon² optimizer first." }
         if d.optimizer == .shampoo && !b.has(.shampoo) { return "Research second-order preconditioning first." }
+        if d.optimizer == .normuon && !researched.contains("normuon") { return "Research NorMuon first." }
+        if d.optimizer == .scion && !researched.contains("scion_opt") { return "Research Scion first." }
         if d.attention == .gqa && !b.has(.gqa) { return "Research grouped-query attention first." }
         if d.attention == .mla && !b.has(.mla) { return "Research multi-head latent attention first." }
+        if d.attention == .sparse && !researched.contains("sparse_attention") { return "Research Native Sparse Attention (NSA/DSA) first." }
+        if d.attention == .linear && !researched.contains("linear_attention") { return "Research linear delta-rule attention first." }
+        if d.attention == .dualPath && !researched.contains("dual_path_attention") { return "Research Dual-Path hybrid attention first." }
         if d.mixer == .hybrid && !b.has(.ssmHybrid) { return "Research hybrid SSM architectures first." }
         if d.mixer == .diffusion && !b.has(.diffusionLM) { return "Diffusion LMs need your lab's unique breakthrough." }
         if d.mixer == .alien && alienArchs.isEmpty { return "Your agents haven't found an alien architecture yet (Agent Swarms → alien architecture search)." }

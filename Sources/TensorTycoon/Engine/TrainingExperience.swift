@@ -262,6 +262,7 @@ enum TrainingExperience {
         // 3.4: the same shape and KV cache the serving simulation uses (Physics.shape, Physics.kvBytesPerToken).
         let sh = Physics.shape(d)
         let l = sh.layers, dModel = sh.dModel, heads = sh.heads, kv = sh.kvHeads, latent = sh.latent
+        let attnLayers = sh.attentionLayers, ssm = sh.ssmLayers
         let attNote: String
         switch d.attention {
         case .mha:
@@ -270,8 +271,17 @@ enum TrainingExperience {
             attNote = "\(heads) query heads share \(kv) key/value heads: a \(max(1, heads / max(1, kv)))× smaller KV cache."
         case .mla:
             attNote = "Keys and values compressed into a \(latent)-wide latent: a KV cache a few percent of multi-head's."
+        case .sparse:
+            attNote = "Native/DeepSeek Sparse Attention (NSA/DSA): \(kv) grouped KV heads with learned top-k block routing cut long-context FLOPs and KV reads."
+        case .linear:
+            attNote = d.mixer == .hybrid
+                ? "Delta-rule linear attention over a hybrid state-space backbone: \(attnLayers) attention layer\(attnLayers == 1 ? "" : "s") keep KV near-constant at long context."
+                : "Delta-rule linear attention: \(ssm) recurrent layers and \(attnLayers) full-attention layer\(attnLayers == 1 ? "" : "s") keep the KV cache near-constant at long context."
+        case .dualPath:
+            attNote = d.mixer == .hybrid
+                ? "Dual-path hybrid over a state-space backbone: \(attnLayers) exact sparse global layer\(attnLayers == 1 ? "" : "s") pair sharp needle recall with tiny KV."
+                : "Dual-path hybrid: \(ssm) fast linear local layers paired with \(attnLayers) exact sparse global layer\(attnLayers == 1 ? "" : "s") for sharp needle recall and tiny KV."
         }
-        let attnLayers = sh.attentionLayers, ssm = sh.ssmLayers
         let mixNote: String
         switch d.mixer {
         case .transformer: mixNote = "Standard decoder-only transformer."

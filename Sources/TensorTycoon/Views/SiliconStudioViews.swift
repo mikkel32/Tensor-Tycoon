@@ -783,11 +783,13 @@ struct YieldCurveChart: View, Equatable {
     let wafersDone: Double
     let yearBucket: Int
     let defectScale: Double
+    var maturityFactor: Double = 1.0
 
     static func == (a: YieldCurveChart, b: YieldCurveChart) -> Bool {
         a.nodeID == b.nodeID && a.dieID == b.dieID && a.foundryID == b.foundryID
             && a.yearBucket == b.yearBucket && Int(a.wafersDone / 500) == Int(b.wafersDone / 500)
             && abs(a.defectScale - b.defectScale) < 0.01
+            && abs(a.maturityFactor - b.maturityFactor) < 0.005
     }
 
     var body: some View {
@@ -795,23 +797,26 @@ struct YieldCurveChart: View, Equatable {
         let f = SemiCatalog.foundryByID[foundryID] ?? SemiCatalog.foundries[0]
         let die = SemiCatalog.die(dieID)
         let ind = Semis.industryD0(n, Double(yearBucket) / 4.0)
+        let matF = clamp(maturityFactor, 0.82, 1.05)
         let maxW = max(60_000.0, (wafersDone * 1.3 / 10_000).rounded(.up) * 10_000)
         let pts: [(w: Double, goodPct: Double)] = (0...16).map { i in
             let w = maxW * Double(i) / 16.0
             let learn = 1 + exp(-w / 15_000)
             let d0 = ind * f.d0Factor * learn * defectScale
-            let y = Semis.yield(d0: d0, area: die.area, wafersDone: w, why: "")
-            return (w / 1000.0, y.good * 100.0)
+            let rawGood = Semis.yield(d0: d0, area: die.area, wafersDone: w, why: "").good
+            let yGood = clamp(rawGood * matF, 0, 0.99)
+            return (w / 1000.0, yGood * 100.0)
         }
         let curLearn = 1 + exp(-wafersDone / 15_000)
         let curD0 = ind * f.d0Factor * curLearn * defectScale
-        let curY = Semis.yield(d0: curD0, area: die.area, wafersDone: wafersDone, why: "").good * 100.0
+        let curRaw = Semis.yield(d0: curD0, area: die.area, wafersDone: wafersDone, why: "").good
+        let curY = clamp(curRaw * matF, 0, 0.99) * 100.0
 
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("Yield learning curve (\(n.short) · \(f.name))").font(.caption.weight(.semibold))
                 Spacer()
-                Text("Now: \(Fmt.pct(curY / 100, decimals: 0)) at \(Fmt.count(wafersDone)) wafers").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                Text("Now: \(Fmt.pct(curY / 100, decimals: 0)) at \(Fmt.count(wafersDone)) wafers · ×\(Fmt.trim(matF, 2)) maturity").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
             }
             Chart {
                 ForEach(Array(pts.enumerated()), id: \.offset) { _, pt in
@@ -836,8 +841,152 @@ struct YieldCurveChart: View, Equatable {
                 }
             }
             .frame(height: 140)
-            .accessibilityLabel("Yield learning curve for \(n.short) at \(f.name), currently \(Fmt.pct(curY / 100, decimals: 0)) at \(Fmt.count(wafersDone)) wafers")
+            .accessibilityLabel("Yield learning curve for \(n.short) at \(f.name), currently \(Fmt.pct(curY / 100, decimals: 0)) at \(Fmt.count(wafersDone)) wafers, maturity \(Fmt.trim(matF, 2)) times")
         }
         .padding(.top, 4)
+    }
+}
+
+// MARK: - 4.1: Foundry Yield Maturity, Co-Design Kernel Bonus & Hyperscaler Bin SLA Summary
+
+struct CoDesignBonusBadge: View, Equatable {
+    let mfuPts: Double
+    let tpsMult: Double
+    let qualifiedCount: Int
+
+    var body: some View {
+        let active = qualifiedCount > 0
+        let tpsPct = Int(((tpsMult - 1.0) * 100).rounded())
+        let label = active
+            ? "Co-design: +\(Fmt.trim(mfuPts, 1)) pts MFU · +\(tpsPct)% TPS (\(Fmt.plural(qualifiedCount, "qual. design")))"
+            : "Co-design: qualify 1 chip (+0.8 pts MFU, +4% TPS)"
+        Pill(text: label, color: active ? Color.indigo : Color.secondary, symbol: active ? "sparkles" : "cpu")
+            .help("Custom silicon co-design kernel bonus (read-only additive readout): 1 qualified → +0.8 pts MFU, +4% TPS; 2 → +1.5 pts, +7%; 3+ → +2.2 pts, +10%.")
+    }
+}
+
+struct FoundryYieldMaturityCard: View {
+    let state: GameState
+
+    private func stageColor(_ stage: String) -> Color {
+        switch stage {
+        case "Golden Yield": return Color.purple
+        case "Mature": return Color.green
+        case "Learning": return Color.blue
+        case "Ramp-Up": return Color.teal
+        default: return Color.orange
+        }
+    }
+
+    var body: some View {
+        let s = state
+        let wafers = SemiWorld.observedWafers(s)
+        let mat = SemiWorld.yieldMaturity(s)
+        let progress = SemiWorld.yieldMaturityProgress(s)
+        let co = SemiWorld.coDesignBonus(s)
+        let isMax = wafers >= 150_000
+        let tint = stageColor(mat.stage)
+        let tpsPct = Int(((co.tpsMult - 1.0) * 100).rounded())
+        Card {
+            CardHeader(title: "Foundry yield learning curve", symbol: "waveform.path.ecg",
+                       subtitle: "Cumulative wafers processed across foundries and owned fabs improve real wafer yield from 0.82× greenfield learning up to 1.05× Golden Yield.") {
+                Pill(text: "\(mat.stage) · \(Fmt.trim(mat.factor, 2))×", color: tint, symbol: isMax ? "crown.fill" : "chart.line.uptrend.xyaxis")
+            }
+            EqualColumns(minWidth: 140, spacing: 10, maxColumns: 4) {
+                MetricTile(label: "Yield multiplier", value: "\(Fmt.trim(mat.factor, 2))×", symbol: "arrow.up.right.circle.fill", tint: tint)
+                MetricTile(label: "Wafers processed", value: Fmt.count(wafers), symbol: "circle.grid.cross.fill")
+                MetricTile(label: "Next milestone", value: isMax ? "Maxed (150K)" : Fmt.count(mat.nextWafers), symbol: "flag.checkered")
+                MetricTile(label: "Co-design kernels", value: co.qualifiedCount > 0 ? "+\(Fmt.trim(co.mfuPts, 1)) pts · +\(tpsPct)%" : "0 qualified", symbol: "sparkles", tint: co.qualifiedCount > 0 ? Color.indigo : Color.secondary)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(isMax ? "Golden Yield unlocked (150K+ wafers)" : "\(Fmt.count(wafers)) / \(Fmt.count(mat.nextWafers)) wafers toward next tier")
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Spacer()
+                    Text(Fmt.pct(progress, decimals: 0)).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(tint)
+                }
+                Meter(value: progress, tint: tint, height: 7)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(SemiWorld.yieldMilestones, id: \.wafers) { ms in
+                            let reached = wafers >= ms.wafers
+                            let active = mat.stage == ms.stage
+                            let color: Color = active ? tint : (reached ? Color.green : Color.secondary)
+                            Pill(text: "\(ms.wafers == 0 ? "0" : Fmt.count(ms.wafers)) · \(Fmt.trim(ms.factor, 2))× \(ms.stage)",
+                                 color: color,
+                                 symbol: reached ? "checkmark.circle.fill" : "circle.dashed")
+                        }
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                CoDesignBonusBadge(mfuPts: co.mfuPts, tpsMult: co.tpsMult, qualifiedCount: co.qualifiedCount).equatable()
+                Spacer()
+                Text("0.82× → 0.90× (5K) → 0.96× (20K) → 1.00× (50K) → 1.05× (150K+)")
+                    .font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
+            }
+        }
+    }
+}
+
+struct BinSLASummaryCard: View {
+    let state: GameState
+
+    private func riskColor(_ risk: String) -> Color {
+        switch risk {
+        case "Healthy": return Color.green
+        case "Tight": return Color.orange
+        case "At Risk": return Color.red
+        default: return Color.secondary
+        }
+    }
+
+    private func riskSymbol(_ risk: String) -> String {
+        switch risk {
+        case "Healthy": return "checkmark.shield.fill"
+        case "Tight": return "exclamationmark.triangle.fill"
+        case "At Risk": return "xmark.shield.fill"
+        default: return "minus.circle"
+        }
+    }
+
+    var body: some View {
+        let rows = SemiWorld.binSLASummary(state)
+        let worst: String = {
+            if rows.contains(where: { $0.risk == "At Risk" }) { return "At Risk" }
+            if rows.contains(where: { $0.risk == "Tight" }) { return "Tight" }
+            if rows.contains(where: { $0.risk == "Healthy" }) { return "Healthy" }
+            return "Idle"
+        }()
+        let headerLabel = worst == "Idle" ? "No active demand" : (worst == "Healthy" ? "SLAs healthy" : (worst == "Tight" ? "Capacity tight" : "SLA at risk"))
+        Card {
+            CardHeader(title: "Hyperscaler bin SLA summary", symbol: "checkmark.shield.fill",
+                       subtitle: "Active customer demand (spot pace + open contract commitments) vs customer-facing daily output across Ultra, Standard, and Lite bins.") {
+                Pill(text: headerLabel, color: riskColor(worst), symbol: riskSymbol(worst))
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(rows) { r in
+                    let color = riskColor(r.risk)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(r.name).font(.callout.weight(.semibold)).frame(width: 72, alignment: .leading)
+                            Text("Out \(Fmt.count(r.outputDay))/d · Dem \(Fmt.count(r.demandDay))/d")
+                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            if r.owed > 0.5 || r.stockSale > 1 {
+                                Text("· stock \(Fmt.count(r.stockSale))\(r.owed > 0.5 ? ", owed \(Fmt.count(r.owed))" : "")")
+                                    .font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
+                            }
+                            Spacer()
+                            Pill(text: r.risk == "Idle" ? "Idle" : "\(r.risk) · \(Fmt.pct(r.fillRate, decimals: 0))",
+                                 color: color,
+                                 symbol: riskSymbol(r.risk))
+                        }
+                        Meter(value: r.risk == "Idle" ? 0 : r.fillRate, tint: color, height: 6)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(r.name) bin SLA: \(r.risk), fill rate \(Fmt.pct(r.fillRate, decimals: 0)), output \(Fmt.count(r.outputDay)) per day vs demand \(Fmt.count(r.demandDay)) per day")
+                }
+            }
+        }
     }
 }

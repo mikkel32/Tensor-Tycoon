@@ -395,60 +395,75 @@ private struct PromotionSheet: View {
 
             Divider()
 
-            Text("Choose a specialization (one-time veteran promotion):").font(.subheadline.weight(.semibold))
-
-            VStack(spacing: 8) {
-                ForEach(choices) { t in
-                    let isCurrent = e.talent == t
-                    let clearsDiva = e.talent == .diva && t != .diva
-                    let traitColor: Color = t == .loyal ? .green : (t == .diva ? .orange : .purple)
-                    Button {
-                        let ok = store.act(clearsDiva ? "Promoted \(e.name) — peer morale drain removed!" : "Promoted \(e.name)") { $0.promote(e.id, to: t) }
-                        if ok { onDismiss() }
-                    } label: {
-                        HStack(alignment: .center, spacing: 12) {
-                            Image(systemName: t.symbol)
-                                .font(.title3)
-                                .foregroundStyle(traitColor)
-                                .frame(width: 30, height: 30)
-                                .background(traitColor.opacity(0.12), in: .rect(cornerRadius: Theme.Radius.chip))
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(t.title).font(.callout.weight(.semibold))
-                                    Pill(text: t.short, color: t == .loyal ? .green : (t == .diva ? .orange : .purple))
-                                    Pill(text: "×\(Fmt.trim(t.multiplier, 2))", color: .secondary)
-                                    if isCurrent {
-                                        Pill("Current", tone: .info)
-                                    } else if clearsDiva {
-                                        Pill(text: "Clears peer drain", color: Theme.good, symbol: "checkmark.circle.fill")
-                                    }
-                                    if t == .diva {
-                                        Pill(text: "Drains peers", color: .orange, symbol: "exclamationmark.triangle.fill")
-                                    }
-                                }
-                                Text(t == .diva ? "\(t.detail) (−2.5 morale/mo per same-role colleague.)" : t.detail)
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(clearsDiva ? Theme.good.opacity(0.05) : Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
-                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(isCurrent ? Color.blue.opacity(0.45) : (clearsDiva ? Theme.good.opacity(0.3) : Theme.hairline), lineWidth: 1))
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .help(clearsDiva
-                          ? "Promote to \(t.title): stops Brilliant Diva peer drain and boosts skill +3, salary +20%, morale +15."
-                          : "Promote to \(t.title): \(t.detail)")
-                    .accessibilityLabel("Promote \(e.name) to \(t.title). \(t.short)\(clearsDiva ? ". Removes peer morale drain" : "")")
-                }
+            HStack(alignment: .firstTextBaseline) {
+                Text("Choose a specialization (one-time veteran promotion):").font(.subheadline.weight(.semibold))
+                Spacer()
+                Pill(text: "\(choices.count) of \(TalentTrait.allCases.count) traits", color: .secondary)
             }
+
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(choices) { t in
+                        let isCurrent = e.talent == t
+                        let clearsDiva = e.talent == .diva && t != .diva
+                        let isPrimary = t == TalentTrait.specialty(e.role)
+                        let isSecondary = TalentTrait.secondarySpecialties(e.role).contains(t)
+                        let traitColor: Color = t == .loyal ? Color.green : (t == .diva ? Color.orange : Color.purple)
+                        Button {
+                            let ok = store.act(clearsDiva ? "Promoted \(e.name) — peer morale drain removed!" : "Promoted \(e.name)") { $0.promote(e.id, to: t) }
+                            if ok { onDismiss() }
+                        } label: {
+                            HStack(alignment: .center, spacing: 12) {
+                                Image(systemName: t.symbol)
+                                    .font(.title3)
+                                    .foregroundStyle(traitColor)
+                                    .frame(width: 30, height: 30)
+                                    .background(traitColor.opacity(0.12), in: .rect(cornerRadius: Theme.Radius.chip))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(t.title).font(.callout.weight(.semibold))
+                                        Pill(text: t.short, color: traitColor)
+                                        Pill(text: "×\(Fmt.trim(t.multiplier, 2))", color: .secondary)
+                                        if isPrimary {
+                                            Pill(text: "Primary", color: Theme.roleColor(e.role))
+                                        } else if isSecondary {
+                                            Pill(text: "Specialty", color: .indigo)
+                                        }
+                                        if isCurrent {
+                                            Pill("Current", tone: .info)
+                                        } else if clearsDiva {
+                                            Pill(text: "Clears peer drain", color: Theme.good, symbol: "checkmark.circle.fill")
+                                        }
+                                        if t == .diva {
+                                            Pill(text: "Drains peers", color: .orange, symbol: "exclamationmark.triangle.fill")
+                                        }
+                                    }
+                                    Text(t == .diva ? "\(t.detail) (−2.5 morale/mo per same-role colleague.)" : t.detail)
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(clearsDiva ? Theme.good.opacity(0.05) : Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
+                            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(isCurrent ? Color.blue.opacity(0.45) : (clearsDiva ? Theme.good.opacity(0.3) : Theme.hairline), lineWidth: 1))
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .help(clearsDiva
+                              ? "Promote to \(t.title): stops Brilliant Diva peer drain and boosts skill +3, salary +20%, morale +15."
+                              : "Promote to \(t.title): \(t.detail)")
+                        .accessibilityLabel("Promote \(e.name) to \(t.title). \(t.short)\(clearsDiva ? ". Removes peer morale drain" : "")")
+                    }
+                }
+                .padding(.trailing, 4)
+            }
+            .frame(maxHeight: 440)
         }
         .padding(20)
-        .frame(minWidth: 480, idealWidth: 560)
+        .frame(minWidth: 520, idealWidth: 620, maxHeight: 680)
     }
 }

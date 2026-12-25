@@ -32,12 +32,13 @@ enum Breakthroughs {
         "x_lattice_optimizer": .legendary, "x_world_sim": .legendary, "x_quantum_routing": .legendary,
         "x_neuromorphic": .legendary, "x_holographic": .legendary, "x_recursive_distill": .legendary,
         "x_energy_reasoning": .legendary, "x_alphaevolve": .legendary, "x_latent_reasoning": .legendary,
-        "x_self_patching_kernel": .legendary,
+        "x_self_patching_kernel": .legendary, "x_causal_world_graph": .legendary, "x_analog_attn": .legendary,
         "x_diffusion_lm": .epic, "x_looped_depth": .epic, "x_absolute_zero": .epic, "x_titans": .epic,
         "x_persona_societies": .epic, "x_oracle_data": .epic, "x_photonic": .epic, "x_thermodynamic": .epic,
         "x_retro": .epic, "x_learned_optimizers": .epic, "x_infinite_context": .epic, "x_memory_layers": .epic,
         "x_grokking": .epic, "x_dreamer": .epic, "x_self_rewarding": .epic, "x_evolved_nas": .epic,
         "x_manifold_muon": .epic, "x_miras_memory": .epic, "x_polar_kv": .epic,
+        "x_zero_copy_kv": .epic, "x_reversible_grad": .epic,
     ]
 
     static func rarity(_ id: String) -> Rarity { rarity[id] ?? .rare }
@@ -139,6 +140,18 @@ enum Breakthroughs {
         Fusion(id: "fusion:holographic_kv", name: "Holographic Serving Mesh", a: "x_holographic", b: "x_polar_kv",
                effects: [.kvMemory(0.25), .throughput(0.35), .tps(0.30)],
                blurb: "Weights stored as interference patterns paired with sub-2-bit polar KV caches: frontier models fit inside a fraction of a rack."),
+        Fusion(id: "fusion:fabric_flash", name: "Fabric-Scale Flash Pool", a: "x_zero_copy_kv", b: "x_photonic",
+               effects: [.kvMemory(0.25), .scaleOut(0.25), .tps(0.35)],
+               blurb: "Co-packaged optics turn every rack's HBM and SRAM into one zero-copy KV pool. Million-token requests bounce freely across the cluster."),
+        Fusion(id: "fusion:infinite_depth_mem", name: "Invertible Depth Scaling", a: "x_reversible_grad", b: "x_looped_depth",
+               effects: [.algo(0.08), .mfu(0.05), .skill(.reasoning, 0.10)],
+               blurb: "Reversible blocks erase the activation bill of looped recurrence: train arbitrarily deep reasoning chains inside fixed VRAM."),
+        Fusion(id: "fusion:counterfactual_agents", name: "Counterfactual Mind Graphs", a: "x_causal_world_graph", b: "x_absolute_zero",
+               effects: [.rl(0.14), .agentRL(0.18), .skill(.reasoning, 0.10)],
+               blurb: "Self-play agents propose interventions on a learned causal graph and solve the counterfactuals they invent — genuine scientific curiosity in silicon."),
+        Fusion(id: "fusion:kirchhoff_spiking", name: "Kirchhoff Spiking Substrate", a: "x_analog_attn", b: "x_neuromorphic",
+               effects: [.throughput(0.85), .tps(0.50), .kvMemory(0.15)],
+               blurb: "Resistive crossbars settle dense attention in one voltage pulse while spiking cores skip quiet neurons — frontier serving at a whisper of power."),
     ]
 
     static let fusionByID: [String: Fusion] = Dictionary(uniqueKeysWithValues: fusions.map { ($0.id, $0) })

@@ -1,9 +1,317 @@
 import Foundation
 
 /// The board of directors: its confidence follows growth, your place against the frontier and runway, and prices your
-/// rounds. 3.10: it no longer sets goals to chase. Below 50% ownership a board that has lost confidence can move to
-/// replace you.
+/// rounds. 4.1: also offers optional 90-day stretch goals (quarterly board directives) you can voluntarily accept.
+/// Below 50% ownership a board that has lost confidence can move to replace you.
+struct BoardDirectiveDef: Identifiable, Sendable {
+    let id: String
+    let title: String
+    let blurb: String
+    let symbol: String
+    let cpReward: Int
+    let confidenceReward: Double
+    let brandReward: Double
+    let cloudCreditsReward: Double
+    let valuationBumpPct: Double
+    let durationDays: Int
+
+    var rewardPills: [String] {
+        var out: [String] = []
+        if cpReward > 0 { out.append("+\(cpReward) CP") }
+        if confidenceReward > 0 { out.append("+\(Fmt.trim(confidenceReward, 1)) conf") }
+        if valuationBumpPct > 0 { out.append("+\(Int((valuationBumpPct * 100).rounded()))% val") }
+        if cloudCreditsReward > 0 { out.append("+\(Fmt.money(cloudCreditsReward, decimals: 0)) credits") }
+        if brandReward > 0 { out.append("+\(Fmt.trim(brandReward, 1)) brand") }
+        return out
+    }
+}
+
 enum Board {
+    // MARK: Opt-in quarterly board directives
+
+    static let directiveDurationDays = 90
+
+    static let directives: [BoardDirectiveDef] = [
+        BoardDirectiveDef(
+            id: "dir_rev30",
+            title: "Revenue Surge +30%",
+            blurb: "Grow annualised recurring revenue by 30% within 90 days (or reach $120K/yr if pre-revenue).",
+            symbol: "chart.line.uptrend.xyaxis",
+            cpReward: 1,
+            confidenceReward: 3,
+            brandReward: 0,
+            cloudCreditsReward: 0,
+            valuationBumpPct: 0.02,
+            durationDays: directiveDurationDays
+        ),
+        BoardDirectiveDef(
+            id: "dir_rp_double",
+            title: "Research Velocity +35%",
+            blurb: "Lift daily research output by 35% via hires, compute, or open-science momentum.",
+            symbol: "bolt.fill",
+            cpReward: 1,
+            confidenceReward: 2,
+            brandReward: 0,
+            cloudCreditsReward: 0,
+            valuationBumpPct: 0,
+            durationDays: directiveDurationDays
+        ),
+        BoardDirectiveDef(
+            id: "dir_safety5",
+            title: "Safety Posture +5 pts",
+            blurb: "Raise your lab's safety score by 5 points before the quarter ends.",
+            symbol: "checkmark.shield.fill",
+            cpReward: 1,
+            confidenceReward: 4,
+            brandReward: 1,
+            cloudCreditsReward: 0,
+            valuationBumpPct: 0,
+            durationDays: directiveDurationDays
+        ),
+        BoardDirectiveDef(
+            id: "dir_indie_win",
+            title: "Win an Indie/Open Prize",
+            blurb: "Take 1st place in an Indie & Efficiency Track contest or claim a Grand Challenge prize.",
+            symbol: "trophy.fill",
+            cpReward: 1,
+            confidenceReward: 0,
+            brandReward: 0,
+            cloudCreditsReward: 250_000,
+            valuationBumpPct: 0,
+            durationDays: directiveDurationDays
+        ),
+        BoardDirectiveDef(
+            id: "dir_ship_model",
+            title: "Ship a New Frontier/Specialist Model",
+            blurb: "Release a specialist model (coding, reasoning, science, multimodal, or efficient) or one within 0.8 of the frontier.",
+            symbol: "sparkles",
+            cpReward: 1,
+            confidenceReward: 3,
+            brandReward: 1.5,
+            cloudCreditsReward: 0,
+            valuationBumpPct: 0,
+            durationDays: directiveDurationDays
+        ),
+        BoardDirectiveDef(
+            id: "dir_fleet2x",
+            title: "Double Compute H100e",
+            blurb: "Double your active compute fleet in H100-equivalents (owned or rented) within 90 days.",
+            symbol: "cpu.fill",
+            cpReward: 1,
+            confidenceReward: 3,
+            brandReward: 0,
+            cloudCreditsReward: 0,
+            valuationBumpPct: 0,
+            durationDays: directiveDurationDays
+        ),
+    ]
+
+    static let directiveByID: [String: BoardDirectiveDef] = Dictionary(uniqueKeysWithValues: directives.map { ($0.id, $0) })
+
+    static func directive(id: String) -> BoardDirectiveDef? { directiveByID[id] }
+
+    private static func isDirectiveEligible(_ id: String, _ s: GameState) -> Bool {
+        if s.isPublicProgram { return false }
+        switch id {
+        case "dir_safety5":
+            return s.safetyScore <= 95
+        default:
+            return directiveByID[id] != nil
+        }
+    }
+
+    static func directiveMetric(_ id: String, _ s: GameState) -> Double {
+        switch id {
+        case "dir_rev30":
+            return max(0, Economy.runRate(s))
+        case "dir_rp_double":
+            return max(0, Sim.researchRate(s, s.bonuses))
+        case "dir_safety5":
+            return s.safetyScore
+        case "dir_indie_win":
+            return Double(s.indieContestWins + s.challenges.wins + s.challenges.grandPrizes)
+        case "dir_ship_model":
+            return Double(s.releasedModels.filter { m in
+                m.design.objective != .general || m.c >= Macro.frontier(m.releaseDate?.decimalYear ?? s.year) - 0.8
+            }.count)
+        case "dir_fleet2x":
+            return max(0, Economy.h100e(s))
+        default:
+            return 0
+        }
+    }
+
+    private static func computeDirectiveTarget(_ id: String, baseline: Double) -> Double {
+        switch id {
+        case "dir_rev30":
+            return baseline > 0 ? baseline * 1.30 : 120_000
+        case "dir_rp_double":
+            return max(1.0, baseline) * 1.35
+        case "dir_safety5":
+            return min(100, baseline + 5)
+        case "dir_indie_win":
+            return baseline + 1
+        case "dir_ship_model":
+            return baseline + 1
+        case "dir_fleet2x":
+            return baseline > 0 ? baseline * 2.0 : 8.0
+        default:
+            return baseline + 1
+        }
+    }
+
+    static func formatDirectiveValue(_ id: String, _ value: Double) -> String {
+        switch id {
+        case "dir_rev30":
+            return "\(Fmt.money(max(0, value)))/yr"
+        case "dir_rp_double":
+            return "\(Fmt.trim(max(0, value), 1)) RP/d"
+        case "dir_safety5":
+            return "\(Fmt.trim(clamp(value, 0, 100), 1)) pts"
+        case "dir_indie_win":
+            let n = max(0, Int(value.rounded(.down)))
+            return "\(n) win\(n == 1 ? "" : "s")"
+        case "dir_ship_model":
+            let n = max(0, Int(value.rounded(.down)))
+            return "\(n) model\(n == 1 ? "" : "s")"
+        case "dir_fleet2x":
+            return "\(Fmt.count(max(0, value))) H100e"
+        default:
+            return Fmt.trim(value, 1)
+        }
+    }
+
+    static func directiveTargetPreview(_ id: String, _ s: GameState) -> String {
+        let base = directiveMetric(id, s)
+        let target = computeDirectiveTarget(id, baseline: base)
+        switch id {
+        case "dir_indie_win":
+            return "Win 1 prize in 90d"
+        case "dir_ship_model":
+            return "Ship 1 model in 90d"
+        default:
+            return "\(formatDirectiveValue(id, base)) → \(formatDirectiveValue(id, target))"
+        }
+    }
+
+    static func directiveOptions(_ s: GameState) -> [BoardDirectiveDef] {
+        guard !s.isPublicProgram else { return [] }
+        return directives.filter { isDirectiveEligible($0.id, s) }
+    }
+
+    static func acceptDirective(_ s: inout GameState, id: String) -> String? {
+        if s.isPublicProgram { return "Public oversight programmes use Public Missions instead of board directives." }
+        if !s.frontier.boardDirectiveID.isEmpty { return "Finish or abandon your active board directive first." }
+        guard let def = directiveByID[id], isDirectiveEligible(id, s) else { return "That board directive isn't available right now." }
+        let baseline = directiveMetric(id, s)
+        let target = computeDirectiveTarget(id, baseline: baseline)
+        let due = GameCalendar.addDays(s.date, def.durationDays)
+        s.frontier.boardDirectiveID = def.id
+        s.frontier.boardDirectiveTitle = def.title
+        s.frontier.boardDirectiveDue = due
+        s.frontier.boardDirectiveBaseline = baseline
+        s.frontier.boardDirectiveTarget = target
+        Sim.news(&s, "Board directive accepted: \(def.title)",
+                 "90-day stretch goal due \(due.gameShort) (\(directiveTargetPreview(def.id, s))). Rewards: \(def.rewardPills.joined(separator: ", ")).",
+                 .company, image: "biz_boardroom", good: true)
+        return nil
+    }
+
+    static func directiveProgress(_ s: GameState) -> (current: Double, target: Double, frac: Double, daysLeft: Int)? {
+        let id = s.frontier.boardDirectiveID
+        guard !id.isEmpty, let due = s.frontier.boardDirectiveDue else { return nil }
+        let current = directiveMetric(id, s)
+        let baseline = s.frontier.boardDirectiveBaseline
+        let target = s.frontier.boardDirectiveTarget
+        let span = target - baseline
+        let frac = span > 0 ? clamp((current - baseline) / span, 0, 1) : (current >= target ? 1 : 0)
+        let daysLeft = max(0, GameCalendar.daysBetween(s.date, due))
+        return (current, target, frac, daysLeft)
+    }
+
+    static func directiveProgressLabels(_ s: GameState) -> (current: String, target: String)? {
+        let id = s.frontier.boardDirectiveID
+        guard let prog = directiveProgress(s) else { return nil }
+        switch id {
+        case "dir_indie_win":
+            let gained = max(0, Int((prog.current - s.frontier.boardDirectiveBaseline).rounded(.down)))
+            let clamped = min(gained, 1)
+            return ("\(clamped) win\(clamped == 1 ? "" : "s")", "1 win")
+        case "dir_ship_model":
+            let gained = max(0, Int((prog.current - s.frontier.boardDirectiveBaseline).rounded(.down)))
+            let clamped = min(gained, 1)
+            return ("\(clamped) model\(clamped == 1 ? "" : "s")", "1 model")
+        default:
+            return (formatDirectiveValue(id, prog.current), formatDirectiveValue(id, prog.target))
+        }
+    }
+
+    static func abandonDirective(_ s: inout GameState) {
+        guard !s.frontier.boardDirectiveID.isEmpty else { return }
+        let title = s.frontier.boardDirectiveTitle.isEmpty ? "Board directive" : s.frontier.boardDirectiveTitle
+        clearDirective(&s)
+        Sim.news(&s, "Board directive dropped: \(title)",
+                 "You stepped back from this optional 90-day stretch goal. No penalty applied.",
+                 .company, image: "biz_boardroom")
+    }
+
+    private static func clearDirective(_ s: inout GameState) {
+        s.frontier.boardDirectiveID = ""
+        s.frontier.boardDirectiveTitle = ""
+        s.frontier.boardDirectiveDue = nil
+        s.frontier.boardDirectiveBaseline = 0
+        s.frontier.boardDirectiveTarget = 0
+    }
+
+    static func checkDirective(_ s: inout GameState) {
+        guard !s.isPublicProgram,
+              !s.frontier.boardDirectiveID.isEmpty,
+              let due = s.frontier.boardDirectiveDue else { return }
+        let id = s.frontier.boardDirectiveID
+        let def = directiveByID[id]
+        let title = def?.title ?? s.frontier.boardDirectiveTitle
+        let current = directiveMetric(id, s)
+        let target = s.frontier.boardDirectiveTarget
+        if current >= target {
+            let labels = directiveProgressLabels(s)
+            clearDirective(&s)
+            s.frontier.boardDirectivesDone += 1
+            if let def {
+                if def.cpReward > 0 { s.culturePoints += def.cpReward }
+                if def.confidenceReward > 0 { s.boardConfidence = clamp(s.boardConfidence + def.confidenceReward, 0, 100) }
+                if def.brandReward > 0 { s.brand = min(100, s.brand + def.brandReward) }
+                if def.valuationBumpPct > 0 {
+                    if s.isPublic {
+                        s.sharePrice = max(0.5, s.sharePrice * (1 + def.valuationBumpPct))
+                        s.valuation = s.sharePrice * s.totalShares
+                    } else {
+                        s.valuation *= (1 + def.valuationBumpPct)
+                    }
+                }
+                if def.cloudCreditsReward > 0 {
+                    People.awardStartupCredits(&s, amount: def.cloudCreditsReward, reason: "Quarterly board directive completed: \(def.title).")
+                }
+            } else {
+                s.culturePoints += 1
+            }
+            let rewardText = def?.rewardPills.joined(separator: ", ") ?? "+1 CP"
+            let progressText = labels.map { " (\($0.current) / \($0.target))" } ?? ""
+            Sim.news(&s, "Board directive hit: \(title)!",
+                     "You delivered on your optional 90-day stretch goal\(progressText). Rewards: \(rewardText). Total completed: \(s.frontier.boardDirectivesDone).",
+                     .company, image: "biz_boardroom", important: true, good: true)
+            return
+        }
+        if s.date >= due {
+            let labels = directiveProgressLabels(s)
+            clearDirective(&s)
+            s.boardConfidence = clamp(s.boardConfidence - 1, 0, 100)
+            let progressText = labels.map { " Finished at \($0.current) of \($0.target)." } ?? ""
+            Sim.news(&s, "Board directive missed: \(title)",
+                     "The optional 90-day stretch goal expired short of target.\(progressText) Gentle confidence −1 — no other penalty.",
+                     .company, image: "biz_boardroom", good: false)
+        }
+    }
+
     // MARK: Confidence
 
     /// Fundraising price multiplier from board and investor confidence (0.85–1.15).
@@ -75,6 +383,7 @@ enum Board {
         }
         let target = confidenceTarget(s)
         s.boardConfidence = clamp(s.boardConfidence + (target - s.boardConfidence) * 0.08 + t.confidence, 0, 100)
+        checkDirective(&s)
         if s.boardConfidence >= 80 { Achievements.unlock(&s, "board_favorite") }
         ousterCheck(&s)
     }

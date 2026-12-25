@@ -34,6 +34,10 @@ struct StrategyView: View {
                 highlightedBranch = branch
             }
 
+            if !s.isPublicProgram {
+                BoardDirectiveCard(state: s)
+            }
+
             CardGrid(minWidth: 340, maxColumns: 3) {
                 Card {
                     CardHeader("Doctrine", symbol: s.doctrine.symbol, subtitle: s.doctrine.tagline)
@@ -380,6 +384,180 @@ private struct BuildSynergyCard: View {
                 Text("\(TraitSynergies.all.count) synergies available — pair a matching doctrine, background, culture perks and founding kit cards to unlock them.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+private struct BoardDirectiveCard: View {
+    @Environment(GameStore.self) private var store
+    let state: GameState
+    @State private var confirmAbandon = false
+
+    var body: some View {
+        let s = state
+        let doneCount = s.frontier.boardDirectivesDone
+        let badgeColor: Color = doneCount > 0 ? Color.green : Color.secondary
+        let badgeSymbol = doneCount > 0 ? "checkmark.seal.fill" : "flag"
+
+        Card {
+            CardHeader(
+                title: "Quarterly board directive",
+                symbol: "scope",
+                subtitle: "Optional 90-day stretch goals you choose. No harsh miss penalty — only a gentle −1 confidence."
+            ) {
+                Pill(text: "\(Fmt.int(doneCount)) done", color: badgeColor, symbol: badgeSymbol)
+                    .help("Total optional quarterly board directives completed in this run.")
+            }
+
+            if !s.frontier.boardDirectiveID.isEmpty,
+               let prog = Board.directiveProgress(s),
+               let labels = Board.directiveProgressLabels(s) {
+                let def = Board.directive(id: s.frontier.boardDirectiveID)
+                let hit = prog.frac >= 1.0
+                let urgent = !hit && prog.daysLeft <= 15
+                let tint: Color = hit ? Color.green : (urgent ? Color.orange : Color.accentColor)
+                let daysPillColor: Color = hit ? Color.green : (urgent ? Color.orange : Color.blue)
+                let daysText = hit ? "Hit — settles month end" : (prog.daysLeft == 0 ? "Due now" : "\(prog.daysLeft)d left")
+                let daysSymbol = hit ? "checkmark.circle.fill" : "clock.fill"
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Image(systemName: def?.symbol ?? "scope")
+                            .font(.title3)
+                            .foregroundStyle(tint)
+                            .frame(width: 28, height: 28)
+                            .background(tint.opacity(0.14), in: .rect(cornerRadius: Theme.Radius.control))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(def?.title ?? s.frontier.boardDirectiveTitle)
+                                .font(.callout.weight(.semibold))
+                            if let due = s.frontier.boardDirectiveDue {
+                                Text("Due \(due.gameShort) · baseline \(Board.formatDirectiveValue(s.frontier.boardDirectiveID, s.frontier.boardDirectiveBaseline))")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 6)
+                        Pill(text: daysText, color: daysPillColor, symbol: daysSymbol)
+                    }
+
+                    if let blurb = def?.blurb {
+                        Text(blurb)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text("\(labels.current) / \(labels.target)")
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(hit ? Color.green : Color.primary)
+                            Spacer()
+                            Text("\(Int((prog.frac * 100).rounded()))%")
+                                .font(.caption.monospacedDigit().weight(.bold))
+                                .foregroundStyle(tint)
+                        }
+                        Meter(value: prog.frac, tint: tint, height: 8)
+                    }
+
+                    HStack(alignment: .center, spacing: 8) {
+                        if let pills = def?.rewardPills {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 6)], alignment: .leading, spacing: 6) {
+                                ForEach(pills, id: \.self) { label in
+                                    Pill(text: label, color: .green, symbol: "gift.fill")
+                                }
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        Button {
+                            confirmAbandon = true
+                        } label: {
+                            Label("Abandon", systemImage: "xmark.circle")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(.orange)
+                        .help("Drop this optional directive with no penalty.")
+                    }
+                }
+                .padding(12)
+                .background(tint.opacity(0.06), in: .rect(cornerRadius: Theme.Radius.inset))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(tint.opacity(0.32), lineWidth: 1))
+            } else {
+                let options = Board.directiveOptions(s)
+                if options.isEmpty {
+                    Text("No optional board directives available right now.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 265), spacing: 10, alignment: .top)], spacing: 10) {
+                        ForEach(options) { def in
+                            VStack(alignment: .leading, spacing: 7) {
+                                HStack(spacing: 7) {
+                                    Image(systemName: def.symbol)
+                                        .font(.callout)
+                                        .foregroundStyle(Color.accentColor)
+                                        .frame(width: 24, height: 24)
+                                        .background(Color.accentColor.opacity(0.12), in: .rect(cornerRadius: Theme.Radius.chip))
+                                    Text(def.title)
+                                        .font(.callout.weight(.semibold))
+                                        .lineLimit(2, reservesSpace: true)
+                                    Spacer(minLength: 0)
+                                }
+
+                                Text(def.blurb)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(3, reservesSpace: true)
+
+                                Text(Board.directiveTargetPreview(def.id, s))
+                                    .font(.caption2.monospacedDigit().weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 82), spacing: 4)], alignment: .leading, spacing: 4) {
+                                    ForEach(def.rewardPills, id: \.self) { label in
+                                        Pill(text: label, color: .green)
+                                    }
+                                }
+
+                                Spacer(minLength: 2)
+
+                                Button {
+                                    store.act("Accepted directive: \(def.title)") {
+                                        Board.acceptDirective(&$0, id: def.id)
+                                    }
+                                } label: {
+                                    Label("Accept", systemImage: "flag.fill")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .help("Accept this optional 90-day stretch goal: \(def.title).")
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
+                            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(Theme.hairline, lineWidth: 1))
+                        }
+                    }
+                }
+            }
+        }
+        .confirmationDialog(
+            "Abandon active directive?",
+            isPresented: $confirmAbandon,
+            titleVisibility: .visible
+        ) {
+            Button("Abandon directive", role: .destructive) {
+                store.act("Board directive dropped") {
+                    Board.abandonDirective(&$0)
+                    return nil
+                }
+            }
+            Button("Keep going", role: .cancel) {}
+        } message: {
+            Text("Drops \"\(s.frontier.boardDirectiveTitle)\" with no penalty so you can pick a different 90-day goal.")
         }
     }
 }

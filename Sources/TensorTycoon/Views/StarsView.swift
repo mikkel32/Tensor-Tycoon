@@ -23,9 +23,13 @@ struct StarsPanel: View {
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
-            if !st.profiles.isEmpty || abs(ret) >= 0.005 || st.offer != nil || st.lastRaid != nil {
+            if !st.profiles.isEmpty || abs(ret) >= 0.005 || st.offer != nil || st.lastRaid != nil || People.isRetentionActive(s) {
                 HStack(spacing: 6) {
                     CultureRetentionPill(retention: s.traits.retention)
+                    if People.isRetentionActive(s) {
+                        Pill(text: "Retention −45% (\(People.retentionDaysLeft(s))d)", color: Color.green, symbol: "checkmark.shield.fill")
+                            .help("Active research freedom / equity refresher program multiplies poaching risk by ×0.55 across staff and stars.")
+                    }
                     if loyalCount > 0 {
                         Pill(text: "\(Fmt.int(loyalCount)) poach-proof", color: .green, symbol: "lock.shield.fill")
                             .help("\(Fmt.plural(loyalCount, "star")) with the Loyal trait — immune to poaching rolls and rival bidding wars.")
@@ -45,6 +49,7 @@ struct StarsPanel: View {
                     Spacer(minLength: 0)
                 }
             }
+            RetentionProgramBar(state: s)
             if let o = st.offer {
                 if o.outgoing {
                     OutgoingOfferBanner(offer: o, state: s)
@@ -85,6 +90,65 @@ private func starColor(_ p: StarPersonality) -> Color {
 
 private func initials(_ name: String) -> String {
     name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined()
+}
+
+/// Compact bar/button for the 180-day Research Freedom / Equity Refresher program.
+private struct RetentionProgramBar: View {
+    @Environment(GameStore.self) private var store
+    let state: GameState
+
+    var body: some View {
+        let s = state
+        let active = People.isRetentionActive(s)
+        let daysLeft = People.retentionDaysLeft(s)
+        let cost = People.retentionProgramCost(s)
+        let blocker = People.retentionProgramBlocker(s)
+        let title = s.isPublicProgram ? "Research freedom program" : "Retention & equity refresher"
+        let tint: Color = active ? Color.green : Color.accentColor
+        HStack(alignment: .center, spacing: Theme.Space.m) {
+            Image(systemName: active ? "checkmark.shield.fill" : "shield.lefthalf.filled")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(tint)
+                .frame(width: 24)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(title).font(.callout.weight(.semibold))
+                    if active, let until = s.frontier.retentionBoostUntil {
+                        Pill(text: "\(Fmt.plural(daysLeft, "day")) left", color: Color.green, symbol: "clock.fill")
+                            .help("Poach shield runs until \(until.gameShort).")
+                    }
+                    Pill(text: "Poach risk −45%", color: active ? Color.green : Color.secondary, symbol: "shield.fill")
+                    Pill(text: "+6 morale", color: active ? Color.teal : Color.secondary, symbol: "face.smiling")
+                }
+                Text(active
+                     ? "Team-wide poach shield active (×0.55 risk) across staff and stars\(s.frontier.retentionBoostUntil.map { " until \($0.gameShort)" } ?? ""). Loyal staff remain immune."
+                     : "180-day program across \(Fmt.plural(s.employees.count, "person", "people")): +6 team morale now and −45% poaching risk (×0.55). Loyal staff remain immune.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: Theme.Space.s)
+            if active {
+                VStack(alignment: .trailing, spacing: 4) {
+                    Meter(value: Double(daysLeft) / Double(People.retentionDurationDays), tint: Color.green, height: 6)
+                        .frame(width: 110)
+                    Text("Active").font(.caption2.weight(.semibold)).foregroundStyle(Color.green)
+                }
+            } else {
+                Button("Run (\(Fmt.money(cost)))") {
+                    store.act("Retention program launched") { People.runRetentionProgram(&$0) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(blocker != nil)
+                .help(blocker ?? "Launch the 180-day \(title.lowercased()) for \(Fmt.money(cost)).")
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tint.opacity(0.08), in: .rect(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(tint.opacity(active ? 0.35 : 0.25), lineWidth: 1))
+    }
 }
 
 /// Compact status card when you are actively raiding a rival star and they countered.

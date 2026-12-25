@@ -397,8 +397,12 @@ enum Sim {
         let foundingKitMult = FoundingKit.researchMultiplier(s)
         let swarmRP = s.swarmRPToday
         let rsiRP = s.rsiRPToday
-        let baseTotal = ((founder + people) * computeMult * (1 + bonusRP + masteryRP) + computeFlat)
+        let coreTotal = ((founder + people) * computeMult * (1 + bonusRP + masteryRP) + computeFlat)
             * agility * openCommunity * max(0.5, 1 + traitRP) * max(0.0, 1 - friction)
+        let cohesion = ResearchLab.cohesionBonus(s)
+        let withCohesion = coreTotal * (1.0 + cohesion)
+        let academicRP = ResearchLab.academicRPBonus(s, baseRate: withCohesion)
+        let baseTotal = withCohesion + academicRP
         let grandTotal = baseTotal * foundingKitMult + rsiRP + swarmRP
         return ResearchBreakdown(
             founder: founder,

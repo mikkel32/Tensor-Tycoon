@@ -380,6 +380,8 @@ struct OpenSourceSection: View {
                 Spacer(minLength: 0)
             }
         }
+        ReleaseLicenseCard(state: state)
+        CommunityForkFlywheelStrip(state: state)
         HStack(alignment: .top, spacing: Theme.gap) {
             CommunityEffectsCard(state: state)
             CommunityLogCard(state: state).frame(width: 380)
@@ -388,6 +390,139 @@ struct OpenSourceSection: View {
         CardGrid(minWidth: 380, maxColumns: 2) {
             OpenToolsCard(state: state)
             OpenWeightsCard(state: state)
+        }
+    }
+}
+
+private func releaseLicenseColor(_ lic: ReleaseLicense) -> Color {
+    switch lic {
+    case .apache2: Color.teal
+    case .noncommercial: Color.blue
+    case .enterprise: Color.orange
+    }
+}
+
+struct ReleaseLicenseCard: View {
+    @Environment(GameStore.self) private var store
+    let state: GameState
+
+    var body: some View {
+        let active = OpenSource.activeLicense(state)
+        Card {
+            CardHeader(title: "Open-weights release license",
+                       symbol: "doc.badge.gearshape.fill",
+                       subtitle: "Sets ecosystem growth, rival distillation shield, commercial API conversion and goodwill for open weights") {
+                Pill(text: "Active: \(active.shortTitle)", color: releaseLicenseColor(active), symbol: active.symbol)
+            }
+            CardGrid(minWidth: 230, maxColumns: 3) {
+                ForEach(ReleaseLicense.allCases) { lic in
+                    let selected = lic == active
+                    let tint = releaseLicenseColor(lic)
+                    Button {
+                        store.act("Open-weights license set to \(lic.title)") { $0.setReleaseLicense(lic) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: Theme.Space.s) {
+                            HStack(spacing: Theme.Space.s) {
+                                Image(systemName: lic.symbol)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.white)
+                                    .frame(width: 24, height: 24)
+                                    .background(tint, in: .rect(cornerRadius: Theme.Radius.chip))
+                                    .accessibilityHidden(true)
+                                Text(lic.title)
+                                    .font(.callout.weight(.semibold))
+                                    .foregroundStyle(Color.primary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Spacer(minLength: 0)
+                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selected ? tint : Color.secondary.opacity(0.45))
+                                    .accessibilityHidden(true)
+                            }
+                            Text(lic.summary)
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .multilineTextAlignment(.leading)
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 5) {
+                                    Pill(text: lic.pillGrowth,
+                                         color: lic.communityGrowth >= 1 ? Color.green : Color.orange,
+                                         symbol: "arrow.up.right")
+                                    Pill(text: lic.pillDistill,
+                                         color: lic.distillExposure <= 0.7 ? Color.teal : Color.red,
+                                         symbol: "shield.lefthalf.filled")
+                                }
+                                HStack(spacing: 5) {
+                                    Pill(text: lic.pillAPI,
+                                         color: lic.apiConversion > 1 ? Color.blue : Color.secondary,
+                                         symbol: "dollarsign.arrow.circlepath")
+                                    Pill(text: lic.sentimentSummary,
+                                         color: lic == .apache2 ? Color.pink : (lic == .enterprise ? Color.orange : Color.secondary),
+                                         symbol: lic == .apache2 ? "heart.fill" : (lic == .enterprise ? "exclamationmark.triangle.fill" : "minus.circle"))
+                                }
+                            }
+                        }
+                        .padding(Theme.Space.m)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .background(selected ? tint.opacity(0.11) : Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.tile))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile).strokeBorder(selected ? tint : Theme.hairline, lineWidth: selected ? 1.5 : 0.7))
+                        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.tile))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(lic.title) license\(selected ? ", selected" : "")")
+                    .accessibilityHint("\(lic.pillGrowth), \(lic.pillDistill), \(lic.pillAPI), \(lic.sentimentSummary)")
+                }
+            }
+        }
+    }
+}
+
+struct CommunityForkFlywheelStrip: View {
+    let state: GameState
+
+    var body: some View {
+        let lic = OpenSource.activeLicense(state)
+        let commMult = OpenSource.communityMultiplier(state)
+        let flywheelMult = OpenSource.activeForkMultiplier(state)
+        let qualifying = OpenSource.qualifyingForkModels(state)
+        let targetText = state.researchQueue.first
+            .map { "Feeding into #1 queued research: \(ResearchLab.entryName($0))." }
+            ?? "No project queued — contributed RP banks for your next research."
+        Card {
+            CardHeader(title: "Community fork flywheel",
+                       symbol: "arrow.triangle.branch",
+                       subtitle: "Strong open weights spawn monthly LoRA adapters, quantized GGUFs, inference kernels and eval PRs") {
+                Pill(text: qualifying.isEmpty ? "No active weights" : "\(Fmt.plural(qualifying.count, "active model"))",
+                     color: qualifying.isEmpty ? Color.secondary : Color.teal,
+                     symbol: "cube.box.fill")
+            }
+            KPIRow(minWidth: 160) {
+                MetricTile(label: "Forks spawned",
+                           value: Fmt.int(state.frontier.communityForksCount),
+                           symbol: "arrow.triangle.branch",
+                           tint: Color.teal,
+                           style: .tinted)
+                MetricTile(label: "+RP contributed",
+                           value: "+\(Fmt.count(state.frontier.communityForksRP)) RP",
+                           symbol: "flask.fill",
+                           tint: Color.purple,
+                           style: .tinted)
+                MetricTile(label: "License multiplier",
+                           value: "×\(Fmt.trim(lic.communityGrowth, 2))",
+                           symbol: lic.symbol,
+                           tint: releaseLicenseColor(lic),
+                           style: .boxed)
+                MetricTile(label: "Live flywheel pace",
+                           value: "×\(Fmt.trim(flywheelMult, 2))",
+                           symbol: "speedometer",
+                           tint: flywheelMult >= 1 ? Color.green : Color.orange,
+                           style: .boxed)
+            }
+            Text("\(lic.title) (×\(Fmt.trim(lic.communityGrowth, 2))) × open-community trait (×\(Fmt.trim(commMult, 2))) = ×\(Fmt.trim(flywheelMult, 2)) fork & RP pace. \(targetText)")
+                .font(.caption)
+                .foregroundStyle(Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -401,8 +536,11 @@ struct CommunityEffectsCard: View {
         let lift = OpenSource.ecosystemLift(s)
         let monthGain = max(0.01, (Macro.frontier(s.year + 1) - Macro.frontier(s.year)) / 12)
         let rival = OpenSource.rivalC(s)
+        let lic = OpenSource.activeLicense(s)
         Card {
             CardHeader("What the community does for you", symbol: "sparkles", subtitle: "Updated on the first of each month")
+            row("Release license", "\(lic.title): community ×\(Fmt.trim(lic.communityGrowth, 2)), distillation \(lic.distillShieldSummary), API pull ×\(Fmt.trim(lic.apiConversion, 2)) (\(lic.sentimentSummary))", lic.symbol, releaseLicenseColor(lic))
+            row("Fork flywheel", "\(Fmt.plural(s.frontier.communityForksCount, "fork")) spawned · +\(Fmt.count(s.frontier.communityForksRP)) RP contributed to research at ×\(Fmt.trim(OpenSource.activeForkMultiplier(s), 2)) pace", "arrow.triangle.branch", Color.teal)
             row("Developer ecosystem", "+\(Fmt.trim(lift, 1)) points toward its target (now \(Int(s.marketMoves.devEcosystem.rounded()))/100: API demand +\(Fmt.trim((Launches.ecosystemFactor(s) - 1) * 100, 1))%)", "chevron.left.forwardslash.chevron.right", .green)
             row("Standing", "Researchers +\(Fmt.trim(OpenSource.standing(s, .researchers), 1)), developers +\(Fmt.trim(OpenSource.standing(s, .developers), 1)) on the World page; better candidates follow researchers", "person.2.fill", .blue)
             row("Recruiting", "\(Fmt.plural(s.challenges.contributorHires, "top contributor")) applied so far; more contributors, more applications", "person.badge.plus", .blue)
@@ -575,7 +713,9 @@ struct OpenWeightsCard: View {
                                         .controlSize(.small)
                                 }
                             }
-                            Text("~\(Fmt.count(90_000 * q * q * era * 0.25)) stars on day one, heading for ~\(Fmt.count(90_000 * q * q * era)) · "
+                            let lic = OpenSource.activeLicense(state)
+                            let reachMult = lic.communityGrowth * OpenSource.communityMultiplier(state)
+                            Text("~\(Fmt.count(90_000 * q * q * era * reachMult * 0.25)) stars on day one under \(lic.shortTitle), heading for ~\(Fmt.count(90_000 * q * q * era * reachMult)) · "
                                  + (m.c >= frontier - 0.5 ? "near the frontier: rivals build on it and developers flock" : "behind the frontier: a modest community")
                                  + (tier >= .high ? " · above the High danger line: heavy safety scrutiny" : ""))
                                 .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

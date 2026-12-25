@@ -30,6 +30,7 @@ struct DashboardView: View {
             CommandStrip(state: s)
             if Progression.isSmallLab(s) { SmallLabStrip(state: s) }
             OpportunitiesStrip(state: s)
+            FrontierPulseStrip(state: s)
 
             DashboardSection(title: "Needs you", symbol: "exclamationmark.bubble.fill",
                              subtitle: needs.isEmpty ? "Nothing waiting on you" : "\(Fmt.plural(needs.count, "item")) to look at") {
@@ -378,6 +379,114 @@ private struct OpportunitiesStrip: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.control))
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(Theme.hairline, lineWidth: 0.6))
+        }
+    }
+}
+
+/// Quiet, single-line v4.1 strip surfacing live frontier state (Spot multiplier, Active Collab, Board Directive countdown,
+/// Community forks +RP) directly from `s.frontier`. Hidden when none apply.
+private struct FrontierPulseStrip: View {
+    @Environment(GameStore.self) private var store
+    let state: GameState
+
+    var body: some View {
+        let f = state.frontier
+        let showSpot = f.spotMultiplier.isFinite && f.spotMultiplier > 0
+            && (f.spotSellEnabled || abs(f.spotMultiplier - 1.0) >= 0.05 || f.spotRevenueMonth > 0)
+        let showCollab = !f.academicPartnerID.isEmpty
+        let showDirective = !f.boardDirectiveID.isEmpty
+        let showForks = f.communityForksCount > 0 || f.communityForksRP > 0
+
+        if showSpot || showCollab || showDirective || showForks {
+            HStack(spacing: 8) {
+                Label("Frontier", systemImage: "waveform.path.ecg")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if showSpot {
+                            let spotTint: Color = f.spotMultiplier >= 1.45 ? Color.orange
+                                : (f.spotSellEnabled ? Color.green
+                                   : (f.spotMultiplier <= 0.85 ? Color.teal : Color.blue))
+                            let sellingSuffix = f.spotSellEnabled ? " · Selling" : ""
+                            let monthText = f.spotRevenueMonth > 0 ? " · \(Fmt.money(f.spotRevenueMonth)) this month" : ""
+                            let burstText = f.spotBurstCredits > 0 ? " · \(Fmt.money(f.spotBurstCredits)) burst credits" : ""
+                            OpportunityChipButton(
+                                symbol: "bolt.horizontal.circle.fill",
+                                text: "Spot ×\(Fmt.trim(f.spotMultiplier, 2))\(sellingSuffix)",
+                                tint: spotTint,
+                                help: "Live GPU spot exchange multiplier ×\(Fmt.trim(f.spotMultiplier, 2))\(f.spotSellEnabled ? " (selling idle chips active)" : " (spot selling off)")\(monthText)\(burstText). Click to open Compute Fleet."
+                            ) {
+                                store.open(.compute)
+                            }
+                        }
+                        if showCollab {
+                            let partner = Self.partnerLabel(f.academicPartnerID)
+                            let daysLeft = f.academicPartnerUntil.map { max(0, GameCalendar.daysBetween(state.date, $0)) }
+                            let suffix = daysLeft.map { $0 == 0 ? " · ends today" : " · \($0)d" } ?? ""
+                            OpportunityChipButton(
+                                symbol: "graduationcap.fill",
+                                text: "Collab: \(partner)\(suffix)",
+                                tint: Color.teal,
+                                help: "Active academic collaboration with \(partner)\(daysLeft.map { " (\($0) days left)" } ?? ""). Click to open Research."
+                            ) {
+                                store.researchTab = .tree
+                                store.open(.research)
+                            }
+                        }
+                        if showDirective {
+                            let title = f.boardDirectiveTitle.isEmpty ? "Board directive" : f.boardDirectiveTitle
+                            let daysLeft = f.boardDirectiveDue.map { max(0, GameCalendar.daysBetween(state.date, $0)) }
+                            let dueText = daysLeft.map { $0 == 0 ? " · due today" : " · \($0)d left" } ?? ""
+                            let dirTint: Color = (daysLeft ?? 99) <= 14 ? Color.orange : Color.indigo
+                            OpportunityChipButton(
+                                symbol: "target",
+                                text: "\(title)\(dueText)",
+                                tint: dirTint,
+                                help: "Active quarterly board directive: \(title)\(daysLeft.map { " (\($0) days remaining)" } ?? ""). Completed: \(Fmt.int(f.boardDirectivesDone)). Click to open Strategy & Traits."
+                            ) {
+                                store.open(.strategy)
+                            }
+                        }
+                        if showForks {
+                            let lic = Self.licenseLabel(f.releaseLicense)
+                            OpportunityChipButton(
+                                symbol: "arrow.triangle.branch",
+                                text: "\(Fmt.plural(f.communityForksCount, "fork")) · +\(Fmt.count(f.communityForksRP)) RP",
+                                tint: Color.mint,
+                                help: "Open-weights community forks under \(lic): \(Fmt.int(f.communityForksCount)) forks contributing +\(Fmt.count(f.communityForksRP)) RP. Click to open Challenges & Open Source."
+                            ) {
+                                store.open(.challenges)
+                            }
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(Theme.hairline, lineWidth: 0.6))
+        }
+    }
+
+    private static func partnerLabel(_ id: String) -> String {
+        id.split(whereSeparator: { $0 == "_" || $0 == "-" })
+            .map { part in
+                let s = String(part)
+                return s.count <= 3 ? s.uppercased() : s.capitalized
+            }
+            .joined(separator: " ")
+    }
+
+    private static func licenseLabel(_ raw: String) -> String {
+        switch raw {
+        case "apache2": "Apache-2.0"
+        case "noncommercial": "Non-Commercial"
+        case "enterprise": "Enterprise"
+        default: raw
         }
     }
 }

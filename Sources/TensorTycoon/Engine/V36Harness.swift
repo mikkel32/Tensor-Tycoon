@@ -510,8 +510,8 @@ enum V36Harness {
         }
 
         // 4. Traits, Doctrines, Backgrounds, Culture, Synergies, Kits & Talents
-        check(LabDoctrine.allCases.count == 13, "v3.9: LabDoctrine.allCases.count == 13 (got \(LabDoctrine.allCases.count))")
-        check(FounderBackground.choosable.count == 13, "v3.9: FounderBackground.choosable.count == 13 (got \(FounderBackground.choosable.count))")
+        check(LabDoctrine.allCases.count == 15, "v4.1: LabDoctrine.allCases.count == 15 (got \(LabDoctrine.allCases.count))")
+        check(FounderBackground.choosable.count == 15, "v4.1: FounderBackground.choosable.count == 15 (got \(FounderBackground.choosable.count))")
         check(CultureBranch.allCases.count == 9, "v3.9: CultureBranch.allCases.count == 9 (got \(CultureBranch.allCases.count))")
         check(CultureCatalog.all.count == 45, "v3.9: CultureCatalog.all.count == 45 (got \(CultureCatalog.all.count))")
         check(CultureCatalog.byID["r5"]?.cost == 4, "v3.9: flattened tier-5 culture perk cost == 4")
@@ -531,10 +531,10 @@ enum V36Harness {
               "v3.9: respecCultureBranch refunds 5 CP (7 - 2 fee) and increments cultureRespecCount")
 
         let synActive = TraitSynergies.active(doctrine: .open, background: .ossMaintainer, perks: [], kit: ["dev_darling"])
-        check(TraitSynergies.all.count == 8 && synActive.contains(where: { $0.id == "open_standard" }),
-              "v3.9: TraitSynergies.active fires open_standard for .open + .ossMaintainer + dev_darling")
-        check(FoundingKit.all.count == 57, "v3.9: FoundingKit.all.count == 57 (got \(FoundingKit.all.count))")
-        check(TalentTrait.allCases.count == 18, "v3.9: TalentTrait.allCases.count == 18 (got \(TalentTrait.allCases.count))")
+        check(TraitSynergies.all.count == 12 && synActive.contains(where: { $0.id == "open_standard" }),
+              "v4.1: TraitSynergies.all.count == 12 and open_standard active")
+        check(FoundingKit.all.count == 63, "v4.1: FoundingKit.all.count == 63 (got \(FoundingKit.all.count))")
+        check(TalentTrait.allCases.count == 24, "v4.1: TalentTrait.allCases.count == 24 (got \(TalentTrait.allCases.count))")
         check(TalentTrait.promotionChoices(for: .researcher).contains(.loyal),
               "v3.9: promotionChoices(for: .researcher) includes .loyal")
         let divaEmp = Employee(name: "Diva Vet", role: .researcher, skill: 70, salary: 180_000,

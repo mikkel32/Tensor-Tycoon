@@ -5,6 +5,7 @@ enum TalentTrait: String, Codable, CaseIterable, Identifiable, Sendable {
     case visionary, kernelWizard, firefighter, curator, rainmaker, redTeamer, tapeoutVet
     case mentor, loyal, diva, workhorse
     case distiller, rlTuner, ossSteward, fabLiaison, evalAuditor, promptOps, scalingHawk
+    case kernelTuner, safetyFormalist, dataArchitect, yieldVet, gtmCloser, policyStrategist
     var id: String { rawValue }
 
     var title: String {
@@ -27,6 +28,12 @@ enum TalentTrait: String, Codable, CaseIterable, Identifiable, Sendable {
         case .evalAuditor: "Eval Auditor"
         case .promptOps: "Prompt Ops"
         case .scalingHawk: "Scaling Hawk"
+        case .kernelTuner: "Kernel Tuner"
+        case .safetyFormalist: "Safety Formalist"
+        case .dataArchitect: "Data Architect"
+        case .yieldVet: "Yield Veteran"
+        case .gtmCloser: "GTM Closer"
+        case .policyStrategist: "Policy Strategist"
         }
     }
 
@@ -50,6 +57,12 @@ enum TalentTrait: String, Codable, CaseIterable, Identifiable, Sendable {
         case .evalAuditor: "×1.4 eval/audit"
         case .promptOps: "×1.35 serving/sales"
         case .scalingHawk: "×1.4 scaling"
+        case .kernelTuner: "×1.45 kernels"
+        case .safetyFormalist: "×1.45 proofs"
+        case .dataArchitect: "×1.4 data pipes"
+        case .yieldVet: "×1.45 yield"
+        case .gtmCloser: "×1.45 deals"
+        case .policyStrategist: "×1.35 policy"
         }
     }
 
@@ -73,6 +86,12 @@ enum TalentTrait: String, Codable, CaseIterable, Identifiable, Sendable {
         case .evalAuditor: "checkmark.seal.fill"
         case .promptOps: "text.bubble.fill"
         case .scalingHawk: "chart.line.uptrend.xyaxis"
+        case .kernelTuner: "speedometer"
+        case .safetyFormalist: "lock.shield.fill"
+        case .dataArchitect: "cylinder.split.1x2.fill"
+        case .yieldVet: "wrench.and.screwdriver.fill"
+        case .gtmCloser: "briefcase.fill"
+        case .policyStrategist: "building.columns.fill"
         }
     }
 
@@ -96,6 +115,12 @@ enum TalentTrait: String, Codable, CaseIterable, Identifiable, Sendable {
         case .evalAuditor: "Counts as 1.4× spotting contamination, regressions, and safety gaps."
         case .promptOps: "Counts as 1.35× turning demos and evals into reliable customer deployments."
         case .scalingHawk: "Counts as 1.4× calling Chinchilla curves and spotting wasted FLOPs early."
+        case .kernelTuner: "Counts as 1.45× squeezing peak FLOPs from fused kernels and memory schedules."
+        case .safetyFormalist: "Counts as 1.45× writing machine-checked alignment proofs and verified guardrails."
+        case .dataArchitect: "Counts as 1.4× designing deduplication, curriculum mixes, and multimodal pipelines."
+        case .yieldVet: "Counts as 1.45× cutting defect rates, thermal throttling, and wafer ramp losses."
+        case .gtmCloser: "Counts as 1.45× landing Fortune 500 pilots, renewals, and multi-year commitments."
+        case .policyStrategist: "Counts as 1.35× navigating export rules, sovereign bids, and regulatory reviews."
         }
     }
 
@@ -115,13 +140,13 @@ enum TalentTrait: String, Codable, CaseIterable, Identifiable, Sendable {
     /// Secondary traits tied to a role (used for candidate generation and promotions).
     static func secondarySpecialties(_ r: Role) -> [TalentTrait] {
         switch r {
-        case .researcher: [.rlTuner, .distiller, .scalingHawk, .ossSteward]
-        case .mlEngineer: [.distiller, .rlTuner, .promptOps, .scalingHawk]
-        case .infra: [.fabLiaison]
-        case .data: [.evalAuditor]
-        case .sales: [.promptOps, .ossSteward]
-        case .safety: [.evalAuditor]
-        case .chipDesigner: [.fabLiaison]
+        case .researcher: [.rlTuner, .distiller, .scalingHawk, .ossSteward, .safetyFormalist, .dataArchitect]
+        case .mlEngineer: [.distiller, .rlTuner, .promptOps, .scalingHawk, .kernelTuner]
+        case .infra: [.fabLiaison, .kernelTuner, .yieldVet]
+        case .data: [.evalAuditor, .dataArchitect]
+        case .sales: [.promptOps, .ossSteward, .gtmCloser, .policyStrategist]
+        case .safety: [.evalAuditor, .safetyFormalist, .policyStrategist]
+        case .chipDesigner: [.fabLiaison, .yieldVet, .kernelTuner]
         }
     }
 
@@ -135,9 +160,9 @@ enum TalentTrait: String, Codable, CaseIterable, Identifiable, Sendable {
         [specialty(r)] + secondarySpecialties(r) + [.mentor, .workhorse, .loyal, .diva]
     }
 
-    /// Promotion choices: primary + secondary specialty, loyal, mentor, and workhorse.
+    /// Promotion choices: primary + all secondary specialties for this role, mentor, workhorse, and loyal.
     static func promotions(_ r: Role) -> [TalentTrait] {
-        [specialty(r), secondarySpecialty(r), .mentor, .workhorse, .loyal]
+        [specialty(r)] + secondarySpecialties(r) + [.mentor, .workhorse, .loyal]
     }
 
     /// Alias for `promotions(_:)` matching v3.9 helper naming.
@@ -154,8 +179,9 @@ enum TalentTrait: String, Codable, CaseIterable, Identifiable, Sendable {
         case .loyal: 1.05
         case .diva: 1.5
         case .workhorse: 1.25
-        case .distiller, .ossSteward, .promptOps: 1.35
-        case .rlTuner, .fabLiaison, .evalAuditor, .scalingHawk: 1.4
+        case .distiller, .ossSteward, .promptOps, .policyStrategist: 1.35
+        case .rlTuner, .fabLiaison, .evalAuditor, .scalingHawk, .dataArchitect: 1.4
+        case .kernelTuner, .safetyFormalist, .yieldVet, .gtmCloser: 1.45
         }
     }
 }

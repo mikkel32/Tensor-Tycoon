@@ -21,6 +21,10 @@ enum DramaStyle {
         ("posting_policy", "Posting policy", "text.bubble"),
         ("watermarks", "Output watermarks", "seal"),
         ("kyc_telemetry", "KYC compute telemetry", "checkmark.shield"),
+        ("microvm_isolation", "MicroVM agent sandboxes", "lock.rectangle.stack"),
+        ("c2pa_signing", "C2PA provenance signing", "checkmark.seal"),
+        ("optical_spare_bank", "Hot-swap optical lasers", "light.beacon.max"),
+        ("grid_buffer", "Grid battery buffering", "battery.100.bolt"),
     ]
 
     static func followUpText(_ f: DramaFollowUp) -> String {
@@ -40,6 +44,13 @@ enum DramaStyle {
             return "Remote-access rule challenge (potential fine around \(Fmt.money(f.amount))): ruling around \(when)"
         case "supplier_reinstated":
             return "Chip supplier boardroom decision: update around \(when)"
+        case "hbm_rma":
+            return "HBM4e RMA rebate of about \(Fmt.money(f.amount)), due around \(when)"
+        case "distill_ruling":
+            let who = f.ref.isEmpty ? "a rival" : f.ref
+            return "Distillation fair-use ruling against \(who): verdict around \(when)"
+        case "patent_ptab":
+            return "Patent priority ruling (potential payout around \(Fmt.money(f.amount))): decision around \(when)"
         default:
             return "Follow-up update expected around \(when)"
         }

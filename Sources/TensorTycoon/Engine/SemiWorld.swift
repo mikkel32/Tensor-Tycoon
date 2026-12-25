@@ -8,7 +8,9 @@ extension Semis {
     static func monthly(_ s: inout GameState) {
         guard s.semi.engaged else { return }
         // Close the month's books.
+        SemiWorld.syncWafersTotal(&s)
         var m = s.semi.month
+        SemiWorld.applyMonthlyYieldMaturity(&s, &m)
         if m.month == nil { m.month = GameCalendar.addMonths(s.date, -1) }
         s.semi.history.insert(m, at: 0)
         if s.semi.history.count > 24 { s.semi.history.removeLast(s.semi.history.count - 24) }
@@ -1069,5 +1071,277 @@ extension Semis {
         let toRivals = s.semi.history.reduce(0) { $0 + $1.toRivals }
         out.append("    last 24 months: wafers \(Fmt.count(s.semi.history.reduce(0) { $0 + $1.wafers })), chips \(Fmt.count(s.semi.history.reduce(0) { $0 + $1.chips })), to rivals \(Fmt.count(toRivals)), packaging-bound months \(s.semi.history.filter { $0.bottleneck == "packaging" }.count), HBM-bound \(s.semi.history.filter { $0.bottleneck == "HBM" }.count)")
         return out
+    }
+}
+
+// MARK: - 4.1: Foundry yield learning curve, co-design kernel bonus & hyperscaler bin SLA summary
+
+enum SemiWorld {
+    /// Piecewise-linear maturity curve anchors: wafers processed → yield multiplier & stage name.
+    static let yieldMilestones: [(wafers: Double, factor: Double, stage: String)] = [
+        (0, 0.82, "Greenfield"),
+        (5_000, 0.90, "Ramp-Up"),
+        (20_000, 0.96, "Learning"),
+        (50_000, 1.00, "Mature"),
+        (150_000, 1.05, "Golden Yield"),
+    ]
+
+    /// Cumulative wafers observed from active semi tracking, seeding sensible credit for older saves
+    /// that already shipped chips or held running bookings before `foundryWafersTotal` existed.
+    static func observedWafers(_ s: GameState) -> Double {
+        let trackedStored = s.frontier.foundryWafersTotal.isFinite ? max(0, s.frontier.foundryWafersTotal) : 0
+        let designWafers = s.semi.designs.reduce(0.0) { $0 + max(0, $1.wafersDone) }
+        let fabWafers = s.semi.fabs.reduce(0.0) { $0 + max(0, $1.wafersDone) }
+        let foundryWafers = s.semi.foundryWafers.values.reduce(0.0) { $0 + max(0, $1) }
+        let fromSemi = max(designWafers, foundryWafers + fabWafers)
+        if fromSemi > 0 { return max(trackedStored, fromSemi) }
+
+        // Old-save backfill when no wafer counter was recorded yet.
+        let deliveredChips = max(0, s.semi.shipped) + max(0, ChipBusiness.shippedTotal(s))
+        let chipSeed = deliveredChips / 25.0
+        let bookingSeed = s.semi.bookings.reduce(0.0) { acc, bk in
+            guard bk.active(s.date), bk.start < s.date else { return acc }
+            let endRef = min(s.date, bk.end)
+            let months = min(24.0, max(0, Double(GameCalendar.daysBetween(bk.start, endRef)) / 30.4))
+            return acc + max(0, bk.wafersMonth) * months
+        }
+        return max(trackedStored, max(chipSeed, bookingSeed))
+    }
+
+    /// Persists any newly processed (or backfilled) wafers into `s.frontier.foundryWafersTotal`.
+    static func syncWafersTotal(_ s: inout GameState) {
+        let next = observedWafers(s)
+        if next.isFinite && next > s.frontier.foundryWafersTotal {
+            s.frontier.foundryWafersTotal = next
+        }
+    }
+
+    /// Increments `s.frontier.foundryWafersTotal` directly when wafers are processed inside SemiWorld.
+    static func recordWafers(_ s: inout GameState, count: Double) {
+        guard count.isFinite, count > 0 else { return }
+        let base = observedWafers(s)
+        s.frontier.foundryWafersTotal = max(s.frontier.foundryWafersTotal, base) + count
+    }
+
+    /// Foundry wafer yield learning curve: ramps smoothly from 0.82× (0 wafers) → 0.90× (5k) →
+    /// 0.96× (20k) → 1.00× Mature (50k) → 1.05× Golden Yield (150k+).
+    static func yieldMaturity(_ s: GameState) -> (factor: Double, stage: String, nextWafers: Double) {
+        let w = observedWafers(s)
+        let points = yieldMilestones.map { ($0.wafers, $0.factor) }
+        let factor = clamp(interpolate(points, at: w), 0.82, 1.05)
+        switch w {
+        case ..<5_000: return (factor, "Greenfield", 5_000)
+        case ..<20_000: return (factor, "Ramp-Up", 20_000)
+        case ..<50_000: return (factor, "Learning", 50_000)
+        case ..<150_000: return (factor, "Mature", 150_000)
+        default: return (factor, "Golden Yield", 150_000)
+        }
+    }
+
+    /// Normalized 0…1 progress within the current yield maturity tier (1.0 at Golden Yield).
+    static func yieldMaturityProgress(_ s: GameState) -> Double {
+        let w = observedWafers(s)
+        switch w {
+        case ..<5_000: return clamp(w / 5_000, 0, 1)
+        case ..<20_000: return clamp((w - 5_000) / 15_000, 0, 1)
+        case ..<50_000: return clamp((w - 20_000) / 30_000, 0, 1)
+        case ..<150_000: return clamp((w - 50_000) / 100_000, 0, 1)
+        default: return 1.0
+        }
+    }
+
+    /// Applies the foundry yield learning multiplier cleanly to a `Semis.Yield` breakdown,
+    /// preserving Ultra / Standard / Lite bin ratios and clamping total good yield at 99%.
+    static func effectiveYield(_ base: Semis.Yield, _ s: GameState) -> Semis.Yield {
+        let baseGood = base.good
+        guard baseGood > 0 else { return base }
+        let mat = yieldMaturity(s)
+        let targetGood = clamp(baseGood * mat.factor, 0.0, 0.99)
+        let scale = targetGood / baseGood
+        var out = base
+        out.bins = base.bins.map { max(0, $0 * scale) }
+        out.scrap = max(0, 1 - out.bins.reduce(0, +))
+        if !base.why.isEmpty {
+            out.why += " · foundry maturity \(Fmt.trim(mat.factor, 2))× (\(mat.stage))"
+        }
+        return out
+    }
+
+    /// Applies this month's wafer yield maturity delta to active production dies without compounding
+    /// against historical bank stock (clamped so early greenfield scrap never empties the die bank).
+    static func applyMonthlyYieldMaturity(_ s: inout GameState, _ m: inout SemiMonth) {
+        guard m.wafers.isFinite, m.wafers > 0, m.goodDies.isFinite, m.goodDies > 0 else { return }
+        let mat = yieldMaturity(s)
+        let deltaFrac = clamp(mat.factor - 1.0, -0.18, 0.05)
+        guard abs(deltaFrac) >= 0.001 else { return }
+        let prod = s.semi.designs.indices.filter { s.semi.designs[$0].inProduction }
+        guard !prod.isEmpty else { return }
+
+        if deltaFrac < 0 {
+            let totalBank = prod.reduce(0.0) { $0 + s.semi.designs[$1].dieBank.reduce(0, +) }
+            guard totalBank > 1 else { return }
+            let targetScrap = m.goodDies * (-deltaFrac)
+            var totalScrapped = 0.0
+            for i in prod {
+                let bank = s.semi.designs[i].dieBank.reduce(0, +)
+                guard bank > 1 else { continue }
+                let share = bank / totalBank
+                let scrap = min(bank * 0.12, targetScrap * share)
+                guard scrap > 0 else { continue }
+                let keep = clamp(1 - scrap / bank, 0, 1)
+                for b in 0..<min(3, s.semi.designs[i].dieBank.count) {
+                    s.semi.designs[i].dieBank[b] *= keep
+                }
+                s.semi.designs[i].diesScrapped += scrap
+                totalScrapped += scrap
+            }
+            m.diesScrapped += totalScrapped
+            m.goodDies = max(0, m.goodDies - totalScrapped)
+        } else {
+            let totalWeight = prod.reduce(0.0) { acc, i in
+                acc + max(0, s.semi.designs[i].monthMade.reduce(0, +)) + max(0, s.semi.designs[i].dieBank.reduce(0, +))
+            }
+            let totalBonus = m.goodDies * deltaFrac
+            var totalAdded = 0.0
+            let defaultSplit = [0.45, 0.40, 0.15]
+            for i in prod {
+                let w = totalWeight > 0
+                    ? (max(0, s.semi.designs[i].monthMade.reduce(0, +)) + max(0, s.semi.designs[i].dieBank.reduce(0, +))) / totalWeight
+                    : 1.0 / Double(prod.count)
+                let bonus = totalBonus * w
+                guard bonus > 0 else { continue }
+                let bank = s.semi.designs[i].dieBank.reduce(0, +)
+                for b in 0..<min(3, s.semi.designs[i].dieBank.count) {
+                    let binShare = bank > 0 ? max(0, s.semi.designs[i].dieBank[b]) / bank : defaultSplit[b]
+                    s.semi.designs[i].dieBank[b] += bonus * binShare
+                }
+                totalAdded += bonus
+            }
+            m.goodDies += totalAdded
+        }
+    }
+
+    /// Custom silicon co-design kernel bonus (read-only/additive readout):
+    /// 1 qualified → +0.8 pts MFU, +4% TPS; 2 → +1.5 pts, +7%; 3+ → +2.2 pts, +10%.
+    static func coDesignBonus(_ s: GameState) -> (mfuPts: Double, tpsMult: Double, qualifiedCount: Int) {
+        let semiCount = s.semi.designs.filter { $0.qualified != nil || $0.inProduction || $0.phase == .retired }.count
+        let legacyCount = s.chipProjects.filter(\.done).count
+        let count = semiCount + legacyCount
+        switch count {
+        case ...0: return (0, 1.0, 0)
+        case 1: return (0.8, 1.04, count)
+        case 2: return (1.5, 1.07, count)
+        default: return (2.2, 1.10, count)
+        }
+    }
+
+    /// Customer SLA fill-rate summary for one accelerator bin (`Ultra`, `Standard`, or `Lite`).
+    struct BinSLA: Identifiable, Hashable {
+        let bin: Int
+        let name: String
+        let demandDay: Double
+        let outputDay: Double
+        let stockSale: Double
+        let owed: Double
+        let fillRate: Double
+        let risk: String
+        var id: Int { bin }
+    }
+
+    /// Summarizes active customer wafer/bin demand (spot + open contracts) vs customer-facing daily output
+    /// for Ultra, Standard, and Lite bins.
+    static func binSLASummary(_ s: GameState) -> [BinSLA] {
+        let openW = Semis.buyers(s).filter { $0.blocked == nil }.reduce(0.0) { $0 + $1.weight }
+        let prod = s.semi.designs.filter(\.inProduction)
+        let packCapDay = Semis.packSlotsDay(s)
+        let hbmCapDay = Semis.hbmStacksDay(s) + max(0, s.semi.hbmStock) / 30.4
+
+        // Estimate packaging / HBM constraint factors across in-production designs.
+        var totalSlotsNeed = 0.0
+        var totalHBMNeed = 0.0
+        var rawOutputByDesign: [UUID: [Double]] = [:]
+        for d in prod {
+            let die = SemiCatalog.die(d.die)
+            let dieDiv = Double(max(1, die.dies))
+            let py = Semis.assemblyYield(d, s)
+            let srcs = Semis.sources(d, s)
+            var binsDay = [0.0, 0.0, 0.0]
+            if !srcs.isEmpty {
+                for src in srcs where src.wafersDay > 0 {
+                    let y = effectiveYield(src.yield, s)
+                    for b in 0..<3 where y.bins.indices.contains(b) {
+                        binsDay[b] += src.wafersDay * y.diesPerWafer * y.bins[b] / dieDiv * py
+                    }
+                }
+            } else {
+                for b in 0..<3 where d.lastMade.indices.contains(b) {
+                    binsDay[b] += max(0, d.lastMade[b]) / 30.4
+                }
+            }
+            rawOutputByDesign[d.id] = binsDay
+            let totalChips = binsDay.reduce(0, +)
+            totalSlotsNeed += totalChips * Semis.slotsPerChip(d)
+            for b in 0..<3 {
+                totalHBMNeed += binsDay[b] * Double(Semis.stacksFor(bin: b, d))
+            }
+        }
+        let packScale = totalSlotsNeed > 0 ? min(1.0, packCapDay / totalSlotsNeed) : 1.0
+        let hbmScale = totalHBMNeed > 0 ? min(1.0, hbmCapDay / totalHBMNeed) : 1.0
+        let capScale = clamp(min(packScale, hbmScale), 0, 1)
+        let customerShare = clamp(1.0 - s.semi.keepShare, 0, 1)
+
+        var outputDay = [0.0, 0.0, 0.0]
+        var demandDay = [0.0, 0.0, 0.0]
+        var stockSale = [0.0, 0.0, 0.0]
+        var owed = [0.0, 0.0, 0.0]
+
+        for d in prod {
+            let raw = rawOutputByDesign[d.id] ?? [0, 0, 0]
+            for b in 0..<3 {
+                outputDay[b] += max(0, raw[b] * capScale * customerShare)
+                if d.stockSale.indices.contains(b) { stockSale[b] += max(0, d.stockSale[b]) }
+                if d.onSale.indices.contains(b), d.onSale[b], d.prices.indices.contains(b), d.prices[b] > 0 {
+                    demandDay[b] += max(0, Semis.demand(d.id, bin: b, price: d.prices[b], s).perDay * openW)
+                }
+            }
+        }
+
+        // Open contracts add committed daily pace (including retired designs that still owe chips).
+        var retiredStockCounted = Set<String>()
+        for c in s.semi.contracts where !c.closed && (0..<3).contains(c.bin) && c.remaining > 0.5 {
+            let daysLeft = Double(max(1, GameCalendar.daysBetween(s.date, c.deadline)))
+            demandDay[c.bin] += c.remaining / daysLeft
+            owed[c.bin] += c.remaining
+            let key = "\(c.designID.uuidString)|\(c.bin)"
+            if !retiredStockCounted.contains(key),
+               let rd = s.semi.designs.first(where: { $0.id == c.designID && $0.phase == .retired }),
+               rd.stockSale.indices.contains(c.bin) {
+                retiredStockCounted.insert(key)
+                stockSale[c.bin] += max(0, rd.stockSale[c.bin])
+            }
+        }
+
+        return (0..<3).map { b in
+            let out = outputDay[b]
+            let dem = demandDay[b]
+            let stk = stockSale[b]
+            let ow = owed[b]
+            let name = SemiCatalog.binNames.indices.contains(b) ? SemiCatalog.binNames[b] : "Bin \(b)"
+            if dem <= 0.01 && ow <= 0.5 {
+                return BinSLA(bin: b, name: name, demandDay: 0, outputDay: out, stockSale: stk, owed: 0, fillRate: 1.0, risk: "Idle")
+            }
+            let effectiveDay = out + stk / 30.0
+            let fill = dem > 0.01 ? clamp(effectiveDay / dem, 0, 1) : 1.0
+            let shortContract = ow > stk + out * 30.0
+            let risk: String
+            if shortContract || fill < 0.70 {
+                risk = "At Risk"
+            } else if fill < 0.92 {
+                risk = "Tight"
+            } else {
+                risk = "Healthy"
+            }
+            return BinSLA(bin: b, name: name, demandDay: dem, outputDay: out, stockSale: stk, owed: ow, fillRate: fill, risk: risk)
+        }
     }
 }

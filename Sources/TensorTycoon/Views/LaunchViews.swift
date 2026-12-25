@@ -88,6 +88,7 @@ struct LaunchPlanPicker: View {
             .padding(8)
             .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
             if plan.strategy == .openWeights {
+                OpenWeightsLicenseSelector(state: s)
                 let eco = openCommunityBoostInfo(s)
                 Label(eco.text, systemImage: eco.symbol)
                     .font(.caption)
@@ -303,11 +304,23 @@ struct LaunchReportSheet: View {
     private func planCard(_ s: GameState, _ r: LaunchRecord) -> some View {
         let model = s.models.first { $0.id == r.modelID }
         let isOpen = r.plan.strategy == .openWeights || model?.openWeights == true || (r.report?.architecture.contains("open weights") == true)
+        let lic = OpenSource.activeLicense(s)
+        let licColor: Color = lic == .apache2 ? Color.teal : (lic == .noncommercial ? Color.blue : Color.orange)
         return Card {
             CardHeader("The plan", symbol: r.plan.strategy.symbol,
                        subtitle: "\(r.plan.summary) · launched at #\(r.rank) · brand \(r.brandGain > 0 ? "+" : "")\(Fmt.trim(r.brandGain, 1))\(r.cost > 0 ? " · cost \(Fmt.money(r.cost))" : "")")
             Text("Aimed at \(Launches.goal(r.plan.strategy).text).").font(.callout).foregroundStyle(.secondary)
             if isOpen {
+                HStack(spacing: 6) {
+                    Pill(text: lic.title, color: licColor, symbol: lic.symbol)
+                    Pill(text: lic.pillGrowth, color: lic.communityGrowth >= 1 ? Color.green : Color.orange, symbol: "arrow.up.right")
+                    Pill(text: lic.pillDistill, color: lic.distillExposure <= 0.7 ? Color.teal : Color.red, symbol: "shield.lefthalf.filled")
+                    Pill(text: lic.pillAPI, color: lic.apiConversion > 1 ? Color.blue : Color.secondary, symbol: "dollarsign.arrow.circlepath")
+                }
+                Label(Launches.licenseReportLine(s), systemImage: "shield.lefthalf.filled")
+                    .font(.caption)
+                    .foregroundStyle(licColor)
+                    .fixedSize(horizontal: false, vertical: true)
                 let eco = openCommunityBoostInfo(s)
                 Label(eco.text, systemImage: eco.symbol)
                     .font(.caption)
@@ -336,6 +349,66 @@ struct LaunchReportSheet: View {
             }
             VStack(alignment: .leading, spacing: 6) { content() }
         }
+    }
+}
+
+/// Compact quick license selector badge embedded in `LaunchPlanPicker` when `.openWeights` is chosen.
+private struct OpenWeightsLicenseSelector: View {
+    @Environment(GameStore.self) private var store
+    let state: GameState
+
+    private func tint(for lic: ReleaseLicense) -> Color {
+        switch lic {
+        case .apache2: Color.teal
+        case .noncommercial: Color.blue
+        case .enterprise: Color.orange
+        }
+    }
+
+    var body: some View {
+        let active = OpenSource.activeLicense(state)
+        let activeTint = tint(for: active)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Label("Weights license", systemImage: active.symbol)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.primary)
+                Spacer(minLength: 0)
+                Pill(text: "\(active.pillGrowth) · \(active.pillAPI)",
+                     color: activeTint,
+                     symbol: "arrow.triangle.branch")
+            }
+            HStack(spacing: 6) {
+                ForEach(ReleaseLicense.allCases) { lic in
+                    let selected = lic == active
+                    let c = tint(for: lic)
+                    Button {
+                        store.act("Open-weights license set to \(lic.title)") { $0.setReleaseLicense(lic) }
+                    } label: {
+                        Text(lic.shortTitle)
+                            .font(.caption2.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .foregroundStyle(selected ? Color.white : Color.primary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .padding(.horizontal, 6)
+                            .background(selected ? c : Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.chip))
+                            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.chip).strokeBorder(selected ? c : Theme.hairline, lineWidth: selected ? 1.0 : 0.6))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(lic.title) weights license\(selected ? ", selected" : "")")
+                    .help("\(lic.title): \(lic.pillGrowth), \(lic.pillDistill), \(lic.pillAPI), \(lic.sentimentSummary).")
+                }
+            }
+            Text("\(active.distillShieldSummary) · \(active.sentimentSummary) · fork flywheel ×\(Fmt.trim(OpenSource.activeForkMultiplier(state), 2))")
+                .font(.caption2)
+                .foregroundStyle(Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(8)
+        .background(activeTint.opacity(0.07), in: .rect(cornerRadius: Theme.Radius.inset))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(activeTint.opacity(0.28), lineWidth: 0.7))
     }
 }
 

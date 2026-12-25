@@ -77,7 +77,7 @@ struct TraitBonuses: Sendable {
 /// The founding philosophy of your lab, chosen when you start.
 enum LabDoctrine: String, Codable, CaseIterable, Identifiable, Sendable {
     case balanced, scaling, safety, open, product, efficiency, hardware, agents, moonshot
-    case boutique, distillers, science, inference
+    case boutique, distillers, science, inference, formal, embodied
     var id: String { rawValue }
 
     var title: String {
@@ -95,6 +95,8 @@ enum LabDoctrine: String, Codable, CaseIterable, Identifiable, Sendable {
         case .distillers: "Distillation Guild"
         case .science: "AI for Science"
         case .inference: "Inference Utility"
+        case .formal: "Formal Verification Lab"
+        case .embodied: "Embodied & World Lab"
         }
     }
 
@@ -113,6 +115,8 @@ enum LabDoctrine: String, Codable, CaseIterable, Identifiable, Sendable {
         case .distillers: "drop.triangle.fill"
         case .science: "atom"
         case .inference: "bolt.circle.fill"
+        case .formal: "lock.shield.fill"
+        case .embodied: "cube.transparent.fill"
         }
     }
 
@@ -131,6 +135,8 @@ enum LabDoctrine: String, Codable, CaseIterable, Identifiable, Sendable {
         case .distillers: "Let giants burn the clusters; bottle their intelligence for everyone."
         case .science: "Skip the chatbots. Fold proteins, crack materials, win Nobels."
         case .inference: "Lowest latency, highest throughput, pennies per million tokens."
+        case .formal: "Machine-checked proofs for every kernel, chip block, and safety boundary."
+        case .embodied: "World models grounded in physics, sensors, robotics, and real-world testbeds."
         }
     }
 
@@ -149,6 +155,8 @@ enum LabDoctrine: String, Codable, CaseIterable, Identifiable, Sendable {
         case .distillers: ["+35% distillation bonus", "−20% post-training cost", "+75% open-weights brand", "+25% open community", "−5% hardware"]
         case .science: ["+35% science speed & yield", "+15% research speed", "+25% eureka odds", "+15% enterprise deals", "+25% diplomacy"]
         case .inference: ["+30% tokens/sec", "+25% serving throughput", "−12% power costs", "+25% API demand"]
+        case .formal: ["+14 safety", "+25% science speed & yield", "+20% chip design speed", "−35% fines & settlements"]
+        case .embodied: ["+25% science speed & yield", "+25% usable training tokens", "+20% enterprise deals", "−12% datacenter/site build cost"]
         }
     }
 
@@ -167,6 +175,8 @@ enum LabDoctrine: String, Codable, CaseIterable, Identifiable, Sendable {
         case .distillers: ["−15% frontier research speed", "−10% API demand"]
         case .science: ["−20% consumer demand", "−0.15 brand a month"]
         case .inference: ["−10% frontier research speed", "−3 safety"]
+        case .formal: ["−15% consumer demand", "−0.10 brand a month"]
+        case .embodied: ["−10% API demand", "+5% payroll"]
         }
     }
 
@@ -210,6 +220,12 @@ enum LabDoctrine: String, Codable, CaseIterable, Identifiable, Sendable {
         case .inference:
             t.tps += 0.30; t.throughput += 0.25; t.power += 0.12; t.api += 0.25
             t.frontierRP -= 0.10; t.safety -= 3
+        case .formal:
+            t.safety += 14; t.science += 0.25; t.chipDesign += 0.20; t.fines += 0.35
+            t.consumer -= 0.15; t.brand -= 0.10
+        case .embodied:
+            t.science += 0.25; t.dataTokens += 0.25; t.enterprise += 0.20; t.hardwareCapex += 0.12
+            t.api -= 0.10; t.payroll += 0.05
         }
     }
 }
@@ -218,7 +234,7 @@ enum LabDoctrine: String, Codable, CaseIterable, Identifiable, Sendable {
 
 enum FounderBackground: String, Codable, CaseIterable, Identifiable, Sendable {
     case none, researcher, hardwareExec, serialFounder, bigTech, policy, hacker, optimizerTheorist, inferenceArchitect
-    case chipArchitect, ossMaintainer, scientist, rlLead, swarmLead
+    case chipArchitect, ossMaintainer, scientist, rlLead, swarmLead, formalLead, infraEconomist
     var id: String { rawValue }
 
     static var choosable: [FounderBackground] { allCases.filter { $0 != .none } }
@@ -239,6 +255,8 @@ enum FounderBackground: String, Codable, CaseIterable, Identifiable, Sendable {
         case .scientist: "Computational Scientist"
         case .rlLead: "RL & Post-Training Lead"
         case .swarmLead: "Swarm Orchestrator"
+        case .formalLead: "Formal Methods Lead"
+        case .infraEconomist: "Infra Economist"
         }
     }
 
@@ -258,6 +276,8 @@ enum FounderBackground: String, Codable, CaseIterable, Identifiable, Sendable {
         case .scientist: "testtube.2"
         case .rlLead: "arrow.triangle.2.circlepath.circle.fill"
         case .swarmLead: "network"
+        case .formalLead: "checkmark.shield"
+        case .infraEconomist: "banknote.fill"
         }
     }
 
@@ -277,6 +297,8 @@ enum FounderBackground: String, Codable, CaseIterable, Identifiable, Sendable {
         case .scientist: "You came from physics and wet labs to teach models how to discover."
         case .rlLead: "Verifiers, reward models, and long-horizon rollouts are muscle memory."
         case .swarmLead: "One model is a tool. Ten thousand coordinating models are a workforce."
+        case .formalLead: "You shipped proof-carrying compilers and verified silicon before founding a lab."
+        case .infraEconomist: "You priced gigawatt builds, energy hedges, and GPU lease curves on Wall Street."
         }
     }
 
@@ -296,6 +318,8 @@ enum FounderBackground: String, Codable, CaseIterable, Identifiable, Sendable {
         case .scientist: ["+30% science speed & yield", "+25% eureka odds", "+75% founder research output", "+5% research speed"]
         case .rlLead: ["−20% RL compute", "−15% post-training cost", "+15% agent quality"]
         case .swarmLead: ["+20% agent quality", "+0.02 swarm coordination", "+15% agent seats", "+15% digital-workforce market"]
+        case .formalLead: ["+4 safety", "+20% science speed & yield", "+15% chip design speed", "−15% fines & settlements"]
+        case .infraEconomist: ["−15% datacenter/site build cost", "+15% leased/sold chip margin", "−10% power costs", "−0.35 pt loan rates"]
         }
     }
 
@@ -315,6 +339,8 @@ enum FounderBackground: String, Codable, CaseIterable, Identifiable, Sendable {
         case .scientist: t.science += 0.30; t.eureka += 0.25; t.founderRP += 0.75; t.rp += 0.05
         case .rlLead: t.rlEfficiency += 0.20; t.postTrainCost += 0.15; t.swarm += 0.15
         case .swarmLead: t.swarm += 0.20; t.coordination += 0.02; t.agentSeats += 0.15; t.labor += 0.15
+        case .formalLead: t.safety += 4; t.science += 0.20; t.chipDesign += 0.15; t.fines += 0.15
+        case .infraEconomist: t.hardwareCapex += 0.15; t.capexSell += 0.15; t.power += 0.10; t.loanRate += 0.35
         }
     }
 
@@ -679,6 +705,62 @@ enum TraitSynergies {
                 return ((doc ? 1 : 0) + (bg ? 1 : 0) + (p ? 1 : 0), 3)
             },
             apply: { t in t.frontierRP += 0.20; t.eureka += 0.15; t.insight += 0.15 }
+        ),
+        TraitSynergy(
+            id: "proof_carrying_stack",
+            name: "Proof-Carrying Stack",
+            symbol: "lock.shield.fill",
+            summary: "+15% chip design speed, +20% science speed & yield, +8 safety, −15% fines",
+            requirements: "Formal Verification Lab + Formal Methods Lead or s5 + Lean Proof / Verifier / Gym card or s3",
+            progress: { d, b, perks, kit in
+                let doc = d == .formal
+                let bgOrPerk = b == .formalLead || perks.contains("s5")
+                let card = kit.contains("lean_proof_team") || kit.contains("verifier_farm") || kit.contains("rl_gym_architects") || perks.contains("s3")
+                return ((doc ? 1 : 0) + (bgOrPerk ? 1 : 0) + (card ? 1 : 0), 3)
+            },
+            apply: { t in t.chipDesign += 0.15; t.science += 0.20; t.safety += 8; t.fines += 0.15 }
+        ),
+        TraitSynergy(
+            id: "hyperscale_financier",
+            name: "Hyperscale Financier",
+            symbol: "banknote.fill",
+            summary: "−10% site build cost, +15% leased/sold chip margin, −0.5 pt loan rates, +0.5 pt cash yield",
+            requirements: "Infra Economist + Scaling/Hardware doctrine or f2 + Spot-Market / CPO / Sovereign card or h5",
+            progress: { d, b, perks, kit in
+                let bg = b == .infraEconomist
+                let docOrPerk = d == .scaling || d == .hardware || perks.contains("f2")
+                let card = kit.contains("spot_arbitrage_desk") || kit.contains("cpo_optical_pilot") || kit.contains("sovereign") || perks.contains("h5")
+                return ((bg ? 1 : 0) + (docOrPerk ? 1 : 0) + (card ? 1 : 0), 3)
+            },
+            apply: { t in t.hardwareCapex += 0.10; t.capexSell += 0.15; t.loanRate += 0.5; t.yield += 0.5 }
+        ),
+        TraitSynergy(
+            id: "embodied_pioneers",
+            name: "Embodied Pioneers",
+            symbol: "cube.transparent.fill",
+            summary: "+20% usable training tokens, +15% agent quality, +15% enterprise deals, −8% site build cost",
+            requirements: "Embodied & World Lab + Scientist / Swarm Lead or d2 + Multimodal / CPO / Synth card or a4",
+            progress: { d, b, perks, kit in
+                let doc = d == .embodied
+                let bgOrPerk = b == .scientist || b == .swarmLead || perks.contains("d2")
+                let card = kit.contains("multimodal_archive") || kit.contains("cpo_optical_pilot") || kit.contains("synth_engine") || perks.contains("a4")
+                return ((doc ? 1 : 0) + (bgOrPerk ? 1 : 0) + (card ? 1 : 0), 3)
+            },
+            apply: { t in t.dataTokens += 0.20; t.swarm += 0.15; t.enterprise += 0.15; t.hardwareCapex += 0.08 }
+        ),
+        TraitSynergy(
+            id: "autonomous_academy",
+            name: "Autonomous Academy",
+            symbol: "graduationcap.fill",
+            summary: "+20% science speed & yield, +20% eureka odds, +15% open community, +0.6 morale/mo",
+            requirements: "Science/Open/Formal/Embodied doctrine + Researcher/Scientist/OSS or o2 + Endowment / Benchmark / Spinout card or r5",
+            progress: { d, b, perks, kit in
+                let doc = d == .science || d == .open || d == .formal || d == .embodied
+                let bgOrPerk = b == .researcher || b == .scientist || b == .ossMaintainer || perks.contains("o2")
+                let card = kit.contains("university_endowment") || kit.contains("open_benchmark_consortium") || kit.contains("academic_bureaucracy") || perks.contains("r5")
+                return ((doc ? 1 : 0) + (bgOrPerk ? 1 : 0) + (card ? 1 : 0), 3)
+            },
+            apply: { t in t.science += 0.20; t.eureka += 0.20; t.openCommunity += 0.15; t.morale += 0.6 }
         ),
     ]
 

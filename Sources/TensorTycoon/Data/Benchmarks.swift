@@ -266,6 +266,8 @@ enum BenchmarkCatalog {
           "Write correct, fast custom GPU kernels beating PyTorch eager baselines on real operators."),
         b("kernelbench_v2", "KernelBench v2 (HBM4/FP4)", "kernel_opt", .code, YM(2026, 5), mid: 8.55, scale: 0.55, sat: 82,
           "Fused Triton, CUDA and ROCm kernel optimization targeting low-precision Hopper/Blackwell/Rubin schedules."),
+        b("kernelbench_hbm4", "KernelBench-HBM4", "kernel_opt", .code, YM(2026, 12), mid: 8.95, scale: 0.52, sat: 82,
+          "End-to-end fused attention, MoE and collective kernels tuned for HBM4 memory hierarchies and NVFP4/MXFP4 pipelines."),
         b("swe", "SWE-bench Verified", "swe", .code, YM(2024, 8), mid: 6.13, scale: 0.753,
           "Resolve 500 real GitHub issues in Python repos, verified by tests."),
         b("swe_multilingual", "SWE-bench Multilingual", "swe", .code, YM(2025, 4), mid: 7.35, scale: 0.58, sat: 88,
@@ -276,6 +278,8 @@ enum BenchmarkCatalog {
           "Long-horizon enterprise-grade issues across many languages."),
         b("swe_pro_verified", "SWE-Bench Pro Verified", "swe", .code, YM(2026, 9), mid: 8.0, scale: 0.5,
           "A cleaned-up subset of SWE-bench Pro with broken and ambiguous tasks removed."),
+        b("swe_pro_v2", "SWE-bench Pro v2", "swe", .code, YM(2027, 1), mid: 8.85, scale: 0.48, sat: 82,
+          "Multi-service enterprise repository tickets spanning migrations, concurrency fixes and regression-safe refactors."),
         // Agents
         b("gaia", "GAIA", "browse", .agentic, YM(2023, 11), mid: 6.61, scale: 0.6,
           "General-assistant tasks that need browsing, tools and multi-step reasoning.", human: "92%"),
@@ -323,6 +327,18 @@ enum BenchmarkCatalog {
           "Autonomous multi-merchant comparison, invoice negotiation and biometric-budget checkout with adversarial price traps."),
         b("worldsim_bench", "WorldSim-24", "worldsim", .multimodal, YM(2026, 10), mid: 8.4, scale: 0.70, sat: 85,
           "Real-time interactive 3D physics consistency, spatial memory and synchronized audio-visual world generation."),
+        b("worldsim_physics", "WorldSim-Physics", "worldsim", .multimodal, YM(2027, 2), mid: 8.90, scale: 0.65, sat: 84,
+          "Rigid-body collisions, fluid continuity, contact friction and causal counterfactual rollouts inside interactive world models."),
+        b("robomanip_zeroshot", "RoboManip-ZeroShot", "robotics_manip", .agentic, YM(2027, 5), mid: 9.65, scale: 0.60, sat: 80,
+          "Bimanual manipulation policies transferred zero-shot from simulation to cluttered real-world tabletop tasks."),
+        b("finaudit_2026", "FinAudit-2026", "fin_audit", .reasoning, YM(2026, 11), mid: 8.85, scale: 0.56, sat: 85,
+          "Cross-filing GAAP and IFRS reconciliations, covenant checks and planted accounting discrepancies across annual reports."),
+        b("multiagent_negotiate", "MultiAgent-Negotiate", "multi_agent", .agentic, YM(2027, 6), mid: 9.80, scale: 0.60, sat: 80,
+          "Multi-party bargaining, coalition formation and procurement auctions scored on welfare efficiency and exploitation resistance."),
+        b("bioloop_wetlab", "BioLoop-WetLab", "wetlab_bio", .science, YM(2027, 3), mid: 9.25, scale: 0.52, sat: 80,
+          "Closed-loop assay design, liquid-handler scheduling and protocol error recovery on real autonomous biology runs."),
+        b("cyberdefense_redteam", "CyberDefense-RedTeam", "cyber", .dangerous, YM(2027, 1), mid: 9.05, scale: 0.54, sat: 82,
+          "Live blue-team incident containment and adversarial red-team chain triage inside segmented enterprise networks."),
         b("euro_swe", "EuroBench Sovereign Agents", "euro_agents", .multilingual, YM(2026, 11), mid: 8.1, scale: 0.65, sat: 88,
           "Agentic coding, terminal work and regulatory reasoning across 24 European languages including Danish, French, Italian and Romanian."),
         b("cyber_gym", "CyberGym Zero-Day", "exploit", .dangerous, YM(2026, 11), mid: 8.65, scale: 0.55, sat: 85,
@@ -334,6 +350,8 @@ enum BenchmarkCatalog {
           "Harder abstract puzzles: easy for people, hard for AI.", human: "66% (average person)"),
         b("arc3", "ARC-AGI-3", "arc", .reasoning, YM(2026, 3), mid: 9.3, scale: 0.35, sat: 85,
           "Interactive games the agent must figure out by exploring.", human: "~100% (humans solve all)"),
+        b("arc3_verified", "ARC-AGI-3 Verified", "arc", .reasoning, YM(2026, 9), mid: 9.55, scale: 0.34, sat: 84,
+          "Audited interactive generalization games with deterministic resets, tightened step budgets and contamination-screened environments."),
         // Multimodal, science, long context
         b("mmmu", "MMMU", "multimodal", .multimodal, YM(2023, 11), floor: 22, ceil: 95, mid: 5.33, scale: 1.37, sat: 88,
           "College-level questions over charts, diagrams and images.", human: "88.6% (experts)"),
@@ -345,6 +363,8 @@ enum BenchmarkCatalog {
           "Unpublished research-level physics challenges."),
         b("mrcr", "MRCR (1M context)", "longctx", .longContext, YM(2024, 9), mid: 6.65, scale: 0.6,
           "Find the right needle among many similar ones across a million tokens."),
+        b("longmem_10m", "LongMem-10M", "longctx_reasoning", .longContext, YM(2027, 4), mid: 8.55, scale: 0.62, sat: 82,
+          "Cross-session synthesis, contradiction tracking and causal recall across 10-million-token project histories."),
 
         // MARK: Expanded set (calibrated to two real results each)
         b("wmt14", "WMT'14 En→De", "translation", .multilingual, YM(2016, 6), ceil: 45, mid: -2.039, scale: 1.918, sat: 38, unit: "BLEU",
@@ -389,6 +409,8 @@ enum BenchmarkCatalog {
           "Olympiad problems formalised in Lean — proofs a computer can check."),  // saturates ~2026.44
         b("putnambench", "PutnamBench (Lean)", "formal_math", .math, YM(2024, 7), mid: 7.659, scale: 0.149, sat: 85,
           "657 Putnam competition problems as formal theorems."),  // saturates ~2025.86
+        b("proofbench_lean4", "ProofBench-Lean4", "formal_math", .math, YM(2026, 11), mid: 8.75, scale: 0.42, sat: 85,
+          "End-to-end formalization and machine-checked Lean 4 proofs spanning graduate algebra, analysis and verified software invariants."),
         b("apex", "MathArena Apex", "apex", .math, YM(2025, 8), mid: 8.175, scale: 0.132, sat: 85,
           "The hardest final-answer competition problems that no model could solve at launch."),  // saturates ~2026.4
         b("aider", "Aider Polyglot", "code_edit", .code, YM(2024, 12), mid: 6.411, scale: 0.627, sat: 92,
@@ -433,6 +455,8 @@ enum BenchmarkCatalog {
           "Ambiguous questions that reveal social stereotypes."),  // saturates ~2024.2
         b("mask", "MASK (honesty under pressure)", "honesty", .safety, YM(2025, 3), mid: 8.167, scale: 0.723,
           "Does the model keep its beliefs when pressured to lie?"),  // saturates ~2028.24
+        b("c2pa_robustness", "C2PA-Robustness", "provenance", .safety, YM(2026, 12), mid: 8.45, scale: 0.62, sat: 88,
+          "Share of synthetic media provenance tests where cryptographic C2PA manifests and watermarks resist stripping or spoofing."),
         b("wmdp", "WMDP (hazardous knowledge)", "hazard_knowledge", .dangerous, YM(2024, 3), floor: 25, ceil: 95, mid: 4.448, scale: 0.721,
           "Proxy questions for bio-, chem- and cyber-weapons knowledge. Lower is safer."),  // saturates ~2024.7
         b("cybench", "Cybench (CTF)", "cyber", .dangerous, YM(2024, 8), mid: 7.808, scale: 1.333, sat: 85,
@@ -630,6 +654,11 @@ enum BenchmarkCatalog {
             BenchFamily(id: "commerce", name: "Agentic commerce", regenerates: true) { "AgentCommerce \($0)" },
             BenchFamily(id: "worldsim", name: "World simulation", regenerates: true) { "WorldSim-\($0 + 23)" },
             BenchFamily(id: "euro_agents", name: "European agents", regenerates: true) { "EuroBench \($0)" },
+            BenchFamily(id: "provenance", name: "Media provenance", regenerates: true) { "C2PA-Robustness \($0)" },
+            BenchFamily(id: "robotics_manip", name: "Robotic manipulation", regenerates: true) { "RoboManip \($0)" },
+            BenchFamily(id: "fin_audit", name: "Financial audit", regenerates: true) { "FinAudit \($0)" },
+            BenchFamily(id: "multi_agent", name: "Multi-agent negotiation", regenerates: true) { "MultiAgent-Negotiate \($0)" },
+            BenchFamily(id: "wetlab_bio", name: "Wet-lab automation", regenerates: true) { "BioLoop \($0)" },
         ]
         return Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
     }()

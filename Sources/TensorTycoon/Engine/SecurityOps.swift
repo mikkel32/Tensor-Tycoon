@@ -18,6 +18,96 @@ enum SecurityOps {
         level.upkeep * sizeFactor(s) * (1 - discount(s))
     }
 
+    // MARK: 4.1 active counter-measures
+
+    static let honeypotCatchChance = 0.35
+    static let redTeamSafetyBonus = 3.0
+    static let redTeamAttackFactor = 0.8
+    static let redTeamMonthlyBrand = 0.15
+    static let redTeamRewardHackFactor = 0.75
+
+    /// Modest monthly upkeep for decoy weight vaults, scaled by company stage and security level.
+    static func honeypotUpkeep(_ s: GameState) -> Double {
+        let stageMult = 1.0 + Double(max(0, s.progression.stage)) * 0.75
+        let secMult = [1.0, 1.4, 2.2, 3.5, 5.0][clamp(s.security.rawValue - 1, 0, 4)]
+        let raw = 25_000 * stageMult * secMult * (1 - discount(s))
+        return max(10_000, (raw / 1_000).rounded() * 1_000)
+    }
+
+    /// Small monthly budget for the public red-team bug bounty, scaled by company stage.
+    static func redTeamBountyUpkeep(_ s: GameState) -> Double {
+        let stageMult = [1.0, 2.0, 4.0, 8.0, 16.0, 24.0][clamp(s.progression.stage, 0, 5)]
+        let raw = 15_000 * stageMult * (1 - discount(s))
+        return max(10_000, (raw / 1_000).rounded() * 1_000)
+    }
+
+    static func counterMeasureUpkeep(_ s: GameState) -> Double {
+        (s.frontier.honeypotEnabled ? honeypotUpkeep(s) : 0) + (s.frontier.redTeamBounty ? redTeamBountyUpkeep(s) : 0)
+    }
+
+    static func totalMonthlyUpkeep(_ s: GameState) -> Double {
+        upkeep(s.security, s) + counterMeasureUpkeep(s)
+    }
+
+    /// Attack-success multiplier from the public red-team bounty (0.8 when active = −20%).
+    static func attackSuccessMultiplier(_ s: GameState) -> Double {
+        s.frontier.redTeamBounty ? redTeamAttackFactor : 1.0
+    }
+
+    /// Reward-hack risk multiplier signaled to Forecast/ModelLab (0.75 when red-team bounty is active).
+    static func rewardHackFactor(_ s: GameState) -> Double {
+        s.frontier.redTeamBounty ? redTeamRewardHackFactor : 1.0
+    }
+
+    /// Effective safety score (the red-team bounty's +3 is reflected directly in `s.safetyScore` while active).
+    static func effectiveSafetyScore(_ s: GameState) -> Double {
+        clamp(s.safetyScore, 0, 100)
+    }
+
+    /// Clean breakdown of the current safety score into base score and the red-team bounty bonus.
+    static func safetyBreakdown(_ s: GameState) -> (base: Double, bounty: Double, total: Double) {
+        let total = clamp(s.safetyScore, 0, 100)
+        let bounty = s.frontier.redTeamBounty ? redTeamSafetyBonus : 0
+        return (base: max(0, total - bounty), bounty: bounty, total: total)
+    }
+
+    /// Toggle decoy honeypot checkpoints on or off.
+    static func setHoneypot(_ s: inout GameState, _ on: Bool) {
+        guard s.frontier.honeypotEnabled != on else { return }
+        s.frontier.honeypotEnabled = on
+        let cost = honeypotUpkeep(s)
+        if on {
+            Sim.news(&s, "Honeypot checkpoints deployed",
+                     "Decoy weight vaults are armed (\(Fmt.money(cost))/mo). Weight-theft attempts face a 35% chance of being caught red-handed.",
+                     .company, image: "network", good: true)
+        } else {
+            Sim.news(&s, "Honeypot checkpoints paused",
+                     "Decoy weight vaults taken offline; monthly counter-measure upkeep drops by \(Fmt.money(cost)).",
+                     .company)
+        }
+    }
+
+    /// Toggle the public red-team bounty program on or off (+3 effective safety score, −20% attack success, +0.15 brand/mo).
+    static func setRedTeamBounty(_ s: inout GameState, _ on: Bool) {
+        guard s.frontier.redTeamBounty != on else { return }
+        s.frontier.redTeamBounty = on
+        let delta = on ? redTeamSafetyBonus : -redTeamSafetyBonus
+        s.safetyScore = clamp(s.safetyScore + delta, 0, 100)
+        if s.safetyLastClose == 0 {
+            s.safetyAdjust = clamp(s.safetyAdjust + delta, -30, 30)
+        }
+        let cost = redTeamBountyUpkeep(s)
+        if on {
+            Sim.news(&s, "Public red-team bounty launched",
+                     "External researchers now probe your weights and RL graders (\(Fmt.money(cost))/mo). Safety +3, attack success −20%, reward-hack risk −25%, brand +0.15/mo.",
+                     .company, image: "network", good: true)
+        } else {
+            Sim.news(&s, "Public red-team bounty paused",
+                     "External bug bounty ended. Safety −3 and monthly upkeep drops by \(Fmt.money(cost)).",
+                     .company)
+        }
+    }
+
     /// How badly attackers want your weights: 0 when you're far behind (or only have published open weights), ~2 when you lead the world.
     static func attractiveness(_ s: GameState) -> Double {
         guard let best = s.models.filter({ !$0.retired && !($0.released && $0.openWeights) }).map(\.c).max(), best.isFinite else { return 0 }
@@ -111,10 +201,20 @@ enum SecurityOps {
     }
 
     static func monthly(_ s: inout GameState) {
-        let cost = upkeep(s.security, s)
+        let cost = totalMonthlyUpkeep(s)
         if cost > 0 {
             s.cash -= cost
             s.month.costOther += cost
+        }
+        if s.frontier.redTeamBounty {
+            s.brand = min(100, s.brand + redTeamMonthlyBrand)
+            // Counteract Finance.close's 10% monthly decay on safetyAdjust so the bounty holds steady at +3.
+            let steady = redTeamSafetyBonus / 9.0
+            if s.safetyLastClose > 0 {
+                s.safetyScore = min(100, s.safetyScore + steady)
+            } else {
+                s.safetyAdjust = clamp(s.safetyAdjust + steady, -30, 30)
+            }
         }
         guard s.models.contains(where: { !$0.retired && !($0.released && $0.openWeights) }) else { return }
         for t in threats(s) where t.monthlyChance > 0 && s.rng.chance(t.monthlyChance) {
@@ -127,7 +227,7 @@ enum SecurityOps {
                     Sim.news(&s, "Attack on your weights foiled", "\(t.who) tried to steal your model weights. Your \(s.security.title) defences held.",
                              .company, image: "network", good: true)
                 }
-            } else if s.rng.chance(0.75 * clamp(1 - 0.6 * s.swarmSecurity, 0.1, 1.0) * max(0, Corporate.attackFactor(s))) {   // 3.8: a security-software arm
+            } else if s.rng.chance(0.75 * attackSuccessMultiplier(s) * clamp(1 - 0.6 * s.swarmSecurity, 0.1, 1.0) * max(0, Corporate.attackFactor(s))) {   // 3.8: a security-software arm
                 theft(&s, tier: t.tier, who: t.who)
                 return
             }
@@ -136,6 +236,10 @@ enum SecurityOps {
 
     static func theft(_ s: inout GameState, tier: Int, who: String) {
         guard let m = s.models.filter({ !$0.retired && !($0.released && $0.openWeights) }).max(by: { $0.c < $1.c }) else { return }
+        if s.frontier.honeypotEnabled && s.rng.chance(honeypotCatchChance) {
+            honeypotCatch(&s, modelName: m.name, tier: tier, who: who)
+            return
+        }
         s.thefts += 1
         s.boardConfidence = max(0, s.boardConfidence - 10)
         if tier <= 3 {
@@ -159,6 +263,36 @@ enum SecurityOps {
                 body += " Losing a model above the High capability line cost \(Fmt.money(fine)) in penalties."
             }
             Voices.leak(&s, model: m.name, stolen: true, title: "State hackers steal \(m.name)", body: body, cat: .policy)
+        }
+    }
+
+    /// Honeypot sting: blocks the theft, exposes the rival, grants +8 political capital and +2 brand, and triggers a rival setback.
+    static func honeypotCatch(_ s: inout GameState, modelName: String, tier: Int, who: String) {
+        s.attacksFoiled += 1
+        s.frontier.honeypotsTriggered += 1
+        s.politicalCapital = min(100, s.politicalCapital + 8)
+        s.brand = min(100, s.brand + 2)
+        let candidates = s.competitors.filter { $0.alive && s.year >= $0.def.founded.decimal }
+        let lab = (tier >= 4 ? candidates.first { $0.id == "dragonlake" } : nil) ?? candidates.randomElement(using: &s.rng)
+        if let lab, let ci = s.competitors.firstIndex(where: { $0.id == lab.id }) {
+            s.competitors[ci].brand = max(0, s.competitors[ci].brand - 5)
+            s.competitors[ci].turmoil = min(2.0, s.competitors[ci].turmoil + 0.35)
+            var delayNote = ""
+            if var proj = s.competitors[ci].project, proj.procedural {
+                proj.release = GameCalendar.addDays(proj.release, 30)
+                proj.delays += 1
+                proj.cAdjust = max(-0.15, proj.cAdjust - 0.02)
+                s.competitors[ci].nextRelease = proj.release
+                s.competitors[ci].project = proj
+                delayNote = " Their next model (\(proj.name)) slips a month under internal review."
+            }
+            Sim.news(&s, "Honeypot catches \(lab.def.name) red-handed",
+                     "\(who) pulled decoy weights from your \(modelName) honeypot vault, tracing back to \(lab.def.name). Theft blocked; +8 political capital, +2 brand, and \(lab.def.name) takes a brand (−5) and turmoil hit.\(delayNote)",
+                     .policy, image: "network", important: true, good: true)
+        } else {
+            Sim.news(&s, "Honeypot foils \(who.lowercased())",
+                     "Attackers pulled decoy weights from your \(modelName) honeypot vault and walked into a forensic trap. Theft blocked; +8 political capital and +2 brand.",
+                     .policy, image: "network", important: true, good: true)
         }
     }
 }

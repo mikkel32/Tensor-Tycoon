@@ -98,17 +98,31 @@ enum Launches {
             add("Rivals", "~\(Int((strategyOdds * 100).rounded()))% chance the leading rival answers within weeks.", false)
             if top3 { add("Regulators", "Frontier showmanship raises concern and US/EU attention a little.", false) }
         case .openWeights:
-            add("Weights", "Published on day one alongside the API.", nil)
-            add("Demand", "Developer adoption: +30% API demand that halves every month, and steady ecosystem growth.", true)
+            let lic = OpenSource.activeLicense(s)
+            add("Weights", "Published on day one under \(lic.title) alongside the API.", nil)
+            let apiText = lic.apiConversion > 1.001
+                ? "Developer adoption: +30% launch spike (halving monthly), plus ×\(Fmt.trim(lic.apiConversion, 2)) commercial API conversion under \(lic.title)."
+                : "Developer adoption: +30% API demand that halves every month, and steady ecosystem growth (×\(Fmt.trim(lic.apiConversion, 2)) API conversion)."
+            add("Demand", apiText, true)
+            add("License", "Community ×\(Fmt.trim(lic.communityGrowth, 2)) · distillation \(lic.distillShieldSummary) · API pull ×\(Fmt.trim(lic.apiConversion, 2)) · \(lic.sentimentSummary).", lic == .apache2 ? true : nil)
             var standingText = "Developers +1 and researchers +1 on top of the open-weights effect."
+            if lic == .apache2 {
+                standingText += " Apache 2.0 adds +20% goodwill and brand lift."
+            } else if lic == .enterprise {
+                standingText += " Restricted Enterprise trims developer sentiment by ~5%."
+            }
             if s.traits.openCommunity.isFinite && abs(s.traits.openCommunity) > 0.01 {
                 standingText += " Lab identity shifts open-weights ecosystem growth by \(s.traits.openCommunity > 0 ? "+" : "")\(Fmt.pct(s.traits.openCommunity, decimals: 0))."
             }
-            add("Standing", standingText, true)
+            add("Standing", standingText, lic == .enterprise ? nil : true)
+            add("Fork flywheel", "External LoRAs, GGUFs, kernels & eval PRs contribute +RP monthly at ×\(Fmt.trim(OpenSource.activeForkMultiplier(s), 2)) speed.", true)
             if Progression.isSmallLab(s) {
                 add("Small lab", "Open weights build community reach and attract contributors even without a keynote budget.", true)
             }
-            add("Rivals", "~\(Int((strategyOdds * 100).rounded()))% chance a rival answers.", false)
+            let distillNote = lic.distillExposure < 0.99
+                ? " Distillation shield cuts copying to ×\(Fmt.trim(lic.distillExposure, 2))."
+                : " Distillation exposure ×\(Fmt.trim(lic.distillExposure, 2))."
+            add("Rivals", "~\(Int((strategyOdds * 100).rounded()))% chance a rival answers.\(distillNote)", lic.distillExposure < 0.99 ? nil : false)
             if top3 { add("Regulators", "Security hawks in Washington take note.", false) }
         case .enterprise:
             add("Demand", "Public API at 75% for a month while design partners onboard.", false)
@@ -277,14 +291,22 @@ enum Launches {
     }
 
     static func planFactor(_ s: GameState, _ modelID: UUID?, consumer: Bool) -> Double {
-        guard let modelID, !s.launches.isEmpty else { return 1 }
-        for r in s.launches.reversed() {
-            if Double(GameCalendar.daysBetween(r.date, s.date)) >= window { break }
-            guard r.modelID == modelID else { continue }
-            if r.plan.isDefault && r.secondWave == nil { return 1 }
-            return curve(r, today: s.date, consumer: consumer)
+        guard let modelID else { return 1 }
+        var base = 1.0
+        if !s.launches.isEmpty {
+            for r in s.launches.reversed() {
+                if Double(GameCalendar.daysBetween(r.date, s.date)) >= window { break }
+                guard r.modelID == modelID else { continue }
+                if r.plan.isDefault && r.secondWave == nil { base = 1 }
+                else { base = curve(r, today: s.date, consumer: consumer) }
+                break
+            }
         }
-        return 1
+        // 4.1: active release license shapes commercial API conversion on open-weights models.
+        if !consumer && s.models.contains(where: { $0.id == modelID && $0.openWeights && $0.released && !$0.retired }) {
+            base *= OpenSource.activeLicense(s).apiConversion
+        }
+        return base
     }
 
     /// The pricing stance's multiplier on a model's list price during its launch window (1 otherwise).
@@ -442,13 +464,23 @@ enum Launches {
     static func valuationFactor(_ s: GameState) -> Double { 1 + 0.12 * clamp(s.marketMoves.rankMomentum, -1, 1) }
 
     /// How much more of your lead rivals copy by distilling your outputs when they plan a release on `date`: 1.5×
-    /// within nine months of a research preview of yours (one month in, so they've had time to collect outputs).
+    /// within nine months of a research preview of yours (one month in, so they've had time to collect outputs),
+    /// multiplied by the active open-weights release license's distillation exposure when you have open weights live.
     static func previewExposure(_ s: GameState, before date: Date) -> Double {
-        guard !s.launches.isEmpty else { return 1 }
-        let open = s.launches.contains { r in
+        let openPreview = !s.launches.isEmpty && s.launches.contains { r in
             r.plan.strategy == .researchPreview && GameCalendar.daysBetween(r.date, date) >= 30 && GameCalendar.daysBetween(r.date, date) <= 270
         }
-        return open ? 1.5 : 1
+        let hasOpenWeights = s.models.contains { m in
+            m.openWeights && m.released && !m.retired && GameCalendar.daysBetween(m.releaseDate ?? m.created, date) >= 0
+        }
+        return (openPreview ? 1.5 : 1.0) * (hasOpenWeights ? OpenSource.activeLicense(s).distillExposure : 1.0)
+    }
+
+    /// Crisp summary line describing the active release license's effects for launch reports and sheets.
+    static func licenseReportLine(_ s: GameState) -> String {
+        let lic = OpenSource.activeLicense(s)
+        let eco = Int(s.marketMoves.devEcosystem.rounded())
+        return "License (\(lic.title)): ecosystem growth ×\(Fmt.trim(lic.communityGrowth, 2)) (now \(eco)/100), distillation \(lic.distillShieldSummary), API pull ×\(Fmt.trim(lic.apiConversion, 2)), \(lic.sentimentSummary)."
     }
 
     /// First of the month (from Competitors.monthly): the developer ecosystem, rank momentum and contract renewals.
@@ -464,11 +496,12 @@ enum Launches {
         let frontier = Macro.frontier(s.year)
         let openBase = s.models.filter { $0.released && !$0.retired && $0.openWeights }.map(\.c).max().map { 40 * clamp(1 + $0 - frontier, 0, 1) } ?? 0
         let openTrait = s.traits.openCommunity.isFinite ? s.traits.openCommunity : 0
-        let open = openBase * clamp(1 + openTrait, 0.5, 2.0)
+        let lic = OpenSource.activeLicense(s)
+        let open = openBase * clamp(1 + openTrait, 0.5, 2.0) * lic.communityGrowth
         let devs = s.world.ready ? s.world.developers : 50
         let target = clamp(open + 150 * s.apiShareNow + 0.4 * (devs - 50) + OpenSource.ecosystemLift(s), 0, 100)   // 3.9: open-source tools + openCommunity trait
         let e = s.marketMoves.devEcosystem
-        let growRate = 0.1 * clamp(1 + 0.5 * openTrait, 0.75, 1.5)
+        let growRate = 0.1 * clamp(1 + 0.5 * openTrait, 0.75, 1.5) * clamp(0.5 + 0.5 * lic.communityGrowth, 0.75, 1.25)
         s.marketMoves.devEcosystem = e + (target - e) * (target > e ? growRate : 0.03)
     }
 
@@ -779,6 +812,9 @@ enum Launches {
             rep.segments = Market.segments(of: m.id, snap).prefix(3).map { "\($0.segment.label) \(Fmt.pct($0.share, decimals: 0))" }
         }
         rep.moves = s.marketMoves.log.filter { line in m.map { line.contains($0.name) } ?? false }
+        if r.plan.strategy == .openWeights || m?.openWeights == true {
+            rep.moves.append(licenseReportLine(s))
+        }
         rep.quotes = pressQuotes(&s, r, rank: rank, tone: tone, frontier: frontier)
         rep.benchmarks = benchmarkLines(s, r, m, rank: rank)
         rep.rivals = rivalLines(s, r)
@@ -917,6 +953,10 @@ enum Launches {
                 let what = resp.kind == "price" ? "cut its API prices" : "answer with its own launch event"
                 out.append("Expected: \(name) may \(what) — about \(Int((resp.odds * 100).rounded()))% likely, around \(resp.due.gameShort).")
             }
+        }
+        if r.plan.strategy == .openWeights || s.models.contains(where: { $0.id == r.modelID && $0.openWeights }) {
+            let lic = OpenSource.activeLicense(s)
+            out.append("Distillation (\(lic.title)): rivals copy outputs at ×\(Fmt.trim(lic.distillExposure, 2)) (\(lic.distillShieldSummary)).")
         }
         if out.isEmpty { out.append(r.plan.isDefault ? "No rival has reacted yet; their next releases are on Rival Watch." : "No rival answer expected.") }
         return out

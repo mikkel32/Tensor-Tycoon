@@ -6,19 +6,19 @@ enum GlossaryTerm: String, CaseIterable, Identifiable, Sendable {
     // The race
     case intelligenceIndex, capability, effectiveCompute, saturation, rank, taskHorizon, arenaElo, domains, milestones, indieEfficiencyTrack
     // Training
-    case forecast, scalingLadder, mfu, goodput, opsCoverage, checkpoint, lossSpike, postTraining, moe, distillation, precision, optimizers, muon2NorMuon, scion, asyncGRPO, boutiqueLoRA, rlGyms
+    case forecast, scalingLadder, mfu, goodput, opsCoverage, checkpoint, lossSpike, postTraining, moe, distillation, precision, optimizers, muon2NorMuon, scion, asyncGRPO, boutiqueLoRA, rlGyms, sparseLinearAttention
     // Compute and serving
-    case h100e, chipsPerReplica, servingCapacity, reservedCloud, spotCompute, kvQuant, prefixCaching, radixAttention, snapKV, speculativeDecoding, disaggregatedServing, coPackagedOptics, glassSubstrate, hbm16Hi, waferScaleEngine, leasing, cloudCredits
+    case h100e, chipsPerReplica, servingCapacity, reservedCloud, spotCompute, gpuSpotExchange, kvQuant, prefixCaching, radixAttention, snapKV, speculativeDecoding, disaggregatedServing, coPackagedOptics, glassSubstrate, hbm16Hi, waferScaleEngine, foundryYieldCurve, leasing, cloudCredits
     // Money
     case runRate, burn, runway, valuation, termSheet, dilution, netWorth
     // Products and customers
-    case sla, brand, openWeights, priceWar, productLines
+    case sla, brand, openWeights, releaseLicense, priceWar, productLines
     // Running the company
-    case chiefOfStaff, inbox, standingAnswers, delegates, cloudBudget, alerts, briefing, rewind, board, researchPoints, signatureSecret, smallLabAgility, categoryMastery, paperSprint, buildSynergies
+    case chiefOfStaff, inbox, standingAnswers, delegates, cloudBudget, alerts, briefing, rewind, board, boardDirectives, researchPoints, signatureSecret, smallLabAgility, categoryMastery, paperSprint, academicCollaboration, replicationBounty, hypothesisBoard, buildSynergies
     // Rivals
     case forecastBand, leapfrog, codeRed, marketCorrection, pulse
     // Safety and the frontier
-    case safetyThresholds, securityLevels, politicalCapital, rsi, swarms, alignmentDrift, deceptionProbes, c2paProvenance, alienTech
+    case safetyThresholds, securityLevels, honeypotCheckpoints, redTeamBounty, politicalCapital, rsi, swarms, alignmentDrift, deceptionProbes, c2paProvenance, alienTech
     // The world
     case stakeholders, publicMood, regulation, consequences
 
@@ -535,6 +535,58 @@ extension GlossaryTerm {
                           definition: "Domain-specific automated grading sandboxes built inside your RL Lab: Formal Math (Lean), SWE Sandboxes, Browser & Commerce, OS Cyber-Range, Physics Sim and Bio Sim.",
                           detail: "Each gym boosts models in its domain, feeds verifiable synthetic trajectories to push back the data wall, and cuts reward-hacking risk during Reasoning RL.",
                           screen: .research, aliases: ["rl gym", "verifiers", "sandboxes", "lean", "rlvr"])
+
+        // MARK: 4.1 Frontier systems
+        case .academicCollaboration:
+            GlossaryEntry(title: "Academic collaboration", category: .company,
+                          definition: "A time-limited research partnership with a university lab that pairs their faculty and students with your compute and evaluation stack.",
+                          detail: "Active collaborations boost research throughput, contribute joint paper momentum and widen your academic talent funnel — especially high-leverage for lean Garage and Startup labs without hyperscale headcount.",
+                          screen: .research, aliases: ["academic collab", "university", "partnership", "professor", "joint paper", "collab"])
+        case .replicationBounty:
+            GlossaryEntry(title: "Replication bounty", category: .company,
+                          definition: "A targeted challenge to independently reproduce a landmark paper or benchmark recipe inside your own lab.",
+                          detail: "Completing a replication bounty banks research credit, sharpens team cohesion and validates unfamiliar techniques before you commit a flagship pre-training budget to them.",
+                          screen: .research, aliases: ["replication", "bounty", "reproduce", "repro", "paper replication"])
+        case .hypothesisBoard:
+            GlossaryEntry(title: "Hypothesis board", category: .company,
+                          definition: "A research-direction board where you focus the lab's exploratory bets on a chosen capability or systems category.",
+                          detail: "Pinning a hypothesis category steers exploratory breakthroughs toward the bottleneck holding your roadmap back and builds research cohesion over time rather than scattering experiments across unrelated areas.",
+                          screen: .research, aliases: ["hypothesis", "directed breakthrough", "research direction", "cohesion", "bet"])
+        case .gpuSpotExchange:
+            GlossaryEntry(title: "GPU spot exchange", category: .compute,
+                          definition: "The live secondary market where floating spot demand pushes accelerator rental rates up during compute squeezes and down during gluts.",
+                          detail: "Watch the live spot multiplier on the Dashboard and Compute Fleet. When rates surge (especially past ×1.45), enable spot selling to monetise idle accelerators and earn burst credits without locking chips into multi-year leases.",
+                          screen: .compute, aliases: ["spot exchange", "spot market", "spot surge", "spot multiplier", "sell idle gpu", "burst credits"])
+        case .releaseLicense:
+            GlossaryEntry(title: "Release license", category: .business,
+                          definition: "The terms attached to your open-weights releases: permissive Apache-2.0, Non-Commercial research, or Restricted Enterprise.",
+                          detail: "Apache-2.0 drives the widest ecosystem adoption and community forks — feeding bonus RP back into your lab — while Non-Commercial and Enterprise licenses trade some fork velocity for tighter commercial control over rival deployment.",
+                          screen: .models, aliases: ["license", "apache", "apache2", "noncommercial", "enterprise license", "community forks", "open license"])
+        case .honeypotCheckpoints:
+            GlossaryEntry(title: "Honeypot checkpoints", category: .frontier,
+                          definition: "Instrumented decoy weight checkpoints laced with canary fingerprints to trap intruders attempting to exfiltrate your frontier models.",
+                          detail: "Even a hardened lab can face state-level espionage. Armed honeypots convert silent theft attempts into caught-red-handed stings — preserving lead advantage and generating public evidence when rivals try to clone your weights.",
+                          screen: .security, aliases: ["honeypot", "canary weights", "decoy checkpoint", "sting", "weight theft defense", "exfiltration"])
+        case .redTeamBounty:
+            GlossaryEntry(title: "Red-team bounty", category: .frontier,
+                          definition: "An ongoing bug-bounty programme that pays external security researchers to break your defences and models before hostile actors do.",
+                          detail: "Complements physical and operational security levels (SL1–SL5) and honeypot checkpoints by shrinking active attack surface and catching bypasses early across frontier weights and APIs.",
+                          screen: .security, aliases: ["red team", "bug bounty", "bounty program", "weight defense", "security bounty"])
+        case .foundryYieldCurve:
+            GlossaryEntry(title: "Foundry yield curve", category: .compute,
+                          definition: "The manufacturing learning curve that lifts good dies per wafer as your cumulative wafer volume grows across a process node.",
+                          detail: "Early tape-outs suffer lower yields and higher effective chip costs. Shipping more cumulative wafers down the line moves you up the yield ramp, cutting unit cost and squeezing more working accelerators out of scarce foundry bookings.",
+                          screen: .semiconductors, aliases: ["yield curve", "wafer yield", "learning curve", "foundry ramp", "die yield", "wafers"])
+        case .boardDirectives:
+            GlossaryEntry(title: "Board directives", category: .company,
+                          definition: "Opt-in quarterly targets set with your board — each anchored to a baseline, a measurable milestone and a deadline.",
+                          detail: "Accepting a directive focuses the company on one concrete goal (growth, capability, margin or safety) and tracks your countdown on the Dashboard. Delivering before the deadline strengthens board confidence and unlocks directive rewards.",
+                          screen: .strategy, aliases: ["directive", "board directive", "quarterly goal", "okr", "board target", "countdown"])
+        case .sparseLinearAttention:
+            GlossaryEntry(title: "Sparse, Linear & Dual-Path attention", category: .training,
+                          definition: "Next-generation sequence-mixing layers built to shatter quadratic KV-cache and context bottlenecks: Sparse (NSA/DSA), Linear (Delta-Rule) and Dual-Path Hybrid.",
+                          detail: "Sparse attention skips low-salience tokens natively on hardware; Linear Delta-Rule replaces quadratic memory with compact recurrent state; Dual-Path Hybrid interleaves both for sharp recall at massive context lengths. Pair them with NorMuon or Scion optimizers in the Model Lab for top efficiency on wide and MoE runs.",
+                          screen: .lab, aliases: ["sparse attention", "nsa", "dsa", "linear attention", "delta rule", "dual path", "dual-path hybrid", "hybrid attention"])
         }
     }
 }

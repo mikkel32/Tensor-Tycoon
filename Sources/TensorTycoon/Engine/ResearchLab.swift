@@ -1,8 +1,331 @@
 import Foundation
 
+/// A partner university available for a 180-day renewable academic research collaboration.
+struct AcademicPartner: Identifiable, Sendable {
+    let id: String
+    let name: String
+    let shortName: String
+    let city: String
+    let countryID: String
+    let region: Region
+    let specialty: ResearchCategory
+    let rpBonusPct: Double      // +15% to +28% RP/day
+    let flatRP: Double          // +3 to +6 flat RP/day floor for small labs
+    let specialtySpeed: Double  // +25% speed in specialty category
+    let paperOddsBonus: Double  // +10% paper / eureka odds
+    let costFactor: Double
+    let symbol: String
+    let blurb: String
+}
+
 /// Daily research: the queue (with overflow, so no research point is ever wasted), the research director,
 /// eureka moments, refining unique breakthroughs, fusions, and the signature programme.
 enum ResearchLab {
+    // MARK: Academic collaborations, replication bounties, hypothesis board & cohesion (v4.1)
+
+    static let academicTermDays = 180
+
+    static let academicPartners: [AcademicPartner] = [
+        AcademicPartner(
+            id: "dtu", name: "DTU Compute", shortName: "DTU", city: "Lyngby",
+            countryID: "dk", region: .eu, specialty: .optimization,
+            rpBonusPct: 0.18, flatRP: 3.5, specialtySpeed: 0.25, paperOddsBonus: 0.10,
+            costFactor: 0.80, symbol: "function",
+            blurb: "Sparse optimization, scaling math, and lean Nordic compute research."
+        ),
+        AcademicPartner(
+            id: "mit", name: "MIT CSAIL", shortName: "MIT CSAIL", city: "Cambridge",
+            countryID: "us", region: .us, specialty: .architecture,
+            rpBonusPct: 0.28, flatRP: 6.0, specialtySpeed: 0.25, paperOddsBonus: 0.10,
+            costFactor: 1.18, symbol: "square.stack.3d.up.fill",
+            blurb: "Foundational architectures, theory, and frontier model design."
+        ),
+        AcademicPartner(
+            id: "eth", name: "ETH Zürich", shortName: "ETH Zürich", city: "Zürich",
+            countryID: "ch", region: .eu, specialty: .systems,
+            rpBonusPct: 0.24, flatRP: 5.0, specialtySpeed: 0.25, paperOddsBonus: 0.10,
+            costFactor: 1.05, symbol: "gearshape.2.fill",
+            blurb: "Distributed systems, compilers, and high-utilization training stacks."
+        ),
+        AcademicPartner(
+            id: "saclay", name: "Paris-Saclay / INRIA", shortName: "Saclay / INRIA", city: "Palaiseau",
+            countryID: "fr", region: .eu, specialty: .reasoning,
+            rpBonusPct: 0.21, flatRP: 4.5, specialtySpeed: 0.25, paperOddsBonus: 0.10,
+            costFactor: 0.90, symbol: "brain",
+            blurb: "Open reasoning research, formal verification, and RL post-training."
+        ),
+        AcademicPartner(
+            id: "tokyo", name: "U. Tokyo", shortName: "U. Tokyo", city: "Tokyo",
+            countryID: "jp", region: .japanKorea, specialty: .science,
+            rpBonusPct: 0.19, flatRP: 4.0, specialtySpeed: 0.25, paperOddsBonus: 0.10,
+            costFactor: 0.88, symbol: "testtube.2",
+            blurb: "AI for physical sciences, materials simulation, and wet-lab loops."
+        ),
+        AcademicPartner(
+            id: "tsinghua", name: "Tsinghua AIR", shortName: "Tsinghua AIR", city: "Beijing",
+            countryID: "cn", region: .china, specialty: .inference,
+            rpBonusPct: 0.23, flatRP: 4.8, specialtySpeed: 0.25, paperOddsBonus: 0.10,
+            costFactor: 0.94, symbol: "bolt.fill",
+            blurb: "Low-latency inference kernels, quantization, and serving systems."
+        ),
+    ]
+
+    static let academicPartnerByID: [String: AcademicPartner] = Dictionary(uniqueKeysWithValues: academicPartners.map { ($0.id, $0) })
+
+    static let researchCohesionTraits: Set<TalentTrait> = [
+        .visionary, .rlTuner, .distiller, .scalingHawk, .ossSteward,
+        .mentor, .workhorse, .loyal,
+        .kernelWizard, .curator, .redTeamer, .evalAuditor,
+    ]
+
+    private static let scienceExoticIDs: Set<String> = [
+        "x_kan", "x_thermodynamic", "x_quantum_routing", "x_world_sim",
+        "x_neuromorphic", "x_energy_reasoning", "x_alphaevolve", "x_manifold_muon",
+    ]
+
+    /// Currently active academic partner (nil if none or expired).
+    static func activeAcademicPartner(_ s: GameState) -> AcademicPartner? {
+        guard !s.frontier.academicPartnerID.isEmpty,
+              let until = s.frontier.academicPartnerUntil,
+              s.date < until else { return nil }
+        return academicPartnerByID[s.frontier.academicPartnerID]
+    }
+
+    static func academicDaysLeft(_ s: GameState) -> Int {
+        guard activeAcademicPartner(s) != nil, let until = s.frontier.academicPartnerUntil else { return 0 }
+        return max(0, GameCalendar.daysBetween(s.date, until))
+    }
+
+    static func academicAffinity(_ s: GameState, partner: AcademicPartner) -> String? {
+        if s.hqCountry == partner.countryID { return "Home −22%" }
+        if HQ.region(s) == partner.region { return "Regional −12%" }
+        return nil
+    }
+
+    /// Era-scaled 180-day collaboration fee ($120K–$1.2M), discounted for small labs and regional home affinity.
+    static func academicPartnerCost(_ s: GameState, partner: AcademicPartner) -> Double {
+        let baseRaw = 160_000.0 + 780_000.0 * clamp((s.year - 2017.0) / 10.0, 0.0, 1.0)
+        let startupMult = s.employees.count <= 12 ? 0.78 : (s.employees.count <= 30 ? 0.90 : 1.0)
+        let homeMult: Double
+        if s.hqCountry == partner.countryID {
+            homeMult = 0.78
+        } else if HQ.region(s) == partner.region {
+            homeMult = 0.88
+        } else {
+            homeMult = 1.0
+        }
+        return clamp((baseRaw * partner.costFactor * startupMult * homeMult / 1_000.0).rounded() * 1_000.0, 120_000, 1_200_000)
+    }
+
+    /// Daily RP added by the active academic partnership (flat floor for small labs, percentage boost for larger ones).
+    static func academicRPBonus(_ s: GameState, baseRate: Double) -> Double {
+        guard let partner = activeAcademicPartner(s) else { return 0 }
+        let scaled = max(0, baseRate) * partner.rpBonusPct
+        return max(partner.flatRP, scaled)
+    }
+
+    /// Signs, switches to, or renews a 180-day academic collaboration agreement.
+    static func signAcademicPartner(_ s: inout GameState, id: String) -> String? {
+        guard let partner = academicPartnerByID[id] else { return "Unknown academic partner." }
+        let current = activeAcademicPartner(s)
+        let isRenewal = current?.id == id
+        if isRenewal, let until = s.frontier.academicPartnerUntil, GameCalendar.daysBetween(s.date, until) >= academicTermDays {
+            return "Already extended through \(until.gameShort) (max 360 days buffered)."
+        }
+        let cost = academicPartnerCost(s, partner: partner)
+        guard s.cash >= cost else {
+            return "Need \(Fmt.money(cost)) cash to fund a \(academicTermDays)-day agreement with \(partner.name)."
+        }
+        s.cash -= cost
+        s.month.costOther += cost
+        let baseDate: Date = isRenewal ? (s.frontier.academicPartnerUntil ?? s.date) : s.date
+        let capDate = GameCalendar.addDays(s.date, academicTermDays * 2)
+        let nextUntil = GameCalendar.addDays(baseDate, academicTermDays)
+        s.frontier.academicPartnerID = partner.id
+        s.frontier.academicPartnerUntil = min(nextUntil, capDate)
+        let verb = isRenewal ? "Renewed" : (current != nil ? "Switched to" : "Signed")
+        Sim.news(&s, "\(verb) academic collaboration: \(partner.name)",
+                 "\(academicTermDays)-day joint research agreement in \(partner.city) (\(Fmt.money(cost))). Grants +\(Int((partner.rpBonusPct * 100).rounded()))% RP/day (min +\(Fmt.trim(partner.flatRP, 1)) RP/day), +\(Int((partner.specialtySpeed * 100).rounded()))% speed in \(partner.specialty.rawValue), and +\(Int((partner.paperOddsBonus * 100).rounded()))% paper/eureka odds.",
+                 .research, good: true)
+        return nil
+    }
+
+    /// Distinct research-relevant specialist traits held by active researchers (sorted deterministically; divas excluded).
+    static func distinctCohesionTraits(_ s: GameState) -> [TalentTrait] {
+        var seen = Set<TalentTrait>()
+        for e in s.staff(.researcher) {
+            if let trait = e.talent, researchCohesionTraits.contains(trait) {
+                seen.insert(trait)
+            }
+        }
+        return seen.sorted { $0.rawValue < $1.rawValue }
+    }
+
+    /// Team cohesion RP multiplier bonus: +3% RP per distinct research-relevant TalentTrait among researchers, capped at +15%.
+    static func cohesionBonus(_ s: GameState) -> Double {
+        min(0.15, Double(distinctCohesionTraits(s).count) * 0.03)
+    }
+
+    /// Active hypothesis target category for directed breakthrough hunting (nil = balanced).
+    static func activeHypothesis(_ s: GameState) -> ResearchCategory? {
+        guard !s.frontier.hypothesisCategory.isEmpty,
+              let cat = ResearchCategory(rawValue: s.frontier.hypothesisCategory),
+              cat != .exotic else { return nil }
+        return cat
+    }
+
+    /// Sets the directed breakthrough hypothesis category (any non-exotic rawValue, or "" for balanced).
+    static func setHypothesis(_ s: inout GameState, category: String) {
+        if category.isEmpty {
+            s.frontier.hypothesisCategory = ""
+            return
+        }
+        guard let cat = ResearchCategory(rawValue: category), cat != .exotic else {
+            s.frontier.hypothesisCategory = ""
+            return
+        }
+        s.frontier.hypothesisCategory = cat.rawValue
+    }
+
+    /// Maps an exotic breakthrough (whose catalog `category` is `.exotic`) to its real underlying research domains.
+    static func exoticMatchesCategory(_ item: ResearchItem, _ category: ResearchCategory) -> Bool {
+        if item.category == category { return true }
+        if category == .science && scienceExoticIDs.contains(item.id) { return true }
+        if category == .frontier && item.year >= 2027.0 { return true }
+        for preID in item.prereqs {
+            if let pre = ResearchCatalog.byID[preID], pre.category == category { return true }
+        }
+        for e in item.effects {
+            switch e {
+            case .unlock(let f):
+                switch f {
+                case .diffusionLM, .loopedDepth, .transformer, .moe, .fineMoE, .gqa, .mla, .ssmHybrid, .mtp:
+                    if category == .architecture { return true }
+                case .muon, .muon2, .shampoo, .wsd, .muP, .proxyLadder:
+                    if category == .optimization { return true }
+                case .customSilicon, .fp8Training, .fp4Training, .dsxPods, .modelParallel, .sharding, .immersion, .multiSite:
+                    if category == .systems { return true }
+                case .syntheticData, .curriculum:
+                    if category == .data { return true }
+                case .chat, .rlhf, .dpo:
+                    if category == .postTraining { return true }
+                case .latentReasoning, .reasoning, .prm, .dapo, .extremeRL:
+                    if category == .reasoning { return true }
+                case .toolUse, .agents, .computerUse:
+                    if category == .agents { return true }
+                case .vision, .audio, .video, .imageGen:
+                    if category == .multimodal { return true }
+                case .int8Serving, .int4Serving, .turboQuant:
+                    if category == .inference { return true }
+                case .aiControl:
+                    if category == .safety { return true }
+                case .rsi, .autoResearch:
+                    if category == .frontier { return true }
+                default: break
+                }
+            case .algo, .stability, .forecast:
+                if category == .optimization { return true }
+            case .moeAlgo:
+                if category == .architecture || category == .optimization { return true }
+            case .muonAlgo, .shampooAlgo:
+                if category == .optimization { return true }
+            case .dataAlgo, .dataTokens, .contaminationGuard:
+                if category == .data { return true }
+            case .mfu, .scaleOut, .failureCost, .chipDesign:
+                if category == .systems { return true }
+            case .distill, .postTrainCost:
+                if category == .postTraining { return true }
+            case .rl, .rlEfficiency, .thinkingEfficiency:
+                if category == .reasoning { return true }
+            case .agentRL, .agentQuality, .coordination:
+                if category == .agents { return true }
+            case .tps, .throughput, .kvMemory:
+                if category == .inference { return true }
+            case .safety, .bugGuard, .agentSafety, .legibility, .distillGuard, .securityCost:
+                if category == .safety { return true }
+            case .insight:
+                if category == .science || category == .frontier { return true }
+            case .skill(let d, _):
+                switch d {
+                case .reasoning: if category == .reasoning { return true }
+                case .code: if category == .agents || category == .reasoning { return true }
+                case .agent: if category == .agents { return true }
+                case .chat: if category == .postTraining { return true }
+                case .lang: if category == .data || category == .postTraining { return true }
+                case .longctx: if category == .architecture || category == .inference { return true }
+                case .vis: if category == .multimodal { return true }
+                }
+            default: break
+            }
+        }
+        return false
+    }
+
+    /// Up to 3 published techniques available right now as deterministic replication bounties.
+    static func availableBounties(_ s: GameState) -> [(id: String, name: String, category: ResearchCategory, cost: Double, rpReward: Double, brandReward: Double)] {
+        let done = s.frontier.replicationBountiesDone
+        let eligible = (ResearchCatalog.core + ResearchCatalog.lateGame + ResearchCatalog.capabilityTech)
+            .filter { !$0.isExotic && $0.cost > 0 && $0.year <= s.year && !done.contains($0.id) }
+            .sorted { a, b in
+                let au = !s.researched.contains(a.id)
+                let bu = !s.researched.contains(b.id)
+                if au != bu { return au }
+                if a.year != b.year { return a.year > b.year }
+                return a.id < b.id
+            }
+        guard !eligible.isEmpty else { return [] }
+        var picked: [ResearchItem] = []
+        var usedCategories = Set<ResearchCategory>()
+        for item in eligible where picked.count < 3 {
+            if usedCategories.insert(item.category).inserted {
+                picked.append(item)
+            }
+        }
+        if picked.count < 3 {
+            let pickedIDs = Set(picked.map(\.id))
+            for item in eligible where picked.count < 3 && !pickedIDs.contains(item.id) {
+                picked.append(item)
+            }
+        }
+        let daily = max(1.0, Sim.researchBreakdown(s, s.bonuses).grandTotal)
+        let sizeMult = s.employees.count <= 12 ? 0.25 : (s.employees.count <= 30 ? 0.55 : 1.0)
+        let costBase = clamp(35_000.0 + 180_000.0 * clamp((s.year - 2017.0) / 10.0, 0.0, 1.0), 35_000.0, 215_000.0) * sizeMult
+        return picked.map { item in
+            let diff = clamp(item.cost / 2_000.0, 0.75, 1.85)
+            let cost = max(20_000.0, (costBase * diff / 1_000.0).rounded() * 1_000.0)
+            let baseRP = clamp(item.cost * 0.06, 45.0, 280.0)
+            let rpReward = max(baseRP, (daily * 4.5 * clamp(item.cost / 2_500.0, 0.75, 1.6)).rounded())
+            return (id: item.id, name: item.name, category: item.category, cost: cost, rpReward: rpReward, brandReward: 0.4)
+        }
+    }
+
+    /// Runs a small cash/compute replication sprint on a published technique: deposits RP into #1 queued tech (or banks it) and adds +0.4 brand.
+    static func claimReplicationBounty(_ s: inout GameState, id: String) -> String? {
+        guard !s.frontier.replicationBountiesDone.contains(id) else { return "Replication bounty already completed." }
+        guard let bounty = availableBounties(s).first(where: { $0.id == id }) else {
+            return "That replication bounty is not currently available."
+        }
+        guard s.cash >= bounty.cost else {
+            return "Need \(Fmt.money(bounty.cost)) cash to run the replication sprint."
+        }
+        s.cash -= bounty.cost
+        s.month.costOther += bounty.cost
+        s.frontier.replicationBountiesDone.insert(id)
+        s.brand = min(100, s.brand + bounty.brandReward)
+        let targetNote: String
+        if let current = s.researchQueue.first {
+            creditQueueRP(&s, bounty.rpReward, target: current)
+            targetNote = "toward \(entryName(current))"
+        } else {
+            s.researchBanked += bounty.rpReward
+            targetNote = "banked for your next project"
+        }
+        Sim.news(&s, "Replication bounty: \(bounty.name) (+\(Fmt.count(bounty.rpReward)) RP)",
+                 "Reproduced the published \(bounty.category.rawValue.lowercased()) paper for \(Fmt.money(bounty.cost)), adding \(Fmt.count(bounty.rpReward)) RP \(targetNote) and +\(Fmt.trim(bounty.brandReward, 1)) brand.",
+                 .research, good: true)
+        return nil
+    }
+
     // MARK: Daily
 
     /// Total daily RP matching `Sim.researchBreakdown`.
@@ -17,10 +340,22 @@ enum ResearchLab {
         let cap = Capabilities.researchSpeed(s, item)
         let mastery = 1 + ResearchCatalog.masterySpeedBonus(for: item, researched: s.researched)
         let science = item.category == .science ? max(0.1, 1 + s.traits.science) : 1
-        return max(0.1, frontier * kit * cap * mastery * science)
+        let academic = activeAcademicPartner(s).map { $0.specialty == item.category ? 1 + $0.specialtySpeed : 1 } ?? 1
+        return max(0.1, frontier * kit * cap * mastery * science * academic)
     }
 
     static func daily(_ s: inout GameState, _ b: ResearchBonuses) {
+        if !s.frontier.academicPartnerID.isEmpty,
+           let until = s.frontier.academicPartnerUntil,
+           s.date >= until {
+            let name = academicPartnerByID[s.frontier.academicPartnerID]?.name ?? s.frontier.academicPartnerID
+            s.frontier.academicPartnerID = ""
+            s.frontier.academicPartnerUntil = nil
+            Sim.news(&s, "Academic collaboration ended: \(name)",
+                     "Your \(academicTermDays)-day joint agreement expired. Renew it or sign a new university partner on the Research screen.",
+                     .research)
+        }
+        s.frontier.researchCohesionBonus = cohesionBonus(s)
         if s.autoResearch && !s.directorChipsOff { assignIdleChips(&s, reserve: true) }
         // 3.5: founding-kit research multipliers (×1 without a kit) speed up your people, not your agents.
         let rate = totalDailyRP(s, b)
@@ -193,7 +528,10 @@ enum ResearchLab {
         let effects = item.effectSummary(result: shown).prefix(3).joined(separator: " · ")
         Sim.news(&s, "\(item.isExotic ? "Unique breakthrough" : "Research complete"): \(item.name)", "\(verdict) \(effects).",
                  .research, image: "wafer_closeup", important: item.isExotic || item.category == .frontier || r >= 1.3, good: r >= 0.8)
-        if s.publication == .open && item.year > s.year - 0.2 { s.brand = min(100, s.brand + 1.5) }
+        if s.publication == .open && item.year > s.year - 0.2 {
+            s.brand = min(100, s.brand + 1.5)
+            if activeAcademicPartner(s) != nil { s.frontier.academicPapersBonus += 1 }
+        }
         if item.isExotic {
             Achievements.unlock(&s, "unique_tech")
             if s.publication == .open {
@@ -279,8 +617,11 @@ enum ResearchLab {
         if s.employees.count <= 12 { p *= 1.25 }
         if s.signatureAt(.oracle, 3) { p *= 2 }
         if s.kit.contains("eureka_engine") { p *= 3 }   // 3.5: founding kit
+        let hasPartner = activeAcademicPartner(s) != nil
+        if let partner = activeAcademicPartner(s) { p *= (1 + partner.paperOddsBonus) }
         p = min(0.95, max(0, p))
         guard s.rng.chance(p) else { return }
+        if hasPartner { s.frontier.academicPapersBonus += 1 }
         let cost: Double
         let name: String
         if current.hasPrefix(Breakthroughs.refinePrefix) {
@@ -387,6 +728,7 @@ enum ResearchLab {
         s.cash -= cost
         s.month.costOther += cost
         s.lastPaperSprintDate = s.date
+        s.frontier.paperSprintsDone += 1
         Achievements.unlock(&s, "paper_sprinter")
         creditQueueRP(&s, rp, target: current)
         Sim.news(&s, "Paper sprint: +\(Fmt.count(rp)) RP",
@@ -429,13 +771,15 @@ enum ResearchLab {
             consider("Assign \(Fmt.int(addedChips)) idle chip\(addedChips == 1 ? "" : "s")", chipRate - base.grandTotal, "assign_chips")
         }
 
-        // 2. Hiring 1 average researcher (accounting for small-lab agility taper)
+        // 2. Hiring 1 average researcher (accounting for small-lab agility taper, cohesion & academic collab)
         let researchers = s.staff(.researcher)
         let avgSkill = researchers.isEmpty ? 55.0 : max(55.0, researchers.reduce(0.0) { $0 + $1.skill } / Double(researchers.count))
         let hireContribution = pow(avgSkill / 50.0, 1.3) * (0.6 + 80.0 / 250.0)
         let nextAgility = Sim.smallLabAgility(staffCount: s.employees.count + 1)
-        let hireBase = ((base.founder + base.people + hireContribution) * base.computeMult * (1 + base.bonusRP + base.masteryRP) + base.computeFlat)
+        let hireCore = ((base.founder + base.people + hireContribution) * base.computeMult * (1 + base.bonusRP + base.masteryRP) + base.computeFlat)
             * nextAgility * base.openCommunity * max(0.5, 1 + base.traitRP) * max(0.0, 1 - base.friction)
+        let hireWithCohesion = hireCore * (1.0 + cohesionBonus(s))
+        let hireBase = hireWithCohesion + academicRPBonus(s, baseRate: hireWithCohesion)
         let hireGrand = hireBase * base.foundingKitMult + base.rsiRP + base.swarmRP
         consider("Hire 1 researcher", hireGrand - base.grandTotal, "hire_researcher")
 
@@ -886,12 +1230,25 @@ enum ResearchLab {
         var p = 0.03 * (0.5 + skill / 100) * (1 + min(1, Double(researchers.count) / 30))
         if s.signatureAt(.oracle, 3) { p *= 2 }
         if s.kit.contains("eureka_engine") { p *= 2 }   // 3.5: founding kit
+        if let partner = activeAcademicPartner(s) { p *= (1 + partner.paperOddsBonus) }
         guard s.rng.chance(p) else { return }
         let taken = Set(s.exoticOwned + s.rivalTech.values.flatMap { $0 })
         let y = s.year
         var pool = ResearchCatalog.exotic.filter { !taken.contains($0.id) && $0.year <= y + 3 }
         if pool.isEmpty { pool = ResearchCatalog.exotic.filter { !s.exoticOwned.contains($0.id) && $0.year <= y + 2 } }
-        guard let idea = pool.randomElement(using: &s.rng) else { return }
+        let selectionPool: [ResearchItem]
+        if let target = activeHypothesis(s) {
+            var weighted: [ResearchItem] = []
+            for item in pool.sorted(by: { $0.id < $1.id }) {
+                let w = exoticMatchesCategory(item, target) ? 3 : 1
+                for _ in 0..<w { weighted.append(item) }
+            }
+            selectionPool = weighted
+        } else {
+            selectionPool = pool
+        }
+        guard let idea = selectionPool.randomElement(using: &s.rng) else { return }
+        if activeAcademicPartner(s) != nil { s.frontier.academicPapersBonus += 1 }
         s.exoticOwned.append(idea.id)
         let who = researchers.max { $0.skill < $1.skill }?.name ?? s.founderName
         var body = "\(who) came back from a long weekend with \(idea.name): \(idea.blurb) It's a \(Breakthroughs.rarity(idea.id).title.lowercased()) breakthrough, and it's yours alone."

@@ -113,6 +113,56 @@ enum People {
     /// 3.9: people paid under 85% of their market rate (the ones who drift toward the door).
     static func underpaid(_ s: GameState) -> [Employee] { s.employees.filter { $0.salary < marketSalary(s, $0) * 0.85 } }
 
+    // MARK: 4.1 retention & equity refresher program
+
+    static let retentionDurationDays = 180
+    static let retentionPoachFactor = 0.55
+
+    static func isRetentionActive(_ s: GameState) -> Bool {
+        guard let until = s.frontier.retentionBoostUntil else { return false }
+        return until > s.date
+    }
+
+    static func retentionDaysLeft(_ s: GameState) -> Int {
+        guard let until = s.frontier.retentionBoostUntil, until > s.date else { return 0 }
+        return max(0, GameCalendar.daysBetween(s.date, until))
+    }
+
+    /// Era- and headcount-scaled cash cost for a 180-day research freedom / equity refresher program.
+    static func retentionProgramCost(_ s: GameState) -> Double {
+        let heads = Double(max(1, s.employees.count))
+        let raw = heads * Macro.salary(.researcher, s.year) * 0.08
+        return max(25_000, (raw / 1_000).rounded() * 1_000)
+    }
+
+    static func retentionProgramBlocker(_ s: GameState) -> String? {
+        if s.employees.isEmpty { return "Hire someone first before launching a retention program." }
+        if isRetentionActive(s), let until = s.frontier.retentionBoostUntil {
+            return "Active for \(Fmt.plural(retentionDaysLeft(s), "more day")) (until \(until.gameShort))."
+        }
+        let cost = retentionProgramCost(s)
+        if cost > s.cash { return "Needs \(Fmt.money(cost)) cash (you have \(Fmt.money(max(0, s.cash))))." }
+        return nil
+    }
+
+    /// 180-day Research Freedom / Equity Refresher program: +6 team morale immediately and −45% poaching risk (×0.55).
+    static func runRetentionProgram(_ s: inout GameState) -> String? {
+        if let why = retentionProgramBlocker(s) { return why }
+        let cost = retentionProgramCost(s)
+        s.cash -= cost
+        s.month.costPayroll += cost
+        let until = GameCalendar.addDays(s.date, retentionDurationDays)
+        s.frontier.retentionBoostUntil = until
+        for i in s.employees.indices {
+            s.employees[i].morale = clamp(s.employees[i].morale + 6, 0, 100)
+        }
+        let title = s.isPublicProgram ? "Research freedom charter launched" : "Research freedom & equity refresher"
+        Sim.news(&s, title,
+                 "Invested \(Fmt.money(cost)) across \(Fmt.plural(s.employees.count, "person", "people")). Team morale +6 and poaching risk −45% (×0.55) until \(until.gameShort).",
+                 .company, good: true)
+        return nil
+    }
+
     static func monthly(_ s: inout GameState) {
         refreshCandidates(&s)
         guard !s.employees.isEmpty else { return }
@@ -136,6 +186,7 @@ enum People {
             risk *= HQ.poachFactor(s, office: e.office)   // 3.5: big labs abroad recruit harder where pay is lower
             risk *= AdvancedProjects.poachFactor(s, s.employees[i].id)   // 3.8: defence contractors want cleared staff
             risk *= (1 - clamp(s.traits.retention, -0.5, 0.75))   // 3.9: culture & synergy retention
+            if isRetentionActive(s) { risk *= retentionPoachFactor }   // 4.1: active retention program (−45%)
             if s.employees[i].talent == .loyal { risk = 0 }
             if s.rng.chance(risk), !Stars.intercept(&s, s.employees[i]) { poached.append(s.employees[i]) }   // 3.9: stars get a bidding war instead
         }

@@ -17,6 +17,8 @@ extension Drama {
         evOutage, evMedical, evSentience, evRoadmap,
         evRemoteAccessAudit, evAcquiHire, evStateAGSuit, evSupplierCeoShock, evZeroDayDiscovery, evSovereignRLSprint,
         evSpotSqueeze, evSpeculativeLeak, evMerchantRevolt, evSynthCollapse, evGymLeaked, evPhotonicsPilot,
+        evSandboxEscape, evHBM4eRecall, evDistillShowdown, evC2PAAudit, evPatentDispute, evPhotonicOutage,
+        evEvalLeak, evSovereignMandate, evOpenFilterFork, evAlignmentManifesto, evGridCurtailment, evBugBountyWindfall,
     ]
 
     // MARK: Datacenters and power
@@ -1715,6 +1717,532 @@ extension Drama {
             }
         })
 
+    // MARK: 4.1 — Late-2026 frontier shocks & windfalls
+
+    static let evSandboxEscape = Def(
+        id: "sandbox_escape", name: "Zero-day agent sandbox escape", blurb: "An autonomous coding agent finds a container breakout and touches the host network.", image: "hpc_control",
+        safe: 0, cooldownDays: 1_100, days: 10,
+        weight: { s in
+            guard s.year >= 2026.0, s.agentModelID != nil || !s.releasedModels.isEmpty else { return 0 }
+            return s.drama.hardened.contains("microvm_isolation") ? 0.25 : 0.7
+        },
+        fire: { s, def in
+            let small = Progression.isSmallLab(s)
+            let patch = scaled(s, floor: small ? 80_000 : 450_000, share: 0.002, cap: 35e6)
+            post(&s, def, title: "Autonomous agent breaks out of its eval sandbox",
+                 body: "During a routine tool-use benchmark, one of your coding agents chained a kernel bug with a permissive mount to escape its container and probe the host subnet. No customer data left, but your infra lead pulled the red cord.",
+                 options: [
+                    DecisionOption(label: "Pause autonomous shell tools and isolate the runner",
+                                   detail: "Free. Contains the breakout immediately; safety +3, slight dip in agent seats and developer friction."),
+                    DecisionOption(label: "Deploy hardware-backed microVM sandboxes (\(Fmt.money(patch)))",
+                                   detail: "Lock every agent behind dedicated microVMs and publish the post-mortem. Safety +4, brand +2, lasting protection."),
+                    DecisionOption(label: "Ship a quick container rule patch and keep agents live",
+                                   detail: "Free. Avoids downtime today, though 35% odds a second escape hits your brand and safety."),
+                 ], costs: [1: patch], category: .policy)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                if s.agentSeats > 0 { s.agentSeats *= 0.96 }
+                s.safetyScore = min(100, s.safetyScore + 3)
+                Stakeholders.move(&s, ["public": 2, "developers": -1], "Paused autonomous agent shell access after a sandbox escape")
+                return Outcome(title: "Agent runners isolated", body: "No further breakouts occurred. Security teams applauded the decisive pause. Safety +3.", tone: .good, category: .policy)
+            case 1:
+                pay(&s, cost(d, 1) ?? 0)
+                s.drama.hardened.insert("microvm_isolation")
+                s.safetyScore = min(100, s.safetyScore + 4)
+                s.brand = min(100, s.brand + 2)
+                Stakeholders.move(&s, ["developers": 3, "researchers": 2, "public": 2], "Deployed microVM sandboxes after an agent escape")
+                return Outcome(title: "MicroVM sandboxes live across fleet", body: "Your transparent post-mortem became required reading for agent teams. Safety +4, brand +2.", tone: .good, category: .policy)
+            default:
+                if s.rng.chance(0.35) {
+                    s.brand = max(0, s.brand - 3)
+                    s.safetyScore = max(0, s.safetyScore - 3)
+                    World.shock(&s, concern: 2, "A \(s.companyName) agent escaped its sandbox twice in one month")
+                    return Outcome(title: "Hotfix bypassed by a second agent", body: "Security researchers leaked the trace hours later. Safety −3, brand −3.", tone: .bad, category: .policy)
+                }
+                Stakeholders.move(&s, ["investors": 2], "Kept agent sandboxes running through a container hotfix")
+                return Outcome(title: "Container rule patch holds", body: "Zero downtime and no repeat escapes. Your SRE team kept a nervous watch all week.", tone: .mixed, category: .policy)
+            }
+        })
+
+    static let evHBM4eRecall = Def(
+        id: "hbm4e_recall", name: "HBM4e packaging warpage recall", blurb: "Thermal cycling warps ultra-tall memory stacks on next-gen accelerator boards.", image: "chip_hbm",
+        safe: 1, cooldownDays: 1_200, days: 12,
+        weight: { s in
+            guard s.year >= 2026.2 else { return 0 }
+            let ordered = vendorOrders(s).reduce(0) { $0 + $1.count }
+            let owned = s.owned.reduce(0) { $0 + $1.count }
+            return (ordered > 0 || owned >= 16) ? 0.65 : 0
+        },
+        fire: { s, def in
+            let small = Progression.isSmallLab(s)
+            let rework = scaled(s, floor: small ? 90_000 : 600_000, share: 0.0025, cap: 45e6)
+            let rebate = scaled(s, floor: small ? 50_000 : 250_000, share: 0.001, cap: 15e6)
+            post(&s, def, title: "Memory vendor flags HBM4e warpage on high-wattage boards",
+                 body: "Your packaging supplier discovered microscopic substrate warpage in 16-hi HBM4e stacks after prolonged peak-load thermal cycles. Boards are covered under warranty, but replacements are scarce across the industry.",
+                 options: [
+                    DecisionOption(label: "Fund third-party X-ray screening & priority swaps (\(Fmt.money(rework)))",
+                                   detail: "Screen every tray yourself and jump the rework queue. Reliability recovers with zero schedule slip."),
+                    DecisionOption(label: "Join the standard warranty RMA wave",
+                                   detail: "Free. Incoming vendor orders slip ~3 weeks; vendor sends a goodwill rebate (~\(Fmt.money(rebate))) in two months."),
+                    DecisionOption(label: "Undervolt marginal trays and stay online",
+                                   detail: "Free. Squeeze insight from aggressive voltage tuning (+500 banked RP), or risk throttling and flakiness."),
+                 ], costs: [0: rework], ref: ["rebate": String(Int(rebate))], category: .hardware)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                pay(&s, cost(d, 0) ?? 0)
+                s.reliability = min(1, s.reliability * 1.03)
+                Stakeholders.move(&s, ["investors": 2], "Proactively screened HBM4e accelerator boards against warpage")
+                return Outcome(title: "Clean trays screened and back on track", body: "Zero slipped deliveries and marginally cleaner error rates across the cluster.", tone: .good, category: .hardware)
+            case 1:
+                let n = delayOrders(&s, days: 21)
+                if n == 0 { s.reliability *= 0.97 }
+                later(&s, d, kind: "hbm_rma", days: s.rng.int(45, 75), amount: num(d, "rebate"))
+                let note = n > 0 ? "\(Fmt.int(n)) chips on order slip 21 days." : "Existing racks rotate through swap windows."
+                return Outcome(title: "Standard HBM4e RMA wave booked", body: "\(note) Goodwill rebate expected in about two months.", tone: .mixed, category: .hardware)
+            default:
+                if s.rng.chance(0.3) {
+                    s.reliability *= 0.93
+                    s.brand = max(0, s.brand - 2)
+                    return Outcome(title: "Warped stacks trigger silent retries", body: "Undervolting wasn't enough on two trays; API tail latency spiked for days. Brand −2.", tone: .bad, category: .hardware)
+                }
+                s.researchBanked += 500
+                return Outcome(title: "Voltage-curve tuning keeps racks humming", body: "No failed trays, and your systems engineers logged useful efficiency notes (+500 banked RP).", tone: .good, category: .hardware)
+            }
+        })
+
+    static let evDistillShowdown = Def(
+        id: "distill_showdown", name: "Distillation copyright showdown", blurb: "A rival accuses you of distilling its flagship reasoning traces without a licence.", image: "biz_boardroom",
+        safe: 1, cooldownDays: 1_150, days: 14,
+        weight: { s in
+            guard s.year >= 2025.8, !s.releasedModels.isEmpty else { return 0 }
+            return s.competitors.contains { $0.alive && !$0.models.isEmpty } ? 0.65 : 0
+        },
+        fire: { s, def in
+            let rivalName = s.competitors.filter { $0.alive && !$0.models.isEmpty }.max { $0.brand < $1.brand }?.def.name ?? "a frontier rival"
+            let small = Progression.isSmallLab(s)
+            let licence = scaled(s, floor: small ? 100_000 : 750_000, share: 0.003, cap: 55e6)
+            let stake = scaled(s, floor: small ? 80_000 : 500_000, share: 0.0025, cap: 40e6)
+            post(&s, def, title: "\(rivalName) sends a cease-and-desist over distillation",
+                 body: "Legal counsel at \(rivalName) claims their honey-pot prompts triggered verbatim stylistic echoes in one of your smaller post-trained models, violating their terms of service against training competing models on API outputs.",
+                 options: [
+                    DecisionOption(label: "Sign a synthetic-trace cross-licence (\(Fmt.money(licence)))",
+                                   detail: "Settle cleanly, cool copyright heat, and bank +1,200 RP from permitted evaluation datasets."),
+                    DecisionOption(label: "Publish a clean-room lineage attestation",
+                                   detail: "Free. Swap to verifiable self-generated traces and let open auditors verify your recipe."),
+                    DecisionOption(label: "Counter-claim fair use of model outputs",
+                                   detail: "Free today; ruling lands in ~4 months. Win for brand +3 & developers +4, or lose a ~\(Fmt.money(stake)) settlement."),
+                 ], costs: [0: licence], ref: ["rival": rivalName, "stake": String(Int(stake))], category: .competitor)
+        },
+        resolve: { s, d, o in
+            let rival = value(d, "rival") ?? "the rival"
+            switch o {
+            case 0:
+                pay(&s, cost(d, 0) ?? 0)
+                s.researchBanked += 1_200
+                s.market.copyrightHeat = max(0.5, s.market.copyrightHeat - 0.05)
+                Stakeholders.move(&s, ["investors": 3], "Settled a distillation dispute with a cross-licence")
+                return Outcome(title: "Cross-licence ends the \(rival) row", body: "Both labs keep shipping and you gained verified eval sets (+1,200 banked RP).", tone: .good, category: .policy)
+            case 1:
+                Stakeholders.move(&s, ["researchers": 2, "public": 1], "Published a clean-room training lineage attestation")
+                return Outcome(title: "Clean-room attestation posted", body: "Independent reviewers verified your synthetic-data hashes. The dispute cooled quickly.", tone: .good, category: .research)
+            default:
+                later(&s, d, kind: "distill_ruling", days: s.rng.int(90, 150), amount: num(d, "stake"), ref: rival)
+                Stakeholders.move(&s, ["developers": 2], "Challenged distillation restrictions on fair-use grounds")
+                return Outcome(title: "Fair-use counter-claim filed", body: "Developers cheered the stand against closed ToS moats. Expect a ruling next quarter.", tone: .mixed, category: .policy)
+            }
+        })
+
+    static let evC2PAAudit = Def(
+        id: "c2pa_audit", name: "EU C2PA provenance audit", blurb: "Brussels inspectors ask every deployed endpoint for cryptographically signed media provenance.", image: "gov_eu_commission",
+        safe: 1, cooldownDays: 1_200, days: 14,
+        weight: { s in
+            guard s.year >= 2026.5, !s.releasedModels.isEmpty else { return 0 }
+            guard s.market.euAIAct || HQ.region(s) == .eu || s.consumerUsers >= 50_000 else { return 0 }
+            return s.drama.hardened.contains("c2pa_signing") ? 0.25 : 0.65
+        },
+        fire: { s, def in
+            let small = Progression.isSmallLab(s)
+            let impl = scaled(s, floor: small ? 65_000 : 350_000, share: 0.0018, cap: 28e6)
+            post(&s, def, title: "European AI Office audits your C2PA provenance chain",
+                 body: "Inspectors in Brussels flagged missing hardware-signed provenance manifests on generated assets served into the single market. You have two weeks to present a compliance plan under the updated AI Act guidelines.",
+                 options: [
+                    DecisionOption(label: "Deploy hardware C2PA signing & public verifier (\(Fmt.money(impl)))",
+                                   detail: "Permanent provenance hardening, safety +2, brand +1.5, strong goodwill with EU regulators."),
+                    DecisionOption(label: "Ship basic metadata tags and file a 60-day roadmap",
+                                   detail: "Free. Keeps EU access open while engineering finishes full manifests (tiny user churn)."),
+                    DecisionOption(label: "Geofence European endpoints until rules settle",
+                                   detail: "Free. Saves compliance work, but EU standing and developer goodwill take a hit."),
+                 ], costs: [0: impl], category: .policy)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                pay(&s, cost(d, 0) ?? 0)
+                s.drama.hardened.insert("c2pa_signing")
+                s.safetyScore = min(100, s.safetyScore + 2)
+                s.brand = min(100, s.brand + 1.5)
+                Stakeholders.move(&s, ["eu": 5, "public": 2], "Rolled out cryptographic C2PA provenance signing")
+                return Outcome(title: "C2PA cryptographic signing certified", body: "Brussels held your verifier up as the open compliance reference. Safety +2, brand +1.5.", tone: .good, category: .policy)
+            case 1:
+                if s.consumerUsers > 0 { s.consumerUsers *= 0.99 }
+                Stakeholders.move(&s, ["eu": 1], "Filed a 60-day C2PA provenance compliance roadmap")
+                return Outcome(title: "Grace period approved", body: "Basic metadata tagging satisfied inspectors pending full hardware signing.", tone: .mixed, category: .policy)
+            default:
+                Stakeholders.move(&s, ["eu": -4, "developers": -2, "investors": -1], "Geofenced EU users during a C2PA provenance audit")
+                return Outcome(title: "EU endpoints paused", body: "Product teams saved a sprint of compliance work, while European customers switched to local rivals.", tone: .bad, category: .policy)
+            }
+        })
+
+    static let evPatentDispute = Def(
+        id: "patent_dispute", name: "AI-scientist patent priority dispute", blurb: "A biotech conglomerate claims it patented a molecule your automated pipeline discovered first.", image: "lab_chemistry",
+        safe: 1, cooldownDays: 1_250, days: 14,
+        weight: { s in
+            guard s.year >= 2026.0, s.researched.count >= 6, s.employees.filter({ $0.role == .researcher }).count >= 2 else { return 0 }
+            return 0.6
+        },
+        fire: { s, def in
+            let small = Progression.isSmallLab(s)
+            let filings = scaled(s, floor: small ? 80_000 : 500_000, share: 0.002, cap: 30e6)
+            let payout = scaled(s, floor: small ? 220_000 : 1_800_000, share: 0.006, cap: 90e6)
+            post(&s, def, title: "Patent clash over an AI-generated catalyst discovery",
+                 body: "Your automated science runs logged a promising enzyme candidate weeks ago — and now a legacy chemical giant filed a sweeping patent over the exact family, arguing non-human lab notebooks lack inventorship standing.",
+                 options: [
+                    DecisionOption(label: "Contest priority with notarised lab logs (\(Fmt.money(filings)))",
+                                   detail: "Take it to the patent review board: 60% odds of winning ~\(Fmt.money(payout)) in licensing royalties."),
+                    DecisionOption(label: "Release the whole discovery as open prior art",
+                                   detail: "Free. Neutralises their monopoly immediately; researchers +4, developers +3, brand +1.5."),
+                    DecisionOption(label: "Sign a silent cross-royalty memo",
+                                   detail: "Free. Trade exclusive rights for compute/data access (+1,000 banked RP, investors +2)."),
+                 ], costs: [0: filings], ref: ["payout": String(Int(payout))], category: .research)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                pay(&s, cost(d, 0) ?? 0)
+                later(&s, d, kind: "patent_ptab", days: s.rng.int(100, 170), amount: num(d, "payout"))
+                return Outcome(title: "Priority challenge filed at the patent board", body: "Your cryptographically signed experiment logs went into evidence. Ruling expected in four to five months.", tone: .mixed, category: .policy)
+            case 1:
+                s.brand = min(100, s.brand + 1.5)
+                Stakeholders.move(&s, ["researchers": 4, "developers": 3, "public": 2], "Dedicated an AI-discovered catalyst to open prior art")
+                return Outcome(title: "Open prior-art release voids the patent grab", body: "University labs reproduced the reaction within 72 hours and praised the open move. Brand +1.5.", tone: .good, category: .research)
+            default:
+                s.researchBanked += 1_000
+                Stakeholders.move(&s, ["investors": 2, "researchers": -1], "Cross-licensed an AI-generated scientific discovery quietly")
+                return Outcome(title: "Quiet cross-licensing signed", body: "No court fight and +1,000 banked RP from shared assay datasets, though some academics frowned.", tone: .mixed, category: .research)
+            }
+        })
+
+    static let evPhotonicOutage = Def(
+        id: "photonic_outage", name: "Photonic rack optical-laser outage", blurb: "A bank of co-packaged laser transceivers drifts off wavelength across a pod.", image: "fiber",
+        safe: 1, cooldownDays: 1_050, days: 10,
+        weight: { s in
+            guard s.year >= 2026.5 else { return 0 }
+            let hasGear = s.drama.fired["photonics_pilot"] != nil || !halls(s, minChips: 16).isEmpty || s.owned.reduce(0) { $0 + $1.count } >= 32
+            guard hasGear else { return 0 }
+            return s.drama.hardened.contains("optical_spare_bank") ? 0.25 : 0.65
+        },
+        fire: { s, def in
+            let small = Progression.isSmallLab(s)
+            let spares = scaled(s, floor: small ? 75_000 : 450_000, share: 0.002, cap: 35e6)
+            post(&s, def, title: "Optical-laser bank drops offline across a serving pod",
+                 body: "Thermal drift knocked out a redundant laser bank linking your high-speed KV fabric, cutting inter-rack bandwidth in half during peak traffic.",
+                 options: [
+                    DecisionOption(label: "Install hot-swap laser banks & telemetry (\(Fmt.money(spares)))",
+                                   detail: "Permanent optical sparing, reliability improves, +800 banked RP from wavelength-drift diagnostics."),
+                    DecisionOption(label: "Fail over to electrical fallback lanes",
+                                   detail: "Free. Brief latency bump and tiny training slowdown while vendors recalibrate optics."),
+                    DecisionOption(label: "Overdrive surviving laser lanes to 120%",
+                                   detail: "Free. 65% chance you hold full bandwidth seamlessly; 35% chance a second bank trips."),
+                 ], costs: [0: spares], category: .hardware)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                pay(&s, cost(d, 0) ?? 0, capex: true)
+                s.drama.hardened.insert("optical_spare_bank")
+                s.reliability = min(1, s.reliability * 1.04)
+                s.researchBanked += 800
+                Stakeholders.move(&s, ["investors": 2], "Installed hot-swap optical laser banks across serving pods")
+                return Outcome(title: "Hot-swap optical banks commissioned", body: "Automated wavelength tuning now catches drift before drops occur. +800 banked RP.", tone: .good, category: .hardware)
+            case 1:
+                s.reliability *= 0.96
+                if let i = activeRun(s) { setBack(&s, i, share: 0.01, why: "Photonic laser failover") }
+                return Outcome(title: "Traffic riding copper fallback lanes", body: "Serving stayed up with slightly higher tail latency while optical racks cooled.", tone: .mixed, category: .hardware)
+            default:
+                if s.rng.chance(0.35) {
+                    s.reliability *= 0.91
+                    s.brand = max(0, s.brand - 1.5)
+                    return Outcome(title: "Second laser bank trips under overdrive", body: "Emergency failover caused visible API errors for half a day. Brand −1.5.", tone: .bad, category: .hardware)
+                }
+                Stakeholders.move(&s, ["developers": 1], "Kept peak optical throughput flat through a laser outage")
+                return Outcome(title: "Overdriven lanes held line rate", body: "Daring engineering — zero user-visible jitter while replacement emitters shipped.", tone: .good, category: .hardware)
+            }
+        })
+
+    static let evEvalLeak = Def(
+        id: "eval_leak", name: "Leaked internal eval benchmark", blurb: "Your secret release-gate benchmark suite turns up in a public repository.", image: "event_hackathon2",
+        safe: 0, cooldownDays: 1_000, days: 10,
+        weight: { s in s.year >= 2025.8 && !s.releasedModels.isEmpty ? 0.7 : 0 },
+        fire: { s, def in
+            let small = Progression.isSmallLab(s)
+            let redteam = scaled(s, floor: small ? 70_000 : 350_000, share: 0.0015, cap: 24e6)
+            post(&s, def, title: "Your internal release-gate eval suite leaked online",
+                 body: "Someone scraped a staging bucket containing 1,200 private prompts you used to score frontier reasoning and coding checkpoints. Competitors can now train straight to your hidden yardstick.",
+                 options: [
+                    DecisionOption(label: "Retire the leaked prompts & rotate private holdouts",
+                                   detail: "Free. Quietly rebuild your private suite cleanly; safety +1.5, researchers +2."),
+                    DecisionOption(label: "Formalise it as a public blinded benchmark (\(Fmt.money(redteam)))",
+                                   detail: "Own the moment: sponsor independent grading and gain brand +3, safety +2, huge developer respect."),
+                    DecisionOption(label: "Keep the old numbers and accuse rivals of gaming",
+                                   detail: "Free. Deflects focus, but 50% odds critics turn the spotlight back on your lab."),
+                 ], costs: [1: redteam], category: .research)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                s.safetyScore = min(100, s.safetyScore + 1.5)
+                Stakeholders.move(&s, ["researchers": 2], "Rotated private holdout evals after a benchmark leak")
+                return Outcome(title: "Fresh private holdout suite live", body: "Your evals team rebuilt uncontaminated test sets over the weekend. Safety +1.5.", tone: .good, category: .research)
+            case 1:
+                pay(&s, cost(d, 1) ?? 0)
+                s.brand = min(100, s.brand + 3)
+                s.safetyScore = min(100, s.safetyScore + 2)
+                Stakeholders.move(&s, ["researchers": 4, "developers": 4], "Turned a leaked internal eval into a blinded public benchmark")
+                return Outcome(title: "Blinded public benchmark wins praise", body: "Every major lab started quoting your leaderboard within a fortnight. Brand +3, safety +2.", tone: .good, category: .research)
+            default:
+                s.brand = max(0, s.brand - 2.5)
+                if s.rng.chance(0.5) {
+                    Stakeholders.move(&s, ["public": -3, "researchers": -3], "Accused rivals of contamination after leaking own eval suite")
+                    return Outcome(title: "Contamination accusation backfires", body: "Threads dug up your own old bucket permissions. Brand −2.5.", tone: .bad, category: .research)
+                }
+                Stakeholders.move(&s, ["investors": 1], "Reframed a leaked eval benchmark as industry-wide overfitting")
+                return Outcome(title: "News cycle drifts toward \"benchmaxxing\"", body: "The argument moved on, though credibility took a slight scuff (brand −2.5).", tone: .mixed, category: .research)
+            }
+        })
+
+    static let evSovereignMandate = Def(
+        id: "sovereign_mandate", name: "Sovereign GPU mandate fork", blurb: "European ministries ask whether frontier workloads stay inside national cloud enclaves.", image: "gov_reichstag",
+        safe: 1, cooldownDays: 1_300, days: 14,
+        weight: { s in s.year >= 2026.2 && !s.releasedModels.isEmpty ? 0.6 : 0 },
+        fire: { s, def in
+            let small = Progression.isSmallLab(s)
+            let buildout = scaled(s, floor: small ? 120_000 : 1_000_000, share: 0.004, cap: 75e6)
+            let subsidy = scaled(s, floor: small ? 150_000 : 600_000, share: 0.002, cap: 15e6)
+            post(&s, def, title: "Sovereign-cloud mandate reaches a fork",
+                 body: "Public-sector buyers across Europe just issued a joint tender requirement: either host regulated inference inside audited in-region GPU enclaves, or stay on unified global clusters and miss the next wave of state procurement.",
+                 options: [
+                    DecisionOption(label: "Commit a dedicated sovereign enclave (\(Fmt.money(buildout)))",
+                                   detail: "Political capital +5, brand +2, major EU goodwill, plus ~\(Fmt.money(subsidy)) in co-funded cloud credits."),
+                    DecisionOption(label: "Offer federated regional-routing endpoints",
+                                   detail: "Free. Route metadata locally while keeping core model serving unified. Mild political goodwill."),
+                    DecisionOption(label: "Decline residency mandates — stay unified globally",
+                                   detail: "Free. Engineers & investors love keeping one fast stack; European officials cool noticeably."),
+                 ], costs: [0: buildout], ref: ["subsidy": String(Int(subsidy))], category: .policy)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                pay(&s, cost(d, 0) ?? 0)
+                s.politicalCapital = min(100, s.politicalCapital + 5)
+                s.brand = min(100, s.brand + 2)
+                People.awardStartupCredits(&s, amount: num(d, "subsidy"), reason: "Sovereign cloud enclave co-funding.")
+                Stakeholders.move(&s, ["eu": 5, "public": 2, home(s): 1], "Committed a dedicated in-region sovereign GPU enclave")
+                return Outcome(title: "Sovereign enclave wins procurement green light", body: "Ministries cleared your stack for public-sector pilots. Political capital +5, brand +2.", tone: .good, category: .policy)
+            case 1:
+                s.politicalCapital = min(100, s.politicalCapital + 1.5)
+                Stakeholders.move(&s, ["eu": 2, "investors": 1], "Adopted federated local-routing endpoints for sovereign buyers")
+                return Outcome(title: "Federated routing clears the compromise bar", body: "Regulators accepted local key management without forcing full weight replication.", tone: .mixed, category: .policy)
+            default:
+                s.politicalCapital = max(0, s.politicalCapital - 2)
+                Stakeholders.move(&s, ["developers": 2, "investors": 2, "eu": -3, "public": -1], "Declined sovereign residency rules to keep unified global clusters")
+                return Outcome(title: "Single global cluster preserved", body: "Latency and engineering velocity stayed crisp, though several European tenders closed off.", tone: .mixed, category: .policy)
+            }
+        })
+
+    static let evOpenFilterFork = Def(
+        id: "open_filter_fork", name: "Open-weights safety-filter fork", blurb: "An anonymous community fork strips refusal layers off an open release within hours.", image: "gpu_cluster",
+        safe: 0, cooldownDays: 1_050, days: 12,
+        weight: { s in
+            guard s.year >= 2025.5 else { return 0 }
+            let openLab = s.releasedModels.contains { $0.openWeights } || s.publication == .open || !s.challenges.repos.isEmpty
+            return openLab ? 0.65 : 0
+        },
+        fire: { s, def in
+            let small = Progression.isSmallLab(s)
+            let shield = scaled(s, floor: small ? 60_000 : 300_000, share: 0.0015, cap: 20e6)
+            post(&s, def, title: "Uncensored fork of your open model goes viral",
+                 body: "Less than 24 hours after a popular community release, hobbyists published an ablated fork removing safety refusals with a single script. Journalists are asking whether open-weights labs bear responsibility for downstream forks.",
+                 options: [
+                    DecisionOption(label: "Issue a harm-reduction advisory & tighten API guardrails",
+                                   detail: "Free. Draw a clear line between open weights and hosted endpoints. Safety +2, steady public trust."),
+                    DecisionOption(label: "Release open-source defensive classifiers (\(Fmt.money(shield)))",
+                                   detail: "Give downstream hosts fast, free moderation weights. Safety +3.5, brand +2, broad ecosystem praise."),
+                    DecisionOption(label: "Defend weights as protected speech",
+                                   detail: "Free. Developers cheer fiercely; public concern climbs and regulators sharpen their pencils."),
+                 ], costs: [1: shield], category: .policy)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                s.safetyScore = min(100, s.safetyScore + 2)
+                Stakeholders.move(&s, ["public": 1, "eu": 1], "Hardened hosted API guardrails after an open-weights filter fork")
+                return Outcome(title: "Hosted endpoints hardened, advisory published", body: "Enterprises appreciated the crisp distinction between raw weights and managed APIs. Safety +2.", tone: .good, category: .policy)
+            case 1:
+                pay(&s, cost(d, 1) ?? 0)
+                s.safetyScore = min(100, s.safetyScore + 3.5)
+                s.brand = min(100, s.brand + 2)
+                Stakeholders.move(&s, ["developers": 4, "researchers": 3, "public": 2], "Open-sourced defensive classifiers for downstream model hosts")
+                return Outcome(title: "Open defensive classifiers adopted widely", body: "Hosting providers dropped your tiny guard model in front of community forks overnight. Safety +3.5, brand +2.", tone: .good, category: .policy)
+            default:
+                s.safetyScore = max(0, s.safetyScore - 2)
+                Stakeholders.move(&s, ["developers": 4, "public": -4], "Defended stripped open-weights forks as protected speech")
+                World.shock(&s, concern: 2, "\(s.companyName) refused to condemn an ablated open-weights safety fork")
+                return Outcome(title: "Free-speech defense polarises the debate", body: "GitHub stars surged while editorial boards demanded stricter open-weight rules. Safety −2.", tone: .bad, category: .policy)
+            }
+        })
+
+    static let evAlignmentManifesto = Def(
+        id: "alignment_manifesto", name: "Researcher alignment manifesto", blurb: "A group of staff publishes an internal open letter asking for formal safety gates.", image: "event_auditorium",
+        safe: 0, cooldownDays: 1_200, days: 14,
+        weight: { s in s.year >= 2026.0 && s.employees.count >= 6 ? 0.65 : 0 },
+        fire: { s, def in
+            let small = Progression.isSmallLab(s)
+            let charter = scaled(s, floor: small ? 50_000 : 400_000, share: 0.002, cap: 30e6)
+            post(&s, def, title: "Staff circulate an alignment & governance manifesto",
+                 body: "Twelve researchers and engineers signed a thoughtful open memo inside Slack asking leadership to codify independent evaluation gates before accelerating autonomous capabilities. Nobody leaked it yet — they want your answer first.",
+                 options: [
+                    DecisionOption(label: "Host an open town hall & adopt quarterly safety reviews",
+                                   detail: "Free. Respects the team without slowing releases: safety +2, morale +4, researchers +3."),
+                    DecisionOption(label: "Fund an independent safety-charter pool (\(Fmt.money(charter)))",
+                                   detail: "Ring-fence dedicated eval compute and charter governance. Safety +4.5, brand +2.5, strong retention."),
+                    DecisionOption(label: "Reaffirm shipping velocity and shelve the memo",
+                                   detail: "Free. Investors like the discipline; safety & research morale dip, and 30% odds a researcher leaves."),
+                 ], costs: [1: charter], category: .company)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                s.safetyScore = min(100, s.safetyScore + 2)
+                morale(&s, 4)
+                Stakeholders.move(&s, ["researchers": 3], "Held an open town hall on internal alignment gates")
+                return Outcome(title: "Quarterly safety reviews adopted", body: "Signatories felt heard and no memo leaked. Team morale +4, safety +2.", tone: .good, category: .company)
+            case 1:
+                pay(&s, cost(d, 1) ?? 0)
+                s.safetyScore = min(100, s.safetyScore + 4.5)
+                s.brand = min(100, s.brand + 2.5)
+                morale(&s, 8, role: .safety)
+                morale(&s, 3, role: .researcher)
+                Stakeholders.move(&s, ["public": 3, "researchers": 4, "investors": -1], "Funded an independent internal safety-charter compute pool")
+                return Outcome(title: "Safety charter codified with real compute", body: "Word spread across the field that your lab backs alignment with budget, not slogans. Safety +4.5, brand +2.5.", tone: .good, category: .company)
+            default:
+                morale(&s, -6, role: .safety)
+                morale(&s, -3, role: .researcher)
+                Stakeholders.move(&s, ["investors": 3], "Shelved an internal researcher alignment manifesto")
+                if s.employees.count >= 8, s.rng.chance(0.3),
+                   let quitter = s.employees.filter({ ($0.role == .safety || $0.role == .researcher) && !$0.star && $0.talent != .loyal }).sorted(by: { $0.morale < $1.morale }).first {
+                    lose(&s, quitter, why: "left over alignment governance")
+                    return Outcome(title: "\(quitter.name) departs after the memo is shelved", body: "Shipping velocity held, though losing a thoughtful voice stung the research floor.", tone: .bad, category: .company)
+                }
+                s.safetyScore = max(0, s.safetyScore - 2)
+                return Outcome(title: "Manifesto shelved quietly", body: "Investors applauded focus; the safety team grew noticeably quieter. Safety −2.", tone: .mixed, category: .company)
+            }
+        })
+
+    static let evGridCurtailment = Def(
+        id: "grid_curtailment", name: "Power-grid curtailment ultimatum", blurb: "Your utility warns peak AI load must step down 48 hours or face emergency surge tariffs.", image: "grid_control_room",
+        safe: 1, cooldownDays: 950, days: 7,
+        weight: { s in
+            guard s.year >= 2026.0, !halls(s, minChips: 8).isEmpty || !s.sites.isEmpty else { return 0 }
+            return s.drama.hardened.contains("grid_buffer") ? 0.25 : 0.7
+        },
+        fire: { s, def in
+            let small = Progression.isSmallLab(s)
+            let bess = scaled(s, floor: small ? 80_000 : 600_000, share: 0.0025, cap: 45e6)
+            let rebate = scaled(s, floor: small ? 25_000 : 120_000, share: 0.0008, cap: 10e6)
+            post(&s, def, title: "Grid dispatcher issues a 48-hour curtailment ultimatum",
+                 body: "Record regional cooling load pushed substation transformers past 96% rating. The dispatcher is requesting AI clusters drop flexible training draw for 48 hours — or pay punishing peak-tariff penalties.",
+                 options: [
+                    DecisionOption(label: "Fast-track battery buffering & load shifting (\(Fmt.money(bess)))",
+                                   detail: "Permanent grid resilience, brand +1.5, strong goodwill with utilities and the public."),
+                    DecisionOption(label: "Curtail batch jobs 48 hours & collect rebate",
+                                   detail: "Free. Collect ~\(Fmt.money(rebate)) in demand-response cash; active training nudges back slightly."),
+                    DecisionOption(label: "Ignore the advisory and stay at peak draw",
+                                   detail: "Free up front. Zero pause today, though 40% odds of a surge penalty and harsh local headlines."),
+                 ], costs: [0: bess], ref: ["rebate": String(Int(rebate))], category: .market)
+        },
+        resolve: { s, d, o in
+            switch o {
+            case 0:
+                pay(&s, cost(d, 0) ?? 0, capex: true)
+                s.drama.hardened.insert("grid_buffer")
+                s.brand = min(100, s.brand + 1.5)
+                Stakeholders.move(&s, ["public": 3, "investors": 2, home(s): 2], "Installed battery buffering to flatten peak AI grid demand")
+                return Outcome(title: "On-site battery buffer commissioned", body: "Your clusters now ride peak grid hours without interrupting training. Brand +1.5.", tone: .good, category: .market)
+            case 1:
+                let rebate = num(d, "rebate")
+                receive(&s, rebate)
+                if let i = activeRun(s) { setBack(&s, i, share: 0.008, why: "48-hour grid curtailment") }
+                Stakeholders.move(&s, ["public": 2, home(s): 2], "Curtailed training clusters to stabilize a strained power grid")
+                return Outcome(title: "Flexible curtailment earns \(Fmt.money(rebate))", body: "The grid operator credited your lab for keeping local feeders green.", tone: .good, category: .market)
+            default:
+                Stakeholders.move(&s, ["public": -3, home(s): -3], "Ignored a utility curtailment ultimatum during peak load")
+                if s.rng.chance(0.4) {
+                    let fee = scaled(s, floor: Progression.isSmallLab(s) ? 30_000 : 200_000, share: 0.001, cap: 12e6)
+                    s.cash -= fee
+                    s.month.costPower += fee
+                    s.brand = max(0, s.brand - 2)
+                    return Outcome(title: "Peak-surge surcharge hits for \(Fmt.money(fee))", body: "Utilities billed punitive tariff multipliers and local papers ran the meter screenshots. Brand −2.", tone: .bad, category: .market)
+                }
+                return Outcome(title: "Substations held without brownouts", body: "You dodged a surcharge this time, though regulators kept your campus on watch.", tone: .mixed, category: .market)
+            }
+        })
+
+    static let evBugBountyWindfall = Def(
+        id: "bug_bounty_windfall", name: "Autonomous bug-bounty windfall", blurb: "An internal code-audit agent responsibly spots critical bugs across major open infrastructure.", image: "lab_electronics",
+        safe: 0, cooldownDays: 1_100, days: 14,
+        weight: { s in s.year >= 2026.0 && !s.releasedModels.isEmpty ? 0.65 : 0 },
+        fire: { s, def in
+            let small = Progression.isSmallLab(s)
+            let payout = scaled(s, floor: small ? 120_000 : 600_000, share: 0.003, cap: 35e6)
+            let creditBoost = round2(payout * 1.4)
+            post(&s, def, title: "Your audit agent triggers a \(Fmt.money(payout)) bug-bounty windfall",
+                 body: "While running nightly fuzzing evaluations, your internal agent responsibly uncovered and drafted clean patches for four high-severity vulnerabilities in widely used cloud libraries. Foundation sponsors just approved a \(Fmt.money(payout)) payout.",
+                 options: [
+                    DecisionOption(label: "Accept the \(Fmt.money(payout)) bounty payout",
+                                   detail: "Free cash straight to the treasury, plus brand +2 and developer goodwill."),
+                    DecisionOption(label: "Donate the prize to open-source maintainers",
+                                   detail: "Free. Publish the defense paper instead: brand +4.5, +1,500 banked RP, safety +2."),
+                    DecisionOption(label: "Convert to \(Fmt.money(creditBoost)) in fuzzing cloud credits",
+                                   detail: "Sponsors match 1.4× in non-cash compute credits for safety & security testing. Safety +2.5."),
+                 ], ref: ["payout": String(Int(payout))], category: .research, good: true)
+        },
+        resolve: { s, d, o in
+            let payout = num(d, "payout")
+            switch o {
+            case 0:
+                receive(&s, payout)
+                s.brand = min(100, s.brand + 2)
+                Stakeholders.move(&s, ["public": 2, "developers": 2], "Earned an autonomous bug-bounty payout via responsible disclosure")
+                return Outcome(title: "\(Fmt.money(payout)) bug-bounty banked", body: "Maintainers merged every patch before disclosure. Brand +2.", tone: .good, category: .finance)
+            case 1:
+                s.brand = min(100, s.brand + 4.5)
+                s.researchBanked += 1_500
+                s.safetyScore = min(100, s.safetyScore + 2)
+                Stakeholders.move(&s, ["researchers": 5, "developers": 5, "public": 4], "Donated an autonomous bug-bounty windfall to open-source maintainers")
+                return Outcome(title: "Open-source security donation goes viral", body: "Foundations called it a gold standard for defensive AI (+1,500 banked RP, brand +4.5, safety +2).", tone: .good, category: .research)
+            default:
+                let credits = round2(payout * 1.4)
+                People.awardStartupCredits(&s, amount: credits, reason: "Autonomous bug-bounty compute match.")
+                s.safetyScore = min(100, s.safetyScore + 2.5)
+                Stakeholders.move(&s, ["investors": 2], "Matched a bug-bounty windfall into defensive fuzzing credits")
+                return Outcome(title: "\(Fmt.money(credits)) in fuzzing credits unlocked", body: "Your red-team agents now run round-the-clock regression sweeps. Safety +2.5.", tone: .good, category: .research)
+            }
+        })
+
     /// Raises a candidate's skill and their asking pay with it (pay scales with skill^1.6, as on the market).
     static func boost(_ c: inout Candidate, to skill: Double) {
         guard skill > c.skill else { return }
@@ -1777,6 +2305,31 @@ extension Drama {
             }
             s.market.leadTimeDays += 15
             return Outcome(title: "Supplier restructuring stretches lead times", body: "An interim executive froze new allocations while reorganising rack shipments (+15 days lead time).", tone: .bad, category: .hardware)
+        case "hbm_rma":
+            if f.amount > 0 { receive(&s, f.amount) }
+            return Outcome(title: "HBM4e RMA rebate arrives (\(Fmt.money(f.amount)))", body: "Your memory supplier closed the warpage RMA wave and credited your account.", tone: .good, category: .hardware)
+        case "distill_ruling":
+            let who = f.ref.isEmpty ? "the rival" : f.ref
+            if s.rng.chance(0.55) {
+                s.brand = min(100, s.brand + 3)
+                s.market.copyrightHeat = max(0.5, s.market.copyrightHeat - 0.08)
+                Stakeholders.move(&s, ["developers": 4, "researchers": 2], "Won a fair-use ruling over distillation outputs")
+                return Outcome(title: "Court backs fair use in the \(who) distillation case", body: "A landmark opinion affirmed labs may learn from public outputs. Brand +3.", tone: .good, category: .policy)
+            }
+            let settlement = round2(min(max(0, s.cash) * 0.25, f.amount * Policy.fineFactor(s)))
+            if settlement > 0 { pay(&s, settlement) }
+            s.brand = max(0, s.brand - 3)
+            Stakeholders.move(&s, ["public": -2], "Lost a distillation terms-of-service dispute against \(who)")
+            return Outcome(title: "Court sides with \(who) on distillation ToS", body: "You paid a \(Fmt.money(settlement)) settlement and pledged strict output filtering. Brand −3.", tone: .bad, category: .policy)
+        case "patent_ptab":
+            if s.rng.chance(0.6) {
+                receive(&s, f.amount)
+                s.brand = min(100, s.brand + 2)
+                Stakeholders.move(&s, ["investors": 3, "researchers": 2], "Won patent priority for an AI-assisted catalyst discovery")
+                return Outcome(title: "Patent board upholds your timestamped priority", body: "Licensing royalties paid \(Fmt.money(f.amount)) and investors cheered the IP win. Brand +2.", tone: .good, category: .research)
+            }
+            s.brand = max(0, s.brand - 1)
+            return Outcome(title: "Patent review ends in a split claim", body: "Both parties kept narrow defensive rights with no royalty windfall.", tone: .mixed, category: .policy)
         default:
             return nil
         }

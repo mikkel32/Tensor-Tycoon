@@ -54,6 +54,7 @@ struct ResearchView: View {
                         .frame(minWidth: 320, idealWidth: 380, maxWidth: 400)
                 }
                 CategoryMasteryStrip(state: s)
+                LabCollabAndBountiesCard(state: s)
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 12) {
@@ -620,6 +621,12 @@ private struct CapacityCard: View {
         let s = state
         let bonuses = store.derived.bonuses
         let bd = Sim.researchBreakdown(s, bonuses)
+        let cohesion = ResearchLab.cohesionBonus(s)
+        let cohesionTraits = ResearchLab.distinctCohesionTraits(s)
+        let corePreBonus = ((bd.founder + bd.people) * bd.computeMult * (1 + bd.bonusRP + bd.masteryRP) + bd.computeFlat)
+            * bd.agility * bd.openCommunity * max(0.5, 1 + bd.traitRP) * max(0.0, 1 - bd.friction)
+        let academicPartner = ResearchLab.activeAcademicPartner(s)
+        let academicRP = ResearchLab.academicRPBonus(s, baseRate: corePreBonus * (1.0 + cohesion))
         Card {
             CardHeader(title: "Research capacity", symbol: "brain") {
                 HelpButton(term: .smallLabAgility)
@@ -671,6 +678,15 @@ private struct CapacityCard: View {
                 if bd.friction > 0.001 {
                     breakdownRow("Security friction", "−\(Fmt.pct(bd.friction, decimals: 1))", color: .orange,
                                  help: "Overhead from high security posture slowing day-to-day research throughput.")
+                }
+                if cohesion > 0.001 {
+                    let traitList = cohesionTraits.map(\.title).joined(separator: ", ")
+                    breakdownRow("Team cohesion (\(cohesionTraits.count) traits)", "+\(Fmt.pct(cohesion, decimals: 0))", color: .green,
+                                 help: "Distinct research-relevant traits among your researchers (\(traitList)): +3% RP each, capped at +15%.")
+                }
+                if let partner = academicPartner, academicRP > 0.01 {
+                    breakdownRow("Academic (\(partner.shortName))", "+\(Fmt.trim(academicRP, 1))/d", color: .teal,
+                                 help: "Joint agreement with \(partner.name) (\(ResearchLab.academicDaysLeft(s))d left): +\(Int((partner.rpBonusPct * 100).rounded()))% RP (min +\(Fmt.trim(partner.flatRP, 1))/d), +25% \(partner.specialty.rawValue) speed, and +10% paper/eureka odds.")
                 }
                 if abs(bd.foundingKitMult - 1.0) > 0.001 {
                     breakdownRow("Founding kit", "×\(Fmt.trim(bd.foundingKitMult, 2))", color: .indigo,
@@ -853,6 +869,214 @@ private struct CategoryMasteryStrip: View {
         case 3: .purple
         case 4: .orange
         default: .secondary
+        }
+    }
+}
+
+// MARK: - Academic collaborations, replication bounties, hypothesis board & cohesion (v4.1)
+
+private struct LabCollabAndBountiesCard: View {
+    @Environment(GameStore.self) private var store
+    let state: GameState
+
+    var body: some View {
+        let s = state
+        let active = ResearchLab.activeAcademicPartner(s)
+        let daysLeft = ResearchLab.academicDaysLeft(s)
+        let cohesion = ResearchLab.cohesionBonus(s)
+        let cohesionTraits = ResearchLab.distinctCohesionTraits(s)
+        let bounties = ResearchLab.availableBounties(s)
+        let targetCat = ResearchLab.activeHypothesis(s)
+        let taken = Set(s.exoticOwned + s.rivalTech.values.flatMap { $0 })
+        let unownedExotic = ResearchCatalog.exotic.filter { !taken.contains($0.id) && $0.year <= s.year + 3 }
+        let matchingExoticCount = targetCat.map { cat in unownedExotic.filter { ResearchLab.exoticMatchesCategory($0, cat) }.count } ?? unownedExotic.count
+        let bd = Sim.researchBreakdown(s, store.derived.bonuses)
+        let corePreBonus = ((bd.founder + bd.people) * bd.computeMult * (1 + bd.bonusRP + bd.masteryRP) + bd.computeFlat)
+            * bd.agility * bd.openCommunity * max(0.5, 1 + bd.traitRP) * max(0.0, 1 - bd.friction)
+        let activeAcademicRP = ResearchLab.academicRPBonus(s, baseRate: corePreBonus * (1.0 + cohesion))
+        Card(padding: Theme.Space.m) {
+            CardHeader(title: "Lab collaborations & bounties", symbol: "building.columns.fill",
+                       subtitle: "Partner with global universities, run fast replication sprints, and steer monthly breakthrough hunting.") {
+                Pill(text: cohesion > 0.001 ? "Cohesion +\(Int((cohesion * 100).rounded()))%" : "Cohesion +0%",
+                     color: cohesion > 0.001 ? Color.green : Color.secondary,
+                     symbol: "person.3.fill")
+                    .help(cohesionTraits.isEmpty
+                          ? "Diverse research-relevant TalentTraits among researchers grant +3% RP each (max +15%, divas excluded)."
+                          : "Active distinct traits (\(cohesionTraits.count)): \(cohesionTraits.map(\.title).joined(separator: ", ")). +3% RP each, capped at +15%.")
+            }
+
+            if let partner = active {
+                HStack(spacing: 8) {
+                    Image(systemName: partner.symbol)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(Color.teal)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(partner.name) · \(partner.city)")
+                            .font(.callout.weight(.semibold))
+                        Text("+\(Fmt.trim(activeAcademicRP, 1)) RP/day · +25% \(partner.specialty.rawValue) speed · +10% paper/eureka odds")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    if s.frontier.academicPapersBonus > 0 {
+                        Pill(text: "\(s.frontier.academicPapersBonus) collab hit\(s.frontier.academicPapersBonus == 1 ? "" : "s")", color: Color.purple, symbol: "sparkles")
+                    }
+                    Pill(text: "\(daysLeft)d left", color: daysLeft <= 30 ? Color.orange : Color.teal, symbol: "clock")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.teal.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.control))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(Color.teal.opacity(0.32), lineWidth: 0.75))
+            }
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 8, alignment: .top)], spacing: 8) {
+                ForEach(ResearchLab.academicPartners) { p in
+                    let isActive = active?.id == p.id
+                    let cost = ResearchLab.academicPartnerCost(s, partner: p)
+                    let affinity = ResearchLab.academicAffinity(s, partner: p)
+                    let atCap = isActive && daysLeft >= ResearchLab.academicTermDays
+                    let canAfford = s.cash >= cost
+                    let btnLabel = isActive ? (atCap ? "Max buffer" : "Renew · \(Fmt.money(cost))") : (active != nil ? "Switch · \(Fmt.money(cost))" : "Sign · \(Fmt.money(cost))")
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 5) {
+                            Image(systemName: p.symbol)
+                                .font(.caption)
+                                .foregroundStyle(isActive ? Color.teal : Color.secondary)
+                                .accessibilityHidden(true)
+                            Text(p.shortName)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                            Spacer(minLength: 2)
+                            if let affinity {
+                                Pill(text: affinity, color: Color.green)
+                            }
+                        }
+                        Text(p.city)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 4) {
+                            Pill(text: p.specialty.rawValue, color: isActive ? Color.teal : Color.secondary)
+                        }
+                        Text("+\(Int((p.rpBonusPct * 100).rounded()))% RP (min +\(Fmt.trim(p.flatRP, 1))/d) · +25% spd")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        HStack {
+                            Spacer(minLength: 0)
+                            Button(btnLabel) {
+                                store.act("\(isActive ? "Renewed" : "Signed") \(p.name)") { ResearchLab.signAcademicPartner(&$0, id: p.id) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(isActive ? Color.teal : Color.indigo)
+                            .controlSize(.mini)
+                            .disabled(atCap || !canAfford)
+                        }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .background(isActive ? Color.teal.opacity(0.08) : Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.control))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control)
+                        .strokeBorder(isActive ? Color.teal.opacity(0.55) : Theme.hairline, lineWidth: isActive ? 1.0 : 0.6))
+                    .help("\(p.name) (\(p.city)): \(p.blurb) 180-day fee: \(Fmt.money(cost)). +10% paper & eureka odds.")
+                }
+            }
+
+            Divider().padding(.vertical, 2)
+
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Label("Replication bounties", systemImage: "doc.on.doc.fill")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        if !s.frontier.replicationBountiesDone.isEmpty {
+                            Pill(text: "\(Fmt.int(s.frontier.replicationBountiesDone.count)) done", color: Color.green, symbol: "checkmark")
+                        }
+                    }
+                    if bounties.isEmpty {
+                        Text("Every published technique in this era has been replicated.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(bounties, id: \.id) { b in
+                            HStack(spacing: 8) {
+                                Image(systemName: b.category.symbol)
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.indigo)
+                                    .frame(width: 14)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(b.name)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    Text("\(b.category.rawValue) · +\(Fmt.count(b.rpReward)) RP · +\(Fmt.trim(b.brandReward, 1)) brand")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                Button("Run · \(Fmt.money(b.cost))") {
+                                    store.act("Replicated \(b.name) (+\(Fmt.count(b.rpReward)) RP)") { ResearchLab.claimReplicationBounty(&$0, id: b.id) }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(s.cash < b.cost)
+                                .help("Spend \(Fmt.money(b.cost)) to reproduce \(b.name): adds +\(Fmt.count(b.rpReward)) RP to #1 queued project (or banked) and +\(Fmt.trim(b.brandReward, 1)) brand.")
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.control))
+                            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(Theme.hairline, lineWidth: 0.5))
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Label("Hypothesis board", systemImage: "scope")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        Pill(text: targetCat.map { "3× \($0.rawValue)" } ?? "Balanced",
+                             color: targetCat != nil ? Color.purple : Color.secondary)
+                    }
+                    Picker("Hypothesis category", selection: Binding(
+                        get: { s.frontier.hypothesisCategory },
+                        set: { v in store.mutate { ResearchLab.setHypothesis(&$0, category: v) } }
+                    )) {
+                        Text("Balanced (1× all domains)").tag("")
+                        Divider()
+                        ForEach(ResearchCategory.allCases.filter { $0 != .exotic }) { c in
+                            Label(c.rawValue, systemImage: c.symbol).tag(c.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity)
+                    Text(targetCat != nil
+                         ? "3× drop weight for matching unique breakthroughs (\(matchingExoticCount) matching unowned available now)."
+                         : "Steer monthly unique breakthrough discovery toward a target domain (\(unownedExotic.count) unowned available now).")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        Text("Team cohesion:")
+                            .font(.caption2.weight(.semibold))
+                        Meter(value: cohesion / 0.15, tint: cohesion > 0.001 ? Color.green : Color.secondary, height: 5)
+                            .frame(maxWidth: 110)
+                        Text("\(cohesionTraits.count)/5 traits")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(cohesion > 0.001 ? Color.green : Color.secondary)
+                    }
+                    Text(cohesionTraits.isEmpty
+                         ? "Hire or promote researchers with distinct traits for +3% RP each (max +15%)."
+                         : cohesionTraits.map(\.title).joined(separator: " · "))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                .frame(minWidth: 230, maxWidth: 310, alignment: .leading)
+            }
         }
     }
 }

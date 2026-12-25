@@ -28,6 +28,8 @@ struct ComputeView: View {
                 StatTile(title: "Owned IT load", value: Fmt.watts(powerKW * 1000), detail: "Before PUE overhead", symbol: "powerplug.fill", tint: .yellow)
             }
 
+            SpotExchangeCard(state: s, pools: pools)
+
             if !waiting.isEmpty {
                 // Chips at a site still being built count for nothing; say so plainly instead of leaving them
                 // out of the pools without a word.
@@ -229,6 +231,102 @@ private struct RentalRow: View {
     }
 }
 
+private struct SpotExchangeCard: View {
+    @Environment(GameStore.self) private var store
+    let state: GameState
+    let pools: [ComputePool]
+
+    static let burstAmounts: [Double] = [50_000, 250_000, 1_000_000]
+
+    var body: some View {
+        let s = state
+        let mult = DCMarket.spotMultiplier(s)
+        let regime = DCMarket.spotRegime(mult)
+        let regimeColor: Color = regime == .low ? Color.green : (regime == .surge ? Color.orange : Color.blue)
+        let regimeSymbol = regime == .low ? "arrow.down.circle.fill" : (regime == .surge ? "flame.fill" : "equal.circle.fill")
+        let idleH100e = DCMarket.idleOwnedH100e(s, pools: pools)
+        let baseDay = DCMarket.baseSpotRatePerH100eDay(s)
+        let projectedDay = idleH100e * baseDay * mult
+        let leverage = (1.0 / mult) - 1.0
+        let leverageColor: Color = leverage >= 0.01 ? Color.green : (leverage <= -0.01 ? Color.orange : Color.secondary)
+
+        Card {
+            CardHeader(title: "Live GPU Spot Exchange", symbol: "chart.line.uptrend.xyaxis",
+                       subtitle: "Deterministic daily clearing index (0.55×–2.10×) driven by grid stress, market hype, launch waves, and macro cycles.") {
+                Pill(text: "\(regime.rawValue) · \(Fmt.trim(mult, 2))×", color: regimeColor, symbol: regimeSymbol)
+                    .help("Low (≤0.80×): stock up on burst credits. Fair (0.81×–1.34×): steady market. Surge (≥1.35×): auto-sell idle owned chips to capture scarcity pricing.")
+            }
+
+            KPIRow(minWidth: 165) {
+                StatTile(title: "Idle owned", value: "\(Fmt.count(idleH100e)) H100e",
+                         detail: idleH100e > 0 ? "Est. \(Fmt.money(projectedDay))/day now" : "No spare owned chips",
+                         symbol: "cpu.fill", tint: idleH100e > 0 ? Color.blue : Color.secondary)
+                StatTile(title: "Spot today", value: Fmt.money(s.frontier.spotSoldToday),
+                         detail: s.frontier.spotSellEnabled ? "Auto-selling idle fleet" : "Auto-sell off",
+                         symbol: "bolt.circle.fill", tint: s.frontier.spotSoldToday > 0 ? Color.green : Color.secondary)
+                StatTile(title: "This month", value: Fmt.money(s.frontier.spotRevenueMonth),
+                         detail: "Base \(Fmt.price(baseDay / 24))/H100e-hr",
+                         symbol: "calendar.badge.clock", tint: s.frontier.spotRevenueMonth > 0 ? Color.teal : Color.secondary)
+                StatTile(title: "Burst credits", value: Fmt.money(s.frontier.spotBurstCredits),
+                         detail: "Offsets cloud rental bills",
+                         symbol: "ticket.fill", tint: s.frontier.spotBurstCredits > 0 ? Color.purple : Color.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 12) {
+                    Toggle("Auto-sell idle fleet", isOn: Binding(
+                        get: { s.frontier.spotSellEnabled },
+                        set: { enabled in
+                            store.act(enabled ? "Spot auto-sell enabled" : "Spot auto-sell paused") { $0.setSpotAutoSell(enabled) }
+                        }
+                    ))
+                    .toggleStyle(.switch)
+                    Spacer()
+                    Text("Only genuinely idle owned chips (never training, serving, leased, or research)")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.trailing)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Label("Buy burst during dips", systemImage: "arrow.down.right.and.arrow.up.left")
+                            .font(.callout.weight(.semibold))
+                        Spacer()
+                        Text("Today: \(Fmt.signedPct(leverage, decimals: 0)) credit value per $1 (\(Fmt.trim(1.0 / mult, 2))×)")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(leverageColor)
+                    }
+                    HStack(spacing: 8) {
+                        ForEach(Self.burstAmounts, id: \.self) { amt in
+                            let credits = DCMarket.spotBurstCreditValue(cash: amt, multiplier: mult)
+                            let canAfford = s.cash >= amt
+                            Button {
+                                store.act("Bought \(Fmt.money(credits)) burst credits") { $0.buySpotBurst(amt) }
+                            } label: {
+                                VStack(spacing: 2) {
+                                    Text(Fmt.money(amt, decimals: 0)).font(.callout.weight(.semibold).monospacedDigit())
+                                    Text("→ \(Fmt.money(credits))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 2)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(regime == .low ? Color.green : (regime == .surge ? Color.orange : Color.accentColor))
+                            .disabled(!canAfford)
+                            .help(canAfford
+                                  ? "Spend \(Fmt.money(amt)) cash at \(Fmt.trim(mult, 2))× spot for \(Fmt.money(credits)) of cloud rental burst credits."
+                                  : "Needs \(Fmt.money(amt)) cash; you have \(Fmt.money(max(0, s.cash))).")
+                        }
+                    }
+                }
+                .padding(10)
+                .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
+            }
+        }
+    }
+}
+
 private struct OwnedRow: View {
     @Environment(GameStore.self) private var store
     let batch: OwnedBatch
@@ -246,10 +344,20 @@ private struct OwnedRow: View {
         if let a = HardwareCatalog.get(batch.accelID) {
             let site = state.sites.first { $0.id == batch.siteID }
             let unit = Economy.resaleValue(a, state, unitCost: batch.unitCost, purchased: batch.purchased)
+            let dep = Economy.resaleSummary(a, state, batch: batch)
+            let depDrop = max(0, 1.0 - dep.ageFactor)
             HStack {
                 Photo(key: a.image, size: .icon).frame(width: 44, height: 30).clipShape(.rect(cornerRadius: 6)).acceleratorPhotoLabel(a)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("\(Fmt.int(batch.count))× \(a.name)").font(.callout.weight(.semibold))
+                    HStack(spacing: 6) {
+                        Text("\(Fmt.int(batch.count))× \(a.name)").font(.callout.weight(.semibold))
+                        if dep.genFactor < 0.99 || depDrop >= 0.15 {
+                            Pill(text: "−\(Fmt.pct(depDrop, decimals: 0)) dep.",
+                                 color: dep.genFactor < 0.90 ? Color.orange : Color.secondary,
+                                 symbol: dep.genFactor < 0.90 ? "arrow.down.right" : nil)
+                                .help(dep.tooltip)
+                        }
+                    }
                     Text("\(site?.name ?? "?") · bought \(batch.purchased.gameShort) at \(Fmt.money(batch.unitCost)) · resale \(Fmt.money(unit))")
                         .font(.caption).foregroundStyle(.secondary)
                     if let site, !site.isReady(state.date) {
@@ -259,7 +367,7 @@ private struct OwnedRow: View {
                 }
                 Spacer()
                 Button("Sell…") { sellQty = min(max(1, sellQty), max(1, sellable)); confirming = true }
-                    .help(sellable == 0 ? "All chips of this type are currently busy. Click for details." : "Sell up to \(Fmt.plural(sellable, "idle chip")) for \(Fmt.money(unit)) each.")
+                    .help(sellable == 0 ? "All chips of this type are currently busy. Click for details." : "Sell up to \(Fmt.plural(sellable, "idle chip")) for \(Fmt.money(unit)) each. \(dep.tooltip)")
             }
             .popover(isPresented: $confirming) {
                 // 3.9: only idle chips can be sold (sellHardware), so the picker stops there and says so.
@@ -270,6 +378,27 @@ private struct OwnedRow: View {
                          ? (batch.count == 1 ? "This chip is idle and can be sold." : "All \(Fmt.int(batch.count)) are idle and can be sold.")
                          : "\(Fmt.int(sellable)) of \(Fmt.plural(batch.count, "chip")) \(sellable == 1 ? "is" : "are") idle. Busy chips can't be sold: pause runs, recall leased chips, or free research chips first.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Label("Resale depreciation", systemImage: dep.genFactor < 0.99 ? "exclamationmark.triangle.fill" : "clock.arrow.circlepath")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(dep.genFactor < 0.90 ? Color.orange : Color.secondary)
+                            Spacer()
+                            Text("\(Fmt.pct(dep.ageFactor, decimals: 0)) retained")
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(dep.genFactor < 0.90 ? Color.orange : Color.secondary)
+                        }
+                        if let flagship = dep.flagship, dep.genFactor < 0.999 {
+                            Text("\(flagship) pushed \(a.name) resale down −\(Fmt.pct(1.0 - dep.genFactor, decimals: 0)) (age wear: \(Fmt.pct(dep.wearFactor, decimals: 0)) retained).")
+                                .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text("Age wear: \(Fmt.trim(dep.ageYears, 1)) yr held (\(Fmt.pct(dep.wearFactor, decimals: 0)) retained). Standard 15% resale spread applies.")
+                                .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(8)
+                    .background(dep.genFactor < 0.90 ? Color.orange.opacity(0.08) : Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.control))
+                    .help(dep.tooltip)
                     if sellable > 0 {
                         QuantityPicker(value: $sellQty, range: 1...max(1, sellable))
                         Text("You'd get \(Fmt.money(unit * Double(n)))").font(.callout)

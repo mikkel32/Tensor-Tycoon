@@ -48,6 +48,9 @@ extension ResearchCatalog {
         cap("world_audio_sim", "Audio-Visual Live World Models (Genie 4)", .multimodal, 2026.80, 6_800, ["world_simulators", "full_duplex_voice"],
             [.domain(.vision, 0.18), .domain(.voice, 0.12), .domain(.robotics, 0.12)],
             "Oct 2026: real-time 24 fps interactive worlds with synchronized stereo audio, ambient physics and mid-session prompt steering — streamed live to browsers and robot simulators."),
+        cap("diff_world_sim", "Differentiable Interactive World Simulators", .multimodal, 2028.0, 16_000, ["world_audio_sim", "world_models"],
+            [.domain(.vision, 0.22), .domain(.robotics, 0.20), .domain(.science, 0.08)],
+            "Projected for 2028: end-to-end differentiable physics and rendering simulators let policies backpropagate gradients straight through simulated contact, optics and fluid rollouts — slashing real-world training loops."),
 
         // MARK: Voice
         cap("audio_codecs", "Neural Audio Codecs", .multimodal, 2021.55, 500, ["transformer"],

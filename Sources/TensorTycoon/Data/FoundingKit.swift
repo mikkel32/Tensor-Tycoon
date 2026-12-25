@@ -117,6 +117,12 @@ enum FoundingKit {
         FoundingCard(id: "post_adamw", name: "Post-AdamW theorists", category: .research, cost: 4, symbol: "function",
                      blurb: "Your founding team wrote the orthogonalised-momentum proofs before anyone else.",
                      pros: ["Muon optimizer researched on day one", "Optimization research 1.5× as fast", "−20% loss spikes"]),
+        FoundingCard(id: "lean_proof_team", name: "Lean proof team", category: .research, cost: 3, symbol: "lock.shield.fill",
+                     blurb: "Your researchers formalize theorems in Lean before anyone trusts a benchmark.",
+                     pros: ["+20% science speed & yield", "+6 safety", "−20% fines & settlements"]),
+        FoundingCard(id: "university_endowment", name: "University lab endowment", category: .research, cost: 3, symbol: "book.closed.fill",
+                     blurb: "Joint fellowships funnel doctoral breakthroughs straight into your lab's research queue.",
+                     pros: ["+18% research speed", "+25% eureka odds", "+3 hiring skill", "−5% payroll"]),
 
         // MARK: RL & post-training
         FoundingCard(id: "rl_pioneers", name: "RL pioneers", category: .rl, cost: 4, symbol: "arrow.triangle.2.circlepath",
@@ -169,6 +175,9 @@ enum FoundingKit {
         FoundingCard(id: "nordic_wind", name: "Nordic wind consortium", category: .compute, cost: 3, symbol: "wind",
                      blurb: "Long-term offshore wind contracts and cold air keep every rack humming for pennies.",
                      pros: ["−20% power costs", "−15% hardware lead times", "+0.3 board confidence a month"]),
+        FoundingCard(id: "cpo_optical_pilot", name: "CPO optical pilot", category: .compute, cost: 3, symbol: "rays",
+                     blurb: "Early co-packaged optics tie your pods together with silicon photonics instead of copper.",
+                     pros: ["−10% datacenter/site build cost", "+15% serving throughput", "+15% chip design speed", "+1 pt MFU"]),
         FoundingCard(id: "tiny_garage_power", name: "Extension-cord garage", category: .compute, cost: -3, symbol: "powerplug.fill",
                      blurb: "Blown breakers, loud fans, and a landlord checking the meter twice a week.",
                      pros: [], cons: ["+15% power costs", "+5% hardware & rentals"]),
@@ -186,6 +195,9 @@ enum FoundingKit {
         FoundingCard(id: "banker", name: "Friendly banker", category: .money, cost: 1, symbol: "creditcard.fill",
                      blurb: "Your college roommate runs a lending desk.",
                      pros: ["−1.5 pts on loan rates", "+0.5 pt yield on cash"]),
+        FoundingCard(id: "spot_arbitrage_desk", name: "Spot-market arbitrage desk", category: .money, cost: 2, symbol: "arrow.left.arrow.right.circle.fill",
+                     blurb: "Quants and brokers flip idle GPU hours, power hedges, and short-term lease capacity.",
+                     pros: ["+15% leased/sold chip margin", "−10% power costs", "+0.6 pt yield on cash"]),
         FoundingCard(id: "hype_merchant", name: "Hype merchant", category: .money, cost: 2, symbol: "megaphone.fill",
                      blurb: "You could sell a GPU to a GPU company.",
                      pros: ["+20% valuation in rounds", "+8 starting brand"], cons: ["−10% research speed"]),
@@ -249,6 +261,9 @@ enum FoundingKit {
         FoundingCard(id: "oss_hype_machine", name: "Open-source hype machine", category: .product, cost: 2, symbol: "antenna.radiowaves.left.and.right.circle.fill",
                      blurb: "Every Friday drop trends worldwide before the weights finish uploading.",
                      pros: ["+80% open-weights brand", "+25% open community"]),
+        FoundingCard(id: "open_benchmark_consortium", name: "Open benchmark consortium", category: .product, cost: 2, symbol: "chart.bar.doc.horizontal.fill",
+                     blurb: "You co-host the neutral eval suite the whole industry argues over every Friday.",
+                     pros: ["+40% open-weights brand", "+20% open community", "+20% diplomacy", "+15% API demand"]),
 
         // MARK: Wildcards
         FoundingCard(id: "alien_signal", name: "Alien signal", category: .wildcard, cost: 3, symbol: "antenna.radiowaves.left.and.right",
@@ -278,6 +293,9 @@ enum FoundingKit {
         FoundingCard(id: "academic_bureaucracy", name: "Academic spinout committee", category: .wildcard, cost: -2, symbol: "building.columns",
                      blurb: "Great seminars, slow product reviews, and three committees per launch.",
                      pros: ["+8% research speed"], cons: ["−15% API demand", "−10% consumer demand"]),
+        FoundingCard(id: "burn_rate_blitz", name: "Burn-rate blitz", category: .wildcard, cost: -2, symbol: "flame.circle.fill",
+                     blurb: "Overstaff, overpay, out-ship — burn runway at full throttle while the board sweats.",
+                     pros: ["+20% research speed", "+15% tokens/sec"], cons: ["+15% payroll", "−0.5 board confidence a month"]),
     ]
 
     static let byID: [String: FoundingCard] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
@@ -340,6 +358,12 @@ enum FoundingKit {
         case "vendor_lockin": t.allocation -= 0.25; t.hardware += 0.06
         case "distill_playbook": t.distill += 0.25; t.postTrainCost += 0.12
         case "lora_forge": t.distill += 0.15; t.tps += 0.10; t.rlEfficiency += 0.10
+        case "lean_proof_team": t.science += 0.20; t.safety += 6; t.fines += 0.20
+        case "spot_arbitrage_desk": t.capexSell += 0.15; t.power += 0.10; t.yield += 0.6
+        case "university_endowment": t.rp += 0.18; t.eureka += 0.25; t.hiring += 3; t.payroll -= 0.05
+        case "cpo_optical_pilot": t.hardwareCapex += 0.10; t.throughput += 0.15; t.chipDesign += 0.15; t.mfu += 0.01
+        case "open_benchmark_consortium": t.openBrand += 0.40; t.openCommunity += 0.20; t.diplomacy += 0.20; t.api += 0.15
+        case "burn_rate_blitz": t.rp += 0.20; t.tps += 0.15; t.payroll += 0.15; t.confidence -= 0.5
         default: break
         }
     }

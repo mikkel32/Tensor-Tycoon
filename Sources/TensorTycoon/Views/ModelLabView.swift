@@ -396,8 +396,9 @@ struct ModelLabView: View {
     }
 
     private func bestRecipe(_ b: ResearchBonuses) {
-        design.optimizer = b.has(.muon2) ? .muon2 : (b.has(.muon) ? .muon : (b.has(.shampoo) ? .shampoo : .adamw))
-        design.attention = b.has(.mla) ? .mla : (b.has(.gqa) ? .gqa : .mha)
+        let res = b.researched
+        design.optimizer = b.has(.muon2) ? .muon2 : (res.contains("normuon") ? .normuon : (res.contains("scion_opt") ? .scion : (b.has(.muon) ? .muon : (b.has(.shampoo) ? .shampoo : .adamw))))
+        design.attention = res.contains("dual_path_attention") ? .dualPath : (res.contains("sparse_attention") ? .sparse : (b.has(.mla) ? .mla : (res.contains("linear_attention") ? .linear : (b.has(.gqa) ? .gqa : .mha))))
         design.mtp = b.has(.mtp)
         design.anneal = b.has(.curriculum)
         design.schedule = b.has(.wsd) ? .wsd : .cosine
@@ -625,7 +626,10 @@ struct ModelLabView: View {
                     }
                     if advanced {
                         LabeledPicker(title: "Attention", selection: $design.attention, options: AttentionKind.allCases,
-                                      enabled: { $0 == .mha || ($0 == .gqa && b.has(.gqa)) || ($0 == .mla && b.has(.mla)) })
+                                      enabled: { attentionEnabled($0, b: b, s: s) })
+                        if let note = attentionNote(design.attention, contextK: design.contextK) {
+                            Text(note).font(.caption).foregroundStyle(design.attention == .linear && design.contextK >= 256 ? Color.orange : Color.secondary)
+                        }
                         // 3.4: the KV cache is what serving pays for long contexts.
                         let kvToken = Physics.kvBytesPerToken(design)
                         Text("KV cache: \(Fmt.memory(kvToken / 1e9 * 1_000)) per 1,000 tokens of context, \(Fmt.memory(kvToken * Double(design.contextK) * 1024 / 1e9)) for a full \(design.contextK >= 1000 ? "1M" : "\(design.contextK)K") window — \(Fmt.pct(Physics.kvFactor(design), decimals: 0)) of multi-head attention's serving overhead. Smaller caches mean fewer chips per replica and faster long-context decoding.")
@@ -696,6 +700,10 @@ struct ModelLabView: View {
                         Text(b.has(.curriculum) ? design.mixShift.detail : "Research Annealing & Data Curriculum to shift the mix mid-training.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    if s.researched.contains("mid_training") && design.mode == .scratch {
+                        Label("Mid-training bridge stage active (+long-context, math & code balance; −8% σ).", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                            .font(.caption).foregroundStyle(Color.mint)
+                    }
                     if advanced && b.has(.syntheticData) {
                         HStack {
                             Text("Synthetic share")
@@ -723,8 +731,8 @@ struct ModelLabView: View {
                     Card {
                         CardHeader("Optimization", symbol: "dial.medium")
                         LabeledPicker(title: "Optimizer", selection: $design.optimizer, options: OptimizerKind.allCases,
-                                      enabled: { $0 == .adamw || ($0 == .muon && b.has(.muon)) || ($0 == .muon2 && b.has(.muon2)) || ($0 == .shampoo && b.has(.shampoo)) })
-                        Text(design.optimizer.detail + (design.optimizer == .muon2 && s.researched.contains("muon2_f") ? " Muon²-F active: state memory trimmed to 12.5 B/param." : ""))
+                                      enabled: { optimizerEnabled($0, b: b, s: s) })
+                        Text(optimizerDescription(design, s: s))
                             .font(.caption).foregroundStyle(.secondary)
                         Picker("Precision", selection: $design.precision) {
                             Text("BF16").tag(Precision.bf16)
@@ -792,6 +800,16 @@ struct ModelLabView: View {
                     }
                     .pickerStyle(.segmented)
                     Text(design.rlLevel.detail).font(.caption).foregroundStyle(.secondary)
+                    if s.researched.contains("async_grpo") || s.frontier.redTeamBounty {
+                        HStack(spacing: 6) {
+                            if s.researched.contains("async_grpo") {
+                                Pill(text: "Async GRPO · −22% drift", color: .teal, symbol: "waveform.path.ecg")
+                            }
+                            if s.frontier.redTeamBounty {
+                                Pill(text: "Red-Team Bounty · ×0.75 hack risk", color: .green, symbol: "checkmark.shield.fill")
+                            }
+                        }
+                    }
                 }
                 FeatureToggle(title: "Tool use", detail: "Function calling — needed for agents.", isOn: $design.toolUse, enabled: b.has(.toolUse))
                 FeatureToggle(title: "Agentic RL", detail: "Train in sandboxes on long tasks. Agents and horizon.", isOn: $design.agentRL, enabled: b.has(.agents) && design.toolUse)
@@ -1038,6 +1056,66 @@ struct ModelLabView: View {
     }
 }
 
+/// Unlock check for `AttentionKind` choices in the Model Lab.
+private func attentionEnabled(_ kind: AttentionKind, b: ResearchBonuses, s: GameState) -> Bool {
+    switch kind {
+    case .mha: true
+    case .gqa: b.has(.gqa)
+    case .mla: b.has(.mla)
+    case .sparse: s.researched.contains("sparse_attention")
+    case .linear: s.researched.contains("linear_attention")
+    case .dualPath: s.researched.contains("dual_path_attention")
+    }
+}
+
+/// Unlock check for `OptimizerKind` choices in the Model Lab.
+private func optimizerEnabled(_ kind: OptimizerKind, b: ResearchBonuses, s: GameState) -> Bool {
+    switch kind {
+    case .adamw: true
+    case .muon: b.has(.muon)
+    case .muon2: b.has(.muon2)
+    case .normuon: s.researched.contains("normuon")
+    case .scion: s.researched.contains("scion_opt")
+    case .shampoo: b.has(.shampoo)
+    }
+}
+
+/// One-line explanation of the newer sparse/linear/dual-path attention trade-offs.
+private func attentionNote(_ kind: AttentionKind, contextK: Int) -> String? {
+    switch kind {
+    case .sparse:
+        return contextK <= 8
+            ? "NSA/DSA sparse routing shines at long context (+longctx, lower FLOPs/KV), with a modest −1.5 pts MFU cost at ≤8K."
+            : "NSA/DSA learned sparse routing cuts long-context FLOPs & KV reads with strong long-context recall."
+    case .linear:
+        return contextK >= 256
+            ? "Delta-rule linear layers keep KV near-constant and decode very fast, with a −0.05 needle-recall tax at ≥256K."
+            : "Delta-rule linear layers deliver near-constant KV cache and fast decoding."
+    case .dualPath:
+        return "Dual-path hybrid pairs fast linear local layers with exact sparse global retrieval: tiny KV, fast decode, +longctx & capability bonus."
+    case .mha, .gqa, .mla:
+        return nil
+    }
+}
+
+/// Optimizer detail string with active research bonuses (built step by step for fast type-checking).
+private func optimizerDescription(_ d: ModelDesign, s: GameState) -> String {
+    var extras: [String] = []
+    if d.optimizer == .muon2 && s.researched.contains("muon2_f") {
+        extras.append("Muon²-F active: state memory trimmed to 12.5 B/param.")
+    }
+    if d.optimizer == .normuon {
+        if s.researched.contains("muon2_f") { extras.append("Muon²-F active: state memory trimmed to 12.0 B/param.") }
+        if s.researched.contains("normuon") && (d.isMoE || Physics.shape(d).dModel >= 4096) {
+            extras.append("+1.5 pts MFU active on this MoE/wide layer shape.")
+        }
+    }
+    if d.optimizer == .scion && s.researched.contains("scion_opt") {
+        extras.append("Operator-norm transfer active: forecast variance −12% σ.")
+    }
+    return extras.isEmpty ? d.optimizer.detail : d.optimizer.detail + " " + extras.joined(separator: " ")
+}
+
 /// One-line explanation of a non-Transformer architecture choice.
 private func mixerNote(_ m: MixerKind, _ s: GameState) -> String {
     switch m {
@@ -1103,6 +1181,7 @@ struct ForecastPanel: View {
             let blocked = advice?.blocked ?? false
             let noBase = design.mode != .scratch && design.baseModelRef == nil   // 3.9: Start used to fail only after recalling leases
             let postRisks = Training.postTrainingRisks(design, toy: est.toy, state: s)
+            let diagnostic = Training.stabilityDiagnostic(design, lr: lr, toy: est.toy, state: s)
             VStack(alignment: .leading, spacing: 14) {
                 Card {
                     CardHeader(title: "Forecast", symbol: "sparkles", subtitle: known ? "Scaling-law prediction · 80% interval" : "Research Neural Scaling Laws for real forecasts") {
@@ -1173,6 +1252,7 @@ struct ForecastPanel: View {
                     ForEach(f.penalties, id: \.self) { pen in
                         Label(pen, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
                     }
+                    StabilityDiagnosticBanner(diagnostic: diagnostic)
                     ForEach(postRisks, id: \.self) { risk in
                         Label(risk, systemImage: "exclamationmark.shield").font(.caption).foregroundStyle(.secondary)
                     }
@@ -1554,10 +1634,41 @@ struct StagePlan: View {
     }
 }
 
+struct StabilityDiagnosticBanner: View {
+    let diagnostic: Training.StabilityDiagnostic
+
+    var body: some View {
+        let tint: Color = diagnostic.level == .safe ? .green : (diagnostic.level == .caution ? .orange : .red)
+        let icon: String = diagnostic.level == .safe ? "checkmark.shield.fill" : (diagnostic.level == .caution ? "exclamationmark.shield.fill" : "xmark.shield.fill")
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Image(systemName: icon).foregroundStyle(tint)
+                Text("Reward-hacking & stability").font(.caption.weight(.semibold))
+                Spacer()
+                Pill(text: diagnostic.badge, color: tint)
+            }
+            Text(diagnostic.summary).font(.caption2).foregroundStyle(.primary)
+            if !diagnostic.protections.isEmpty {
+                Text("Protected by: " + diagnostic.protections.joined(separator: " · "))
+                    .font(.caption2).foregroundStyle(Color.green)
+            }
+            if !diagnostic.fixes.isEmpty {
+                Text("To reduce risk: " + diagnostic.fixes.joined(separator: " · "))
+                    .font(.caption2).foregroundStyle(diagnostic.level == .risky ? Color.red : Color.orange)
+            }
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tint.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.inset))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(tint.opacity(0.28), lineWidth: 0.7))
+    }
+}
+
 enum StageColors {
     static func color(_ name: String) -> Color {
         switch name {
         case "Pre-training", "Fine-tuning", "Distillation", "Proxy runs": .blue
+        case "Mid-training bridge": .mint
         case "Annealing", "Decay & anneal": .cyan
         case "SFT", "Base-model evals": .teal
         case "RLHF", "DPO": .green

@@ -26,6 +26,8 @@ enum Physics {
         case .adamw: break
         case .muon: bytes -= 4
         case .muon2: bytes -= (b?.researched.contains("muon2_f") == true) ? 3.5 : 2
+        case .normuon: bytes -= (b?.researched.contains("muon2_f") == true) ? 4.0 : 2.5
+        case .scion: bytes -= 2
         case .shampoo: bytes += 4
         }
         switch d.precision {
@@ -42,6 +44,12 @@ enum Physics {
     /// activations in the backward pass keeps about a fifth of them.
     static func activationBytesPerParam(_ d: ModelDesign, bonuses b: ResearchBonuses) -> Double {
         var ctx = d.contextK >= 512 ? 5.0 : (d.contextK >= 128 ? 2.5 : (d.contextK >= 32 ? 1.5 : 1))
+        switch d.attention {
+        case .sparse: ctx = 1 + (ctx - 1) * 0.65
+        case .linear: ctx = 1 + (ctx - 1) * 0.35
+        case .dualPath: ctx = 1 + (ctx - 1) * 0.45
+        case .mha, .gqa, .mla: break
+        }
         if b.has(.context1m) { ctx = 1 + (ctx - 1) * 0.5 }
         return 1.6 * ctx * (d.memoryPlan == .checkpointing ? 0.2 : 1)
     }
@@ -174,6 +182,12 @@ enum Physics {
         if d.optimizer == .shampoo { m -= 0.02 }
         // Muon² cuts Newton–Schulz iterations by 40%, saving up to 25% of wall-clock training time.
         if d.optimizer == .muon2 && b.has(.muon2) { m += 0.035 * b.result("muon2") }
+        // NorMuon adds neuron-wise balancing, lifting MFU on MoE and wide layers.
+        if d.optimizer == .normuon && b.researched.contains("normuon") && (d.isMoE || shape(d).dModel >= 4096) {
+            m += 0.015 * b.result("normuon")
+        }
+        // Sparse block routing carries a modest gather/metadata cost at tiny contexts where sequences don't amortize it.
+        if d.attention == .sparse && d.contextK <= 8 { m -= 0.015 }
         // 3.4: what the design itself costs: sparse experts' all-to-all traffic and router imbalance, the memory plan,
         // and chips held back as hot spares.
         m *= moeEfficiency(d, accel: accel, bonuses: b) * memoryPlanSpeed(d) * (1 - clamp(d.spares, 0, 0.1))
@@ -211,7 +225,13 @@ enum Physics {
     }
 
     static func pretrainFLOPs(_ d: ModelDesign) -> Double {
-        let ctx = d.contextK >= 128 ? 1.08 : (d.contextK >= 32 ? 1.03 : 1.0)
+        let ctx: Double
+        switch d.attention {
+        case .sparse: ctx = d.contextK >= 128 ? 1.02 : (d.contextK >= 32 ? 1.01 : 1.0)
+        case .linear: ctx = d.contextK >= 128 ? 1.015 : (d.contextK >= 32 ? 1.005 : 1.0)
+        case .dualPath: ctx = d.contextK >= 128 ? 1.02 : (d.contextK >= 32 ? 1.008 : 1.0)
+        case .mha, .gqa, .mla: ctx = d.contextK >= 128 ? 1.08 : (d.contextK >= 32 ? 1.03 : 1.0)
+        }
         return 6 * d.activeParamsB * 1e9 * d.tokensT * 1e12 * ctx
     }
 
@@ -400,10 +420,16 @@ enum Physics {
         case .mla:
             kv = 0
             latent = max(256, dModel / 14 / 64 * 64)
+        case .sparse, .linear, .dualPath:
+            kv = min(4, heads)
         }
         var attn = l, ssm = 0
         if d.mixer == .hybrid {
             attn = max(1, l / 8)
+            ssm = l - attn
+        } else if d.attention == .linear || d.attention == .dualPath {
+            // 3 gated delta-rule linear layers per full/sparse global attention layer.
+            attn = max(1, (l + 3) / 4)
             ssm = l - attn
         }
         return Shape(layers: l, dModel: dModel, heads: heads, kvHeads: kv, latent: latent, attentionLayers: attn, ssmLayers: ssm)
@@ -413,7 +439,13 @@ enum Physics {
     static func kvBytesPerToken(_ d: ModelDesign) -> Double {
         let sh = shape(d)
         let width = d.attention == .mla ? Double(sh.latent) : Double(2 * sh.kvHeads * 128)
-        return Double(sh.attentionLayers) * width * 2
+        let attnScale: Double
+        switch d.attention {
+        case .sparse: attnScale = d.contextK >= 128 ? 0.60 : (d.contextK >= 32 ? 0.80 : 1.0)
+        case .dualPath: attnScale = 1.2
+        case .mha, .gqa, .mla, .linear: attnScale = 1.0
+        }
+        return Double(sh.attentionLayers) * width * 2 * attnScale
     }
 
     /// The design's KV footprint relative to multi-head attention on the same model (1 = MHA): grouped-query heads share
@@ -426,29 +458,51 @@ enum Physics {
     }
 
     /// Serving speed-ups the design itself brings (on top of research): diffusion decodes blocks at once, hybrid SSM
-    /// layers decode in linear time, alien operators are leaner.
+    /// layers and linear/dual-path attention decode in linear time, sparse attention trims long-context reads, alien operators are leaner.
     static func designEfficiency(_ d: ModelDesign, bonuses b: ResearchBonuses) -> Double {
+        let mixerBoost: Double
         switch d.mixer {
-        case .diffusion: 1.5 * b.result("x_diffusion_lm")
-        case .hybrid: 0.3
-        case .alien: 0.4
-        case .transformer: 0
+        case .diffusion: mixerBoost = 1.5 * b.result("x_diffusion_lm")
+        case .hybrid: mixerBoost = 0.3
+        case .alien: mixerBoost = 0.4
+        case .transformer: mixerBoost = 0
         }
+        let attnBoost: Double
+        switch d.attention {
+        case .sparse: attnBoost = (d.contextK >= 128 ? 0.10 : 0.05) * b.result("sparse_attention")
+        case .linear: attnBoost = (d.contextK >= 128 ? 0.28 : 0.18) * b.result("linear_attention")
+        case .dualPath: attnBoost = (d.contextK >= 128 ? 0.34 : 0.22) * b.result("dual_path_attention")
+        case .mha, .gqa, .mla: attnBoost = 0
+        }
+        return mixerBoost + attnBoost
     }
 
     /// Research bonuses as they apply to serving model `m`. Models trained from 3.4 on only get attention and decoding
-    /// research their design uses: grouped-query and latent attention shape the KV cache of designs built with them
-    /// (`kvFactor` covers it, so their KV-memory research isn't counted twice) and lift throughput only there, and
-    /// multi-token prediction speeds up decoding only for models trained with its heads. Older models keep the rules
-    /// they were balanced with.
+    /// research their design uses: grouped-query, latent, linear and dual-path attention shape the KV cache of designs
+    /// built with them (`kvFactor` covers it, so their KV-memory research isn't counted twice) and lift throughput/tps
+    /// only there, and multi-token prediction speeds up decoding only for models trained with its heads. Older models
+    /// keep the rules they were balanced with.
     static func servingBonuses(_ m: AIModel, _ b: ResearchBonuses, mastery: [String: Int] = [:]) -> ResearchBonuses {
         guard m.archV2 else { return b }
         var out = b
         let d = m.design
         func q(_ id: String) -> Double { b.researched.contains(id) ? b.result(id) : 0 }
-        out.kvMemory = min(b.has(.turboQuant) ? 0.90 : 0.85, max(0, rawKVMemory(b, mastery: mastery) - 0.5 * q("gqa") - 0.3 * q("mla")))
+        out.kvMemory = min(b.has(.turboQuant) ? 0.90 : 0.85,
+                           max(0, rawKVMemory(b, mastery: mastery)
+                               - 0.5 * q("gqa") - 0.3 * q("mla")
+                               - 0.3 * q("linear_attention") - 0.12 * q("dual_path_attention")))
         if d.attention == .mha { out.throughput -= 0.15 * q("gqa") + 0.2 * q("mla") }
         if d.attention == .gqa { out.throughput -= 0.2 * q("mla") }
+        if d.attention != .sparse && d.attention != .dualPath {
+            out.throughput -= 0.08 * q("sparse_attention")
+            out.tps -= 0.08 * q("sparse_attention")
+        }
+        if d.attention != .linear && d.attention != .dualPath {
+            out.tps -= 0.15 * q("linear_attention")
+        }
+        if d.attention != .dualPath {
+            out.tps -= 0.10 * q("dual_path_attention")
+        }
         if !d.mtp { out.tps -= 0.15 * q("mtp") }
         return out
     }
@@ -471,7 +525,13 @@ enum Physics {
     }
 
     static func kvOverhead(_ m: AIModel, bonuses b: ResearchBonuses, mastery: [String: Int] = [:]) -> Double {
-        let ctx = m.design.contextK >= 512 ? 2.0 : (m.design.contextK >= 128 ? 1.4 : (m.design.contextK >= 32 ? 1.15 : 1.0))
+        var ctx = m.design.contextK >= 512 ? 2.0 : (m.design.contextK >= 128 ? 1.4 : (m.design.contextK >= 32 ? 1.15 : 1.0))
+        switch m.design.attention {
+        case .sparse: ctx = 1.0 + (ctx - 1.0) * 0.55
+        case .linear: ctx = 1.0 + (ctx - 1.0) * 0.25
+        case .dualPath: ctx = 1.0 + (ctx - 1.0) * 0.35
+        case .mha, .gqa, .mla: break
+        }
         let base: Double
         if m.archV2 {
             base = 0.3 * ctx * kvFactor(m.design) * (1 - servingBonuses(m, b, mastery: mastery).kvMemory)

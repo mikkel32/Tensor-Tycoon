@@ -423,7 +423,7 @@ enum Stars {
         let labs = rivals(s)
         guard !labs.isEmpty else { return }
         let era = s.year >= 2024.5 ? 1.5 : 1.0   // the 2025 talent wars
-        let retention = 1 - clamp(s.traits.retention, -0.5, 0.75)   // 3.9: culture & synergy retention
+        let retention = (1 - clamp(s.traits.retention, -0.5, 0.75)) * (People.isRetentionActive(s) ? People.retentionPoachFactor : 1.0)   // 3.9/4.1: culture & active retention program
         for p in s.stars.profiles.sorted(by: { $0.id < $1.id }) where p.sabbaticalUntil == nil && p.lastOffer.map({ GameCalendar.daysBetween($0, s.date) >= 365 }) ?? true {
             guard let e = s.employees.first(where: { $0.id.uuidString == p.id }), e.talent != .loyal else { continue }
             var risk = 0.03 * p.personality.poachability * (1 + p.renown / 60) * clamp(1.6 - e.morale / 100, 0.5, 1.4) * era * retention

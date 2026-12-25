@@ -120,6 +120,7 @@ enum DCMarket {
         let key = ym.year * 100 + ym.month
         guard s.dcListingsMonth != key else { return }
         s.dcListingsMonth = key
+        s.frontier.spotRevenueMonth = 0
         // A few listings stay up for another month; the rest are sold to someone else.
         var keep = s.dcListings.enumerated().filter { roll(s, "\(key)|keep|\($0.offset)") < 0.35 }.map(\.element)
         if keep.count > 3 { keep = Array(keep.prefix(3)) }
@@ -268,11 +269,121 @@ enum DCMarket {
         return (site.cooling == .air ? 1.8 : (site.cooling == .liquid ? 0.45 : 0.12)) * climate
     }
 
+    // MARK: Live GPU Spot Exchange
+
+    enum SpotRegime: String, Sendable {
+        case low = "Low"
+        case fair = "Fair"
+        case surge = "Surge"
+    }
+
+    static func spotRegime(_ multiplier: Double) -> SpotRegime {
+        if multiplier <= 0.80 { return .low }
+        if multiplier >= 1.35 { return .surge }
+        return .fair
+    }
+
+    /// Daily deterministic spot exchange multiplier (0.55× off-peak glut to 2.10× crunch/launch surge).
+    /// Zero RNG draws: derived strictly from date hash, periodic waves, grid stress, hype, and active crises.
+    static func spotMultiplier(_ s: GameState) -> Double {
+        let day = RivalIntel.dayIndex(s.date)
+        let cycle = 0.22 * sin(Double(day) / 11.0) + 0.14 * sin(Double(day) / 47.0 + 1.3)
+        let noise = (RivalIntel.unit("\(s.lifecycleSalt)|spot|\(day)") - 0.5) * 0.24
+        let stress = clamp(s.world.gridStress.isFinite ? s.world.gridStress : 0, 0, 100) / 100.0 * 0.48
+        let hype = clamp(s.market.hype.isFinite ? s.market.hype : 1, 0.7, 2.0)
+        let hypeLift = clamp((hype - 1.0) * 0.38, -0.18, 0.38)
+        let weekRoll = RivalIntel.unit("\(s.lifecycleSalt)|spotwave|\(day / 7)")
+        let waveBump = weekRoll > 0.88 ? 0.42 : (weekRoll < 0.14 ? -0.26 : 0.0)
+        let correction = max(Crises.severity(s, .correction), (s.correctionUntil.map { s.date < $0 ? 0.6 : 0.0 } ?? 0.0))
+        let crunch = Crises.severity(s, .crunch)
+        let rateShock = Crises.severity(s, .rateShock)
+        let raw = 1.0 + cycle + noise + stress + hypeLift + waveBump + 0.34 * crunch - 0.36 * correction - 0.08 * rateShock
+        return clamp(raw.isFinite ? raw : 1.0, 0.55, 2.10)
+    }
+
+    /// Baseline daily spot clearing price per H100-equivalent before `spotMultiplier`.
+    static func baseSpotRatePerH100eDay(_ s: GameState) -> Double {
+        max(1.0, ChipBusiness.listRate(HardwareCatalog.h100, s)) * 24.0 * 0.65
+    }
+
+    /// Genuinely idle owned H100-equivalents eligible for spot sale (excludes rented, waiting, training,
+    /// inference, research, RSI, swarm, and leased-out capacity).
+    static func idleOwnedH100e(_ s: GameState, pools: [ComputePool]? = nil) -> Double {
+        let list = pools ?? Economy.pools(s)
+        let h100BF16 = max(1.0, HardwareCatalog.h100.bf16)
+        return list.reduce(0.0) { acc, p in
+            let idleOwned = max(0, p.owned - p.allocated)
+            guard idleOwned > 0 else { return acc }
+            return acc + Double(idleOwned) * p.accel.bf16 / h100BF16
+        }
+    }
+
+    /// Projected daily spot payout for currently idle owned hardware at today's exchange index.
+    static func spotProjectedIncomeDay(_ s: GameState, pools: [ComputePool]? = nil) -> Double {
+        let idle = idleOwnedH100e(s, pools: pools)
+        let pay = idle * baseSpotRatePerH100eDay(s) * spotMultiplier(s)
+        return pay.isFinite && pay > 0 ? pay : 0
+    }
+
+    /// Compute credits granted for spending `cash` at `multiplier`.
+    static func spotBurstCreditValue(cash: Double, multiplier: Double) -> Double {
+        guard cash.isFinite, cash > 0 else { return 0 }
+        let safeMult = clamp(multiplier.isFinite ? multiplier : 1.0, 0.55, 2.10)
+        return cash / safeMult
+    }
+
+    /// Convert cash into prepaid spot compute credits at today's `spotMultiplier`.
+    /// Credits automatically offset future cloud rental bills.
+    static func buySpotBurst(_ s: inout GameState, amount: Double) -> String? {
+        guard amount.isFinite, amount > 0 else { return "Enter a positive amount." }
+        if amount > s.cash { return "That costs \(Fmt.money(amount)); you have \(Fmt.money(max(0, s.cash)))." }
+        let mult = spotMultiplier(s)
+        s.frontier.spotMultiplier = mult
+        let credits = spotBurstCreditValue(cash: amount, multiplier: mult)
+        guard credits.isFinite, credits > 0 else { return "Invalid spot quote." }
+        s.cash -= amount
+        s.frontier.spotBurstCredits += credits
+        let ratio = Fmt.trim(1.0 / mult, 2)
+        Sim.news(&s, "Bought \(Fmt.money(credits)) in spot compute credits",
+                 "Paid \(Fmt.money(amount)) at \(Fmt.trim(mult, 2))× spot (\(ratio)× credit value). Credits automatically offset future cloud rental bills.",
+                 .hardware, good: mult < 1.0)
+        return nil
+    }
+
     // MARK: Daily
 
-    /// Lease hand-overs and ramps, rent, lease ends, sublease income, upgrades finishing.
+    /// Lease hand-overs and ramps, rent, lease ends, sublease income, upgrades finishing, and live GPU spot exchange.
     static func daily(_ s: inout GameState) {
         refresh(&s)
+        let spotMult = spotMultiplier(s)
+        s.frontier.spotMultiplier = spotMult
+        s.frontier.spotSoldToday = 0
+        if !s.frontier.spotRevenueMonth.isFinite || s.frontier.spotRevenueMonth < 0 {
+            s.frontier.spotRevenueMonth = 0
+        }
+        if s.frontier.spotSellEnabled {
+            let idle = idleOwnedH100e(s)
+            if idle > 0 {
+                let spotIncome = idle * baseSpotRatePerH100eDay(s) * spotMult
+                if spotIncome.isFinite && spotIncome > 0 {
+                    s.frontier.spotSoldToday = spotIncome
+                    s.frontier.spotRevenueMonth += spotIncome
+                    s.cash += spotIncome
+                    s.month.revCloud += spotIncome
+                    s.lifetimeRevenue += spotIncome
+                }
+            }
+        }
+        if s.frontier.spotBurstCredits > 0 && !s.rentals.isEmpty {
+            let rentDay = s.rentals.reduce(0.0) { $0 + $1.hourly * 24.0 * Double($1.count) }
+            let afterCloudCredits = max(0, rentDay - max(0, s.cloudCredits))
+            let applied = min(s.frontier.spotBurstCredits, afterCloudCredits)
+            if applied.isFinite && applied > 0 {
+                s.frontier.spotBurstCredits = max(0, s.frontier.spotBurstCredits - applied)
+                s.cash += applied
+                s.month.costRent -= applied
+            }
+        }
         s.subleaseRevenueToday = 0
         var income = 0.0
         var i = 0
@@ -451,6 +562,18 @@ enum DCMarket {
 // MARK: - Player actions
 
 extension GameState {
+    /// Toggle automatic daily sale of genuinely idle owned hardware on the live GPU spot exchange.
+    mutating func setSpotAutoSell(_ enabled: Bool) -> String? {
+        frontier.spotSellEnabled = enabled
+        frontier.spotMultiplier = DCMarket.spotMultiplier(self)
+        return nil
+    }
+
+    /// Buy prepaid burst spot compute credits at today's spot index.
+    mutating func buySpotBurst(_ amount: Double) -> String? {
+        DCMarket.buySpotBurst(&self, amount: amount)
+    }
+
     /// Buy a datacenter from the market, whole or a stake in it.
     mutating func buyListing(_ id: UUID, share: Double = 1) -> String? {
         guard let li = dcListings.firstIndex(where: { $0.id == id }) else { return "That site has been sold." }

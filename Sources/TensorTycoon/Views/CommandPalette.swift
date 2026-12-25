@@ -90,7 +90,7 @@ struct CommandPalette: View {
                             EmptyStateView(
                                 symbol: "magnifyingglass",
                                 title: "No matches for \"\(query)\"",
-                                message: "Try a screen, rival lab, chip, research tech, action like \"Paper Sprint\", or a glossary term like \"CPO\".",
+                                message: "Try a screen, rival lab, chip, research tech, action like \"Paper Sprint\" or \"Spot Exchange\", or a glossary term like \"Scion\".",
                                 compact: true
                             )
                         }
@@ -227,6 +227,100 @@ struct CommandPalette: View {
                     ) { $0.open(.progression) })
                 }
             }
+            // v4.1 high-value feature jumps reading `s.frontier.*` directly.
+            let f = s.frontier
+            let collabDetail: String = {
+                if !f.academicPartnerID.isEmpty {
+                    let partner = f.academicPartnerID
+                        .split(whereSeparator: { $0 == "_" || $0 == "-" })
+                        .map { let p = String($0); return p.count <= 3 ? p.uppercased() : p.capitalized }
+                        .joined(separator: " ")
+                    let left = f.academicPartnerUntil.map { " · \(max(0, GameCalendar.daysBetween(s.date, $0)))d left" } ?? ""
+                    return "Research · Active: \(partner)\(left)"
+                }
+                return "Research · Partner with a university lab for RP & talent"
+            }()
+            out.append(Item(
+                id: "v41-academic-collab",
+                title: "Academic Collaborations",
+                detail: collabDetail,
+                symbol: "graduationcap.fill",
+                keywords: "academic collaboration university partner lab professor joint paper rp"
+            ) {
+                $0.researchTab = .tree
+                $0.open(.research)
+            })
+            out.append(Item(
+                id: "v41-replication-bounties",
+                title: "Replication Bounties",
+                detail: "Research · \(Fmt.int(f.replicationBountiesDone.count)) completed · reproduce landmark papers for credit",
+                symbol: "doc.on.clipboard.fill",
+                keywords: "replication bounty reproduce paper benchmark cohesion"
+            ) {
+                $0.researchTab = .tree
+                $0.open(.research)
+            })
+            out.append(Item(
+                id: "v41-gpu-spot-exchange",
+                title: "GPU Spot Exchange · ×\(Fmt.trim(f.spotMultiplier, 2))",
+                detail: "Compute Fleet · \(f.spotSellEnabled ? "Selling idle chips" : "Spot selling off")\(f.spotRevenueMonth > 0 ? " · \(Fmt.money(f.spotRevenueMonth)) this month" : "")",
+                symbol: "bolt.horizontal.circle.fill",
+                keywords: "gpu spot exchange surge multiplier sell idle burst credits"
+            ) { $0.open(.compute) })
+            let licLabel: String = switch f.releaseLicense {
+            case "apache2": "Apache-2.0"
+            case "noncommercial": "Non-Commercial"
+            case "enterprise": "Enterprise"
+            default: f.releaseLicense
+            }
+            out.append(Item(
+                id: "v41-release-license",
+                title: "Release License (\(licLabel))",
+                detail: "Models & Serving · \(Fmt.plural(f.communityForksCount, "community fork")) · +\(Fmt.count(f.communityForksRP)) RP",
+                symbol: "doc.badge.gearshape.fill",
+                keywords: "release license apache apache2 noncommercial enterprise open weights forks rp"
+            ) { $0.open(.models) })
+            let defParts: [String] = [
+                f.honeypotEnabled ? "Honeypots on" : "Honeypots off",
+                f.redTeamBounty ? "Bounty on" : "Bounty off",
+                f.honeypotsTriggered > 0 ? "\(Fmt.int(f.honeypotsTriggered)) stings" : ""
+            ].filter { !$0.isEmpty }
+            out.append(Item(
+                id: "v41-honeypot-bounty",
+                title: "Honeypots & Red-Team Bounty",
+                detail: "Security & Policy · \(defParts.joined(separator: " · "))",
+                symbol: "exclamationmark.shield.fill",
+                keywords: "honeypot canary checkpoint sting red team bug bounty weight defense theft"
+            ) { $0.open(.security) })
+            let dirDetail: String = {
+                if !f.boardDirectiveID.isEmpty {
+                    let t = f.boardDirectiveTitle.isEmpty ? "Active directive" : f.boardDirectiveTitle
+                    let left = f.boardDirectiveDue.map { " · \(max(0, GameCalendar.daysBetween(s.date, $0)))d left" } ?? ""
+                    return "Strategy & Traits · \(t)\(left)"
+                }
+                return "Strategy & Traits · \(Fmt.int(f.boardDirectivesDone)) completed · pick a quarterly target"
+            }()
+            out.append(Item(
+                id: "v41-board-directives",
+                title: "Board Directives",
+                detail: dirDetail,
+                symbol: "target",
+                keywords: "board directive quarterly goal okr target confidence countdown"
+            ) { $0.open(.strategy) })
+            out.append(Item(
+                id: "v41-foundry-yield",
+                title: "Foundry Yield Curve",
+                detail: "Semiconductors · \(Fmt.count(f.foundryWafersTotal)) cumulative wafers shipped",
+                symbol: "waveform.path.ecg.rectangle.fill",
+                keywords: "foundry yield curve wafer learning ramp silicon dies manufacturing"
+            ) { $0.openSemiconductors(.supply) })
+            out.append(Item(
+                id: "v41-nextgen-arch",
+                title: "Sparse / Linear / Scion Architectures",
+                detail: "Model Lab · NSA/DSA, Delta-Rule, Dual-Path Hybrid, NorMuon & Scion",
+                symbol: "sparkles.rectangle.stack.fill",
+                keywords: "sparse nsa dsa linear delta rule dual path hybrid normuon scion attention optimizer architecture"
+            ) { $0.open(.lab) })
         }
         out.append(Item(id: "quick-gyms", title: "Verifiable RL Gyms", detail: "Research → Signature & RL Lab", symbol: "square.grid.3x2.fill",
                         keywords: "rl gym verifier sandbox lean swe math cyber") {
@@ -356,7 +450,7 @@ struct CommandPalette: View {
                 })
             }
         }
-        // Glossary terms via GlossaryTerm.allCases (including all 17 v4.0 additions).
+        // Glossary terms via GlossaryTerm.allCases (including v4.0 and v4.1 additions).
         let glossarySource: [GlossaryTerm]
         let glossaryLimit: Int
         if trimmed.isEmpty {

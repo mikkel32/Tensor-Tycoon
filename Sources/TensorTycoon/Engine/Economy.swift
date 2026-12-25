@@ -82,11 +82,68 @@ enum Economy {
             * Science.cloudFactor(s)   // providers pass on part of your energy discoveries' saving
     }
 
+    /// Newer datacenter flagship that has arrived by `date` and substantially outclasses `a`,
+    /// depressing secondary-market resale value for older generations (e.g. Rubin / MI455X vs A100 / H100).
+    static func supersedingFlagship(_ a: Accelerator, on date: Date) -> Accelerator? {
+        guard a.cls == .datacenter || a.cls == .custom else { return nil }
+        let ym = date.ym
+        let ref = max(a.bf16, 1)
+        return HardwareCatalog.all
+            .filter { b in
+                b.id != a.id
+                    && b.cls == .datacenter
+                    && b.purchasable
+                    && b.available <= ym
+                    && b.available > a.available
+                    && b.bf16 >= ref * 1.8
+            }
+            .max { $0.bf16 < $1.bf16 }
+    }
+
+    /// Additional resale discount factor (0.62...1.0) caused by newer flagship arrivals (`Rubin`, `MI455X`, etc.).
+    static func generationResalePenalty(accelID: String, on date: Date) -> Double {
+        guard let a = HardwareCatalog.get(accelID), let newer = supersedingFlagship(a, on: date) else { return 1.0 }
+        let ratio = max(1.8, newer.bf16 / max(a.bf16, 1))
+        let discount = clamp(0.10 + 0.08 * (log2(ratio) - 0.85), 0.10, 0.38)
+        return 1.0 - discount
+    }
+
+    /// Combined age-wear and generation-obsolescence resale factor (0.22...1.0).
+    static func resaleAgeFactor(accelID: String, purchased: Date, on date: Date) -> Double {
+        let years = max(0, Double(GameCalendar.daysBetween(purchased, date)) / 365.0)
+        let wear = max(0.30, 1.0 - 0.10 * years)
+        let genPenalty = generationResalePenalty(accelID: accelID, on: date)
+        return clamp(wear * genPenalty, 0.22, 1.0)
+    }
+
+    /// Combined age-wear and generation-obsolescence resale factor for an owned batch on `date`.
+    static func resaleAgeFactor(_ batch: OwnedBatch, on date: Date) -> Double {
+        resaleAgeFactor(accelID: batch.accelID, purchased: batch.purchased, on: date)
+    }
+
+    /// Structured depreciation details and tooltip copy for sell dialogs and inventory badges.
+    static func resaleSummary(_ a: Accelerator, _ s: GameState, batch: OwnedBatch) -> (ageYears: Double, wearFactor: Double, genFactor: Double, ageFactor: Double, flagship: String?, tooltip: String) {
+        let years = max(0, Double(GameCalendar.daysBetween(batch.purchased, s.date)) / 365.0)
+        let wear = max(0.30, 1.0 - 0.10 * years)
+        let flagship = supersedingFlagship(a, on: s.date)?.name
+        let gen = generationResalePenalty(accelID: a.id, on: s.date)
+        let combined = resaleAgeFactor(batch, on: s.date)
+        var parts: [String] = [
+            "Age wear: \(Fmt.trim(years, 1)) yr\(abs(years - 1.0) < 0.05 ? "" : "s") held (\(Fmt.pct(wear, decimals: 0)) retained)."
+        ]
+        if let flagship, gen < 0.999 {
+            parts.append("Generation shift: \(flagship) arrival applies −\(Fmt.pct(1 - gen, decimals: 0)) resale discount to \(a.name).")
+        } else {
+            parts.append("No newer flagship has pushed \(a.name) into generational clearance yet.")
+        }
+        parts.append("Combined resale multiplier: \(Fmt.pct(combined, decimals: 0)) before standard 15% secondary-market spread.")
+        return (years, wear, gen, combined, flagship, parts.joined(separator: " "))
+    }
+
     static func resaleValue(_ a: Accelerator, _ s: GameState, unitCost: Double, purchased: Date) -> Double {
-        let years = Double(GameCalendar.daysBetween(purchased, s.date)) / 365
         let market = (price(a, s) ?? (a.price ?? unitCost) * max(0.15, pow(0.78, ageYears(a, s)))) + Semis.siliconCost(a.id, s)   // 3.9: your own chips' silicon
-        let wear = max(0.3, 1 - 0.1 * years)
-        return min(unitCost, market) * 0.85 * wear
+        let ageFactor = resaleAgeFactor(accelID: a.id, purchased: purchased, on: s.date)
+        return min(unitCost, market) * 0.85 * ageFactor
     }
 
     static func leadTimeDays(_ a: Accelerator, _ s: GameState) -> Int {
@@ -216,7 +273,7 @@ enum Economy {
     static func rentalCreditCap(_ a: Accelerator, _ s: GameState) -> Double {
         let monthlyPerChip = (rent(a, s) ?? 1) * 24 * 30.4
         // Garage and Startup labs get a 25% Startup Cloud Partner buffer on cloud credits for credit checks only.
-        let credits = max(0, s.cloudCredits) * (s.progression.stage <= CompanyStage.startup.rawValue ? 1.25 : 1.0)
+        let credits = max(0, s.cloudCredits) * (s.progression.stage <= CompanyStage.startup.rawValue ? 1.25 : 1.0) + max(0, s.frontier.spotBurstCredits)
         return (max(0, s.cash) + credits + 2 * (s.history.last?.revenue ?? 0)) / max(1, 2 * monthlyPerChip)
     }
 

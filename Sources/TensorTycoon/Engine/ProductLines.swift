@@ -124,6 +124,49 @@ enum ProductLines {
                    market: [(2026.8, 1.8e8), (2027.5, 1.6e9), (2028.5, 5.4e9), (2030.0, 1.4e10), (2035.0, 3.8e10)],
                    upkeep: 2.8e6, serving: 0.30, specialists: 3,
                    appetite: ["prometheus": 1.0, "halcyon": 0.8, "deepgrove": 0.8, "openweights": 0.5], suffix: "Wallet"),
+        // MARK: 4.1 late-2026 vertical AI product lines
+        ProductDef(id: "swe_autopilot", name: "Autonomous SWE Agent", symbol: "terminal.fill",
+                   pitch: "Repository-scale coding agents that traverse ASTs, run test suites and ship merge-ready pull requests.",
+                   earns: "Per-seat developer subscriptions plus compute-billed autonomous PR runs.",
+                   needs: [(.coding, 136), (.agents, 138)], research: "repo_ast_agents", mix: [(.coding, 0.55), (.agents, 0.30), (.reliability, 0.15)],
+                   market: [(2026.0, 4.5e8), (2027.0, 2.8e9), (2028.0, 7.6e9), (2030.0, 1.8e10), (2035.0, 4.2e10)],
+                   upkeep: 2.6e6, serving: 0.36, specialists: 3.5,
+                   appetite: ["halcyon": 1.0, "prometheus": 0.9, "deepgrove": 0.7, "dragonlake": 0.6, "openweights": 0.5], suffix: "Coder"),
+        ProductDef(id: "legal_compliance", name: "Legal & Compliance Copilot", symbol: "doc.text.magnifyingglass",
+                   pitch: "Contract drafting, regulatory audits and signed provenance trails for law firms and general counsel.",
+                   earns: "Enterprise seat licences plus per-matter compliance audits.",
+                   needs: [(.knowledge, 124), (.calibration, 120)], research: "c2pa_provenance", mix: [(.knowledge, 0.45), (.calibration, 0.35), (.memory, 0.20)],
+                   market: [(2025.8, 3.2e8), (2026.5, 1.2e9), (2027.5, 3.4e9), (2028.5, 6.2e9), (2030.0, 1.2e10), (2035.0, 2.7e10)],
+                   upkeep: 2.4e6, serving: 0.26, specialists: 4.5,
+                   appetite: ["halcyon": 0.9, "prometheus": 0.7, "deepgrove": 0.6, "sirocco": 0.6], suffix: "Legal"),
+        ProductDef(id: "biochem_saas", name: "Bio/Chem Discovery SaaS", symbol: "atom",
+                   pitch: "Self-serve molecular design, antibody binder loops and automated assay planning for biotech teams.",
+                   earns: "Annual biotech SaaS seats plus per-design simulation and loop credits.",
+                   needs: [(.science, 148), (.agents, 138)], research: "wetlab_antibody_loop", mix: [(.science, 0.60), (.agents, 0.20), (.calibration, 0.20)],
+                   market: [(2027.4, 2.6e8), (2028.5, 1.9e9), (2030.0, 6.2e9), (2035.0, 2.1e10)],
+                   upkeep: 3.2e6, serving: 0.32, specialists: 3.5,
+                   appetite: ["deepgrove": 1.0, "aletheia": 0.85, "prometheus": 0.6, "halcyon": 0.5], suffix: "Bio"),
+        ProductDef(id: "voice_concierge", name: "Real-Time Voice Concierge", symbol: "mic.circle.fill",
+                   pitch: "Streaming audio-video receptionists that see live feeds, answer in any language and book jobs end to end.",
+                   earns: "Per-location hospitality and retail subscriptions plus usage minutes.",
+                   needs: [(.voice, 130), (.vision, 128)], research: "native_av_stream", mix: [(.voice, 0.45), (.vision, 0.30), (.multilingual, 0.25)],
+                   market: [(2026.6, 2.4e8), (2027.5, 1.8e9), (2028.5, 4.9e9), (2030.0, 1.1e10), (2035.0, 2.5e10)],
+                   upkeep: 1.9e6, serving: 0.38, specialists: 3.5,
+                   appetite: ["prometheus": 0.95, "deepgrove": 0.9, "xenon": 0.65, "sirocco": 0.5, "dragonlake": 0.45], suffix: "Concierge"),
+        ProductDef(id: "edge_sdk", name: "On-Device Edge Kit", symbol: "cpu.fill",
+                   pitch: "Quantized millisecond decision models embedded in phones, cars, factory sensors and kiosks with zero cloud round-trip.",
+                   earns: "Royalties per shipped device plus enterprise SDK support contracts.",
+                   needs: [(.architecture, 118), (.reliability, 122)], research: "sub_second_edge", mix: [(.architecture, 0.45), (.reliability, 0.30), (.hardware, 0.25)],
+                   market: [(2026.5, 3.0e8), (2027.5, 2.1e9), (2028.5, 5.8e9), (2030.0, 1.3e10), (2035.0, 3.0e10)],
+                   upkeep: 1.8e6, serving: 0.16, specialists: 3.0,
+                   appetite: ["openweights": 0.95, "dragonlake": 0.9, "sirocco": 0.85, "deepgrove": 0.7, "xenon": 0.5], suffix: "Edge"),
+        ProductDef(id: "api_router", name: "Unified Inference Router", symbol: "arrow.triangle.branch",
+                   pitch: "Smart gateway routing enterprise prompts across fast, frontier and cached models with prefix sharing and SLAs.",
+                   earns: "Gateway markup on routed tokens plus enterprise SLA management fees.",
+                   needs: [(.reliability, 118), (.coding, 122)], research: "radix_attention", mix: [(.reliability, 0.45), (.architecture, 0.35), (.calibration, 0.20)],
+                   market: [(2025.6, 2.8e8), (2026.5, 1.4e9), (2027.5, 3.8e9), (2028.5, 7.2e9), (2030.0, 1.4e10), (2035.0, 3.2e10)],
+                   upkeep: 1.7e6, serving: 0.24, specialists: 3.5,
+                   appetite: ["prometheus": 0.8, "deepgrove": 0.85, "halcyon": 0.7, "dragonlake": 0.85, "sirocco": 0.65, "openweights": 0.55], suffix: "Router"),
     ]
 
     static let byID: [String: ProductDef] = Dictionary(uniqueKeysWithValues: catalog.map { ($0.id, $0) })
@@ -148,6 +191,25 @@ enum ProductLines {
 
     /// Quality of a lab's product: its domain mix on the lab's best released scores.
     static func quality(_ p: ProductDef, _ v: DomainScores?) -> Double { v?.mix(p.mix) ?? 0 }
+
+    /// The highest-weighted capability domain in a product's quality mix.
+    static func primaryDomain(_ p: ProductDef) -> CapDomain? {
+        p.mix.max(by: { $0.1 < $1.1 })?.0
+    }
+
+    /// Fractional share-pull bonus (+0.15 to +0.25) when your best released model leads the product's primary domain.
+    static func domainEdgeBonus(_ p: ProductDef, _ s: GameState) -> Double {
+        guard !s.releasedModels.isEmpty, let primary = primaryDomain(p),
+              let mine = s.labDomains["player"], mine[primary] > 0 else { return 0 }
+        let aliveRivals = Set(s.competitors.filter { $0.alive && !$0.models.isEmpty }.map(\.id))
+        var bestRival = 0.0
+        for (lab, scores) in s.labDomains where aliveRivals.contains(lab) {
+            bestRival = max(bestRival, scores[primary])
+        }
+        let lead = mine[primary] - bestRival
+        guard lead.isFinite, lead > 0 else { return 0 }
+        return min(0.25, 0.15 + 0.01 * lead)
+    }
 
     /// Whether you can launch it, and if not, why.
     static func status(_ p: ProductDef, _ s: GameState) -> (ok: Bool, missing: [String]) {
@@ -228,7 +290,8 @@ enum ProductLines {
         for p in catalog {
             var entrants: [(key: String, q: Double, brand: Double, reach: Double)] = []
             if s.productLines.contains(where: { $0.id == p.id }) {
-                entrants.append(("player", quality(p, s.labDomains["player"]) + AgentOrgs.productQualityBonus(s, p.id), s.brand, myPull * HQ.productPull(p, s) * Science.productPull(p, s) * AdvancedProjects.productPull(p, s)))   // 3.6: software teams; discoveries; government programmes
+                let edgePull = 1 + domainEdgeBonus(p, s)
+                entrants.append(("player", quality(p, s.labDomains["player"]) + AgentOrgs.productQualityBonus(s, p.id), s.brand, myPull * HQ.productPull(p, s) * Science.productPull(p, s) * AdvancedProjects.productPull(p, s) * edgePull))   // 3.6: software teams; discoveries; government programmes; 4.1: domain lead synergy
             }
             for r in s.rivalProducts where r.product == p.id {
                 guard let c = s.competitors.first(where: { $0.id == r.lab }) else { continue }
@@ -273,7 +336,8 @@ enum ProductLines {
         switch RivalPlay(rawValue: c.play) {
         case .consumer where consumerProduct: base *= 1.5
         case .enterprise where !consumerProduct: base *= 1.5
-        case .agents where p.id == "operator": base *= 1.5
+        case .agents where p.id == "operator" || p.id == "swe_autopilot": base *= 1.5
+        case .efficiency where p.id == "edge_sdk" || p.id == "api_router": base *= 1.2
         case .efficiency: base *= 0.5
         default: break
         }

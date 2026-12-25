@@ -506,6 +506,33 @@ enum Advisor {
             add("pay", .warning, "dollarsign.arrow.circlepath", "\(underpaid.count) people are paid well below market", "Morale falls and rivals poach. Give raises, or let the COO keep pay current.", .team,
                 fix: .raises, "Give raises (+\(Fmt.money(cost))/yr payroll)")
         }
+        // 4.1: Lab frontier advisories (reading `s.frontier.*` directly).
+        if total > 0 && s.frontier.spotMultiplier >= 1.45 && !s.frontier.spotSellEnabled {
+            let idleNote = idle > 0 ? " You have \(Fmt.int(idle)) idle accelerators ready to list." : ""
+            add("spot-surge", .info, "bolt.horizontal.circle.fill",
+                "GPU spot surge (×\(Fmt.trim(s.frontier.spotMultiplier, 2)))",
+                "Live spot exchange rates are elevated.\(idleNote) Enable spot selling on Compute Fleet to monetise spare capacity.",
+                .compute)
+        }
+        if s.frontier.academicPartnerID.isEmpty && Progression.isSmallLab(s) {
+            add("academic-collab", .info, "graduationcap.fill",
+                "Start an academic collaboration",
+                "Small and mid-sized labs can partner with a university team on Research for bonus RP, joint credibility and talent reach.",
+                .research)
+        }
+        if s.frontier.boardDirectiveID.isEmpty && s.year >= 2018 && !s.isPublicProgram {
+            add("board-directive", .info, "target",
+                "No board directive active",
+                "Accept an opt-in quarterly directive on Strategy & Traits to align the company and earn bonus confidence when you hit target.",
+                .strategy)
+        }
+        if attract >= 1.0 && !s.frontier.honeypotEnabled && !s.frontier.redTeamBounty {
+            add("weight-defense", .warning, "exclamationmark.shield.fill",
+                "Frontier weights lack active defence",
+                "Your weights are a target, with neither Honeypot Checkpoints nor a Red-Team Bounty enabled. Arm counter-measures on Security & Policy.",
+                .security)
+        }
+
         out += Semis.advisorItems(s)   // 3.5: semiconductors (nothing until you're in the business)
         let today = s.date
         // 3.9: an inbox offer with three days or less to go comes back even if it was hidden, so it never answers itself unseen.

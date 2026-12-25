@@ -172,6 +172,18 @@ enum ForecastEngine {
                 drivers.append(ForecastDriver(name: "Muon² optimizer", value: gain, kind: .gain,
                                               detail: "Adaptive second-moment preconditioning before Newton–Schulz orthogonalisation"))
                 f.keyTech.append("Muon²")
+            case .normuon where b.researched.contains("normuon"):
+                let gain = b.muonAlgo + 0.035 * b.result("normuon")
+                algo += gain
+                drivers.append(ForecastDriver(name: "NorMuon optimizer", value: gain, kind: .gain,
+                                              detail: "Neuron-wise normalised orthogonal updates eliminate MoE skew and cut wasted steps"))
+                f.keyTech.append("NorMuon")
+            case .scion where b.researched.contains("scion_opt"):
+                let gain = b.muonAlgo + 0.045 * b.result("scion_opt")
+                algo += gain
+                drivers.append(ForecastDriver(name: "Scion optimizer", value: gain, kind: .gain,
+                                              detail: "Operator-norm steepest descent transfers hyperparameters cleanly across scale (−12% σ)"))
+                f.keyTech.append("Scion")
             case .shampoo where b.has(.shampoo):
                 algo += b.shampooAlgo
                 drivers.append(ForecastDriver(name: "Second-order optimizer", value: b.shampooAlgo, kind: .gain))
@@ -199,10 +211,30 @@ enum ForecastEngine {
                 }
             }
             // Attention / mixer / heads
-            if d.attention == .mla && b.has(.mla) {
+            switch d.attention {
+            case .mla where b.has(.mla):
                 let g = 0.02 * b.result("mla")
                 algo += g
                 drivers.append(ForecastDriver(name: "Latent attention (MLA)", value: g, kind: .gain))
+            case .sparse where b.researched.contains("sparse_attention"):
+                let g = 0.025 * b.result("sparse_attention")
+                algo += g
+                drivers.append(ForecastDriver(name: "Sparse attention (NSA/DSA)", value: g, kind: .gain,
+                                              detail: "Learned top-k block routing preserves global recall while cutting long-context FLOPs and KV"))
+                f.keyTech.append("Sparse Attention")
+            case .linear where b.researched.contains("linear_attention"):
+                let g = 0.015 * b.result("linear_attention")
+                algo += g
+                drivers.append(ForecastDriver(name: "Linear attention (Delta-Rule)", value: g, kind: .gain,
+                                              detail: "Recurrent state yields near-constant KV cache and fast decoding; slight recall trade-off past 256K"))
+                f.keyTech.append("Linear Attention")
+            case .dualPath where b.researched.contains("dual_path_attention"):
+                let g = 0.045 * b.result("dual_path_attention")
+                algo += g
+                drivers.append(ForecastDriver(name: "Dual-Path Hybrid attention", value: g, kind: .gain,
+                                              detail: "Linear local path + exact sparse global retrieval: best-of-both KV, speed and capability"))
+                f.keyTech.append("Dual-Path Attention")
+            default: break
             }
             switch d.mixer {
             case .hybrid where b.has(.ssmHybrid):
@@ -340,6 +372,16 @@ enum ForecastEngine {
             drivers.append(ForecastDriver(name: "Mid-training: \(shift.rawValue.lowercased())", value: shift == .multilingual ? 0.18 : 0.06, kind: .skill,
                                           detail: shift.detail))
         }
+        var midTrainLongctx = 0.0
+        if b.researched.contains("mid_training") && d.mode == .scratch {
+            let q = b.result("mid_training")
+            midTrainLongctx = 0.04 * q
+            reasoning += 0.025 * q
+            code += 0.025 * q
+            drivers.append(ForecastDriver(name: "Mid-training bridge stage", value: 0.09 * q, kind: .skill,
+                                          detail: "High-signal long-context, math & repository bridge between pre-training and SFT; reduces reasoning variance (−8% σ)"))
+            f.keyTech.append("Mid-Training Stage")
+        }
         if d.reasoning && b.has(.reasoning) {
             let level = d.effectiveRL
             let scale = log2(1 + level.share / 0.01) / log2(1 + 0.05 / 0.01)
@@ -348,6 +390,12 @@ enum ForecastEngine {
             code += 0.05
             drivers.append(ForecastDriver(name: "Reasoning RL (\(level.label.lowercased()))", value: rl, kind: .skill,
                                           detail: "\(Int(level.share * 100))% of pre-training compute spent on RL"))
+            if b.researched.contains("async_grpo") {
+                let g = 0.025 * b.result("async_grpo")
+                reasoning += g
+                drivers.append(ForecastDriver(name: "Async GRPO (Dr. GRPO / CISPO)", value: g, kind: .skill,
+                                              detail: "Decoupled generator/learner RL cuts stale-rollout drift and reward hacking (−22%)"))
+            }
             f.keyTech.append("Reasoning RL")
         }
         if d.mixer == .hybrid { reasoning -= 0.05 }
@@ -389,8 +437,22 @@ enum ForecastEngine {
         var lang = 0.05 + b.skill(.lang)
         if d.dataMix == .multilingual { lang += 0.3 }
         if shift == .multilingual { lang += 0.18 }
-        var longctx = b.skill(.longctx)
+        var longctx = b.skill(.longctx) + midTrainLongctx
         if d.mixer == .hybrid { longctx += 0.1 }
+        switch d.attention {
+        case .sparse where b.researched.contains("sparse_attention"):
+            longctx += 0.10 * b.result("sparse_attention")
+        case .linear where b.researched.contains("linear_attention"):
+            if d.contextK >= 256 {
+                longctx -= 0.05
+                f.penalties.append("Linear attention recall tax at \(d.contextK >= 1000 ? "1M" : "\(d.contextK)K") needle-in-haystack context (Dual-Path Hybrid avoids it)")
+            } else {
+                longctx += 0.02
+            }
+        case .dualPath where b.researched.contains("dual_path_attention"):
+            longctx += 0.14 * b.result("dual_path_attention")
+        default: break
+        }
         var vis = d.vision ? b.skill(.vis) : 0
         if plan.active { lang += plan.dLang; longctx += plan.dLongctx; vis += plan.dVis }
         if d.mode == .finetune && ftSpecialistBoost > 0 {
@@ -518,10 +580,18 @@ enum ForecastEngine {
         switch d.optimizer {
         case .muon: out.append(("muon", "Muon optimizer", 0.07))
         case .muon2: out.append(("muon2", "Muon² optimizer", 0.05))
+        case .normuon: out.append(("normuon", "NorMuon optimizer", 0.045))
+        case .scion: out.append(("scion", "Scion optimizer", 0.03))
         case .shampoo: out.append(("shampoo", "Second-order optimizer", 0.04))
         case .adamw: break
         }
-        if d.attention == .mla { out.append(("mla", "Latent attention", 0.03)) }
+        switch d.attention {
+        case .mla: out.append(("mla", "Latent attention", 0.03))
+        case .sparse: out.append(("sparse", "Sparse attention (NSA/DSA)", 0.035))
+        case .linear: out.append(("linear", "Delta-rule linear attention", 0.045))
+        case .dualPath: out.append(("dual_path", "Dual-path hybrid attention", 0.04))
+        case .mha, .gqa: break
+        }
         switch d.mixer {
         case .hybrid: out.append(("hybrid", "Hybrid SSM", 0.08))
         case .diffusion: out.append(("diffusion", "Diffusion LM", 0.15))
@@ -569,6 +639,15 @@ enum ForecastEngine {
             notes.append("Run a scaling ladder to tighten this forecast")
         }
         if !novel.isEmpty { notes.append("New at this scale: \(novel.joined(separator: ", "))") }
+        if d.optimizer == .scion && b.researched.contains("scion_opt") {
+            sigma *= 0.88
+            notes.append("Scion operator-norm transfer tightened forecast variance (−12% σ)")
+        }
+        if b.researched.contains("mid_training") && d.mode == .scratch {
+            sigma *= 0.92
+            notes.append(d.reasoning ? "Mid-training stage stabilized reasoning variance (−8% σ)"
+                                     : "Mid-training stage stabilized long-context & domain balance (−8% σ)")
+        }
         if d.mode != .scratch { sigma *= 0.5 }
         return (max(0.025, sigma), novel, covered, notes)
     }
