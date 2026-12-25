@@ -39,16 +39,40 @@ struct ModelsView: View {
             if m.id != strongestID && m.id != cheapestID, let sIdx = strongestIndex, sIdx - idx >= 4.0 {
                 return (m.id, "Trails your strongest model by \(Fmt.trim(sIdx - idx, 1)) pts — consider replacing or retiring.")
             }
+            let deployedAccels = m.deployments.compactMap { HardwareCatalog.get($0.accelID) }
+            let canFP8Serve = hasFP8 && m.servingPrecision == .bf16 && deployedAccels.contains { $0.fp8 > 0 || $0.int8 > 0 }
+            var autoGaps: [String] = []
+            if hasKVQuant && m.kvQuant == .fp16 && m.design.contextK >= 32 { autoGaps.append("KV quant") }
+            if hasCache && !m.prefixCache { autoGaps.append("prefix cache") }
+            if Physics.canDisaggregate(m, bonuses: b) && !m.disaggregated { autoGaps.append("disaggregation") }
             var servingGaps: [String] = []
-            if hasFP8 && m.servingPrecision == .bf16 { servingGaps.append("FP8 serving") }
-            if hasKVQuant && m.kvQuant == .fp16 { servingGaps.append("KV quant") }
-            if hasCache && !m.prefixCache { servingGaps.append("prefix cache") }
-            if Physics.canDisaggregate(m, bonuses: b) && !m.disaggregated { servingGaps.append("disaggregation") }
+            if canFP8Serve { servingGaps.append("FP8/INT8 serving") }
+            servingGaps.append(contentsOf: autoGaps)
             if !servingGaps.isEmpty {
-                return (m.id, "Unapplied serving upgrades: \(servingGaps.joined(separator: ", ")). Use Optimize all serving above.")
+                let hint = autoGaps.isEmpty ? "Switch serving precision on the model card." : "Use Optimize all serving above."
+                return (m.id, "Unapplied serving upgrades: \(servingGaps.joined(separator: ", ")). \(hint)")
             }
             return nil
         })
+        let poolsSummary = d.pools.map { PoolKey(id: $0.accel.id, total: $0.total, free: $0.free, leased: s.leases[$0.accel.id] ?? 0) }
+        let extraBench = d.benchmarks.filter { $0.isActive(s.date, saturated: s.benchSaturated) && !d.indexSet.contains($0) }.suffix(3).map { $0 }
+        let rivalDomains = Capabilities.bestRival(s).map(\.score)
+        let isSmallLab = Progression.isSmallLab(s)
+        let hasToolUse = b.has(.toolUse)
+        let hasPromptCaching = b.researched.contains("prompt_caching")
+        let hasSpeculative = b.researched.contains("speculative")
+        let hasDisagg = b.researched.contains("disaggregation")
+        let allowedKV = Physics.allowedKVQuant(b)
+        let bonusesKey = BonusesKey(
+            researchedCount: b.researched.count,
+            kvMemory: b.kvMemory,
+            throughput: b.throughput,
+            tps: b.tps,
+            thinkingEfficiency: b.thinkingEfficiency,
+            int8Serving: b.has(.int8Serving),
+            int4Serving: b.has(.int4Serving),
+            exoticCount: s.exoticMastery.count
+        )
         let totalRevDay = liveModels.reduce(0.0) { $0 + $1.revenueDay }
         let totalCostDay = liveModels.reduce(0.0) { acc, m in
             acc + m.deployments.reduce(0.0) { sum, dep in
@@ -116,16 +140,33 @@ struct ModelsView: View {
             }
             LazyVStack(spacing: Theme.gap) {
                 ForEach(models) { m in
-                    ModelCard(
+                    let entryIdx = indexOf(m)
+                    let snap = ModelCardSnapshot(
                         model: m,
                         state: s,
+                        derived: d,
+                        bonuses: b,
+                        entryIndex: entryIdx,
                         isStrongest: m.id == strongestID,
                         isCheapest: m.id == cheapestID,
                         upgradeReason: upgradeReasonByID[m.id],
                         bestRivalIndex: bestRival?.index,
-                        bestRivalName: bestRival?.model
+                        bestRivalName: bestRival?.model,
+                        isSmallLab: isSmallLab,
+                        hasToolUse: hasToolUse,
+                        hasPromptCaching: hasPromptCaching,
+                        hasSpeculative: hasSpeculative,
+                        hasDisagg: hasDisagg,
+                        allowedKV: allowedKV,
+                        indexSet: d.indexSet,
+                        extraBench: extraBench,
+                        rivalDomains: rivalDomains,
+                        poolsKey: poolsSummary,
+                        bonusesKey: bonusesKey
                     )
-                    .overlay(RoundedRectangle(cornerRadius: Theme.corner).strokeBorder(Color.accentColor, lineWidth: m.id == focus ? 2 : 0))
+                    ModelCard(model: m, state: s, snapshot: snap)
+                        .equatable()
+                        .overlay(RoundedRectangle(cornerRadius: Theme.corner).strokeBorder(Color.accentColor, lineWidth: m.id == focus ? 2 : 0))
                 }
             }
         }
@@ -133,42 +174,269 @@ struct ModelsView: View {
     }
 }
 
-private struct ModelCard: View {
+private struct PoolKey: Equatable {
+    let id: String
+    let total: Int
+    let free: Int
+    let leased: Int
+}
+
+private struct BonusesKey: Equatable {
+    let researchedCount: Int
+    let kvMemory: Double
+    let throughput: Double
+    let tps: Double
+    let thinkingEfficiency: Double
+    let int8Serving: Bool
+    let int4Serving: Bool
+    let exoticCount: Int
+}
+
+private struct DraftOptionSnapshot: Equatable, Identifiable {
+    let id: UUID
+    let label: String
+}
+
+private struct AddAccelOption: Equatable, Identifiable {
+    let id: String
+    let name: String
+    let free: Int
+    let leased: Int
+    let perReplica: Int
+    let pickerLabel: String
+    let help: String
+    var canDeploy: Bool { free + leased >= perReplica }
+}
+
+private struct ModelCardSnapshot: Equatable {
+    let rank: Int
+    let entryIndex: Double
+    let isStrongest: Bool
+    let isCheapest: Bool
+    let upgradeReason: String?
+    let bestRivalIndex: Double?
+    let bestRivalName: String?
+    let isSmallLab: Bool
+    let isChatModel: Bool
+    let isAgentModel: Bool
+    let companyName: String
+    let euAIAct: Bool
+    let familyName: String?
+    let familyTierLabel: String?
+    let familyTierSymbol: String?
+    let activeDraftName: String?
+    let activeDraftSummary: String?
+    let disaggSummary: String?
+    let canDisaggregate: Bool
+    let testingEnd: Date?
+    let hasToolUse: Bool
+    let hasPromptCaching: Bool
+    let hasSpeculative: Bool
+    let hasDisagg: Bool
+    let allowedKV: [KVQuantMode]
+    let allowedPrecisions: [Precision]
+    let serveAccelID: String
+    let precisionText: String
+    let effortText: String?
+    let isEvaluated: Bool
+    let evalBlocker: String?
+    let evalTitle: String?
+    let evalHelp: String?
+    let dailyCost: Double
+    let costPerM: Double
+    let marketPrice: Double
+    let targetPrice: Double
+    let servingCostPerM: Double
+    let segmentSummary: String?
+    let indexSet: [Benchmark]
+    let extraBench: [Benchmark]
+    let domainScores: DomainScores?
+    let rivalDomains: [Double]?
+    let firstsCount: Int
+    let launchDefault: LaunchPlan?
+    let poolsKey: [PoolKey]
+    let addOptions: [AddAccelOption]
+    let draftOptions: [DraftOptionSnapshot]
+    let hasAnyDrafts: Bool
+    let bonusesKey: BonusesKey
+
+    init(
+        model m: AIModel,
+        state s: GameState,
+        derived d: Derived,
+        bonuses b: ResearchBonuses,
+        entryIndex: Double,
+        isStrongest: Bool,
+        isCheapest: Bool,
+        upgradeReason: String?,
+        bestRivalIndex: Double?,
+        bestRivalName: String?,
+        isSmallLab: Bool,
+        hasToolUse: Bool,
+        hasPromptCaching: Bool,
+        hasSpeculative: Bool,
+        hasDisagg: Bool,
+        allowedKV: [KVQuantMode],
+        indexSet: [Benchmark],
+        extraBench: [Benchmark],
+        rivalDomains: [Double],
+        poolsKey: [PoolKey],
+        bonusesKey: BonusesKey
+    ) {
+        self.rank = d.rank(m.id)
+        self.entryIndex = entryIndex
+        self.isStrongest = isStrongest
+        self.isCheapest = isCheapest
+        self.upgradeReason = upgradeReason
+        self.bestRivalIndex = bestRivalIndex
+        self.bestRivalName = bestRivalName
+        self.isSmallLab = isSmallLab
+        self.isChatModel = s.chatModelID == m.id
+        self.isAgentModel = s.agentModelID == m.id
+        self.companyName = s.companyName
+        self.euAIAct = s.market.euAIAct
+        if let f = Families.family(of: m.id, s), let t = f.tier(of: m.id) {
+            self.familyName = f.name
+            self.familyTierLabel = t.label
+            self.familyTierSymbol = t.symbol
+        } else {
+            self.familyName = nil
+            self.familyTierLabel = nil
+            self.familyTierSymbol = nil
+        }
+        let activeDraft = Physics.activeDraft(for: m, in: s, bonuses: b)
+        self.activeDraftName = activeDraft?.name
+        if let draft = activeDraft {
+            let st = Physics.speculativeStats(main: m, draft: draft, bonuses: b)
+            let capEffect = st.capMult < 1 ? "\(Fmt.pct(1 - st.capMult, decimals: 0)) draft FLOP overhead" : "+\(Fmt.pct(st.capMult - 1, decimals: 0)) net capacity"
+            self.activeDraftSummary = "Drafting with \(draft.name): \(Int((st.acceptance * 100).rounded()))% token acceptance → ×\(Fmt.trim(st.tpsMult, 2)) per-user tok/s (\(capEffect))."
+        } else {
+            self.activeDraftSummary = nil
+        }
+        if let dis = Physics.disaggregationProfile(m, state: s, bonuses: b) {
+            self.disaggSummary = "Prefill \(dis.prefill.name) → Decode \(dis.decode.name) (×\(Fmt.trim(dis.capMult, 2)) cap, ×\(Fmt.trim(dis.tpsMult, 2)) tok/s)"
+        } else {
+            self.disaggSummary = nil
+        }
+        self.canDisaggregate = Physics.canDisaggregate(m, bonuses: b)
+        self.testingEnd = m.released && !m.retired ? Launches.testingUntil(s, m.id) : nil
+        self.hasToolUse = hasToolUse
+        self.hasPromptCaching = hasPromptCaching
+        self.hasSpeculative = hasSpeculative
+        self.hasDisagg = hasDisagg
+        self.allowedKV = allowedKV
+        let serveAccel = m.deployments.first.flatMap { HardwareCatalog.get($0.accelID) } ?? d.pools.max { $0.total < $1.total }?.accel ?? HardwareCatalog.h100
+        self.serveAccelID = serveAccel.id
+        let allowedPrec = Physics.allowedServingPrecisions(serveAccel, bonuses: b)
+        self.allowedPrecisions = allowedPrec
+        self.precisionText = m.released && !m.retired ? ModelCard.precisionText(m, accel: serveAccel, allowed: allowedPrec, b) : ""
+        self.effortText = (m.released && !m.retired && m.reasoning) ? ModelCard.effortText(m, b) : nil
+        let evaluated = Evaluations.isEvaluated(s, m)
+        self.isEvaluated = evaluated
+        if !m.retired && !evaluated && m.evalDue == nil {
+            self.evalBlocker = Evaluations.blocker(s, m)
+            self.evalTitle = "Commission evaluations (\(Fmt.money(Evaluations.cost(s, m))), \(Evaluations.days) days)"
+            let law = s.market.euAIAct ? " The EU AI Act fines near-frontier models shipped without them." : ""
+            self.evalHelp = "Red-teamers and outside evaluators test it for dangerous capabilities: +3 safety." + law
+        } else {
+            self.evalBlocker = nil
+            self.evalTitle = nil
+            self.evalHelp = nil
+        }
+        if m.released && !m.retired {
+            let dc = m.deployments.reduce(0.0) { acc, dep in acc + (HardwareCatalog.get(dep.accelID).map { Economy.chipDailyCost($0, count: dep.chips, state: s) } ?? 0) }
+            self.dailyCost = dc
+            self.costPerM = m.capacityTokensDay > 0 ? dc / m.capacityTokensDay * 1e6 * Families.thinkingTokens(m, b) : 0
+            self.marketPrice = Treasury.marketPrice(m, s)
+            self.targetPrice = Treasury.targetPrice(m, s)
+            self.servingCostPerM = Economy.servingCostPerM(m, s)
+            let segs = Market.segments(of: m.id, d.snapshot)
+            self.segmentSummary = (m.api && !segs.isEmpty) ? ModelCard.segmentText(segs) : nil
+            self.addOptions = poolsKey.compactMap { pk -> AddAccelOption? in
+                guard !m.deployments.contains(where: { $0.accelID == pk.id }), pk.free + pk.leased > 0,
+                      let accel = HardwareCatalog.get(pk.id) else { return nil }
+                let k = max(1, Physics.chipsPerReplica(m, accel: accel, precision: m.servingPrecision, bonuses: b))
+                let avail = pk.free + pk.leased
+                let lease = pk.leased > 0 ? " incl. \(Fmt.int(pk.leased)) leased out" : ""
+                let pickerLabel = avail >= k
+                    ? "\(accel.name) (\(Fmt.int(pk.free)) free\(lease), \(Fmt.plural(avail / k, "replica")))"
+                    : "\(accel.name) (\(Fmt.int(avail)) available — one replica needs \(k))"
+                let help = avail < k
+                    ? "Need at least \(Fmt.plural(k, "chip")) for one replica of \(m.name)"
+                    : "Deploy whole replicas of \(m.name) onto \(accel.name)"
+                return AddAccelOption(id: accel.id, name: accel.name, free: pk.free, leased: pk.leased, perReplica: k, pickerLabel: pickerLabel, help: help)
+            }
+            if hasSpeculative {
+                let drafts = Physics.eligibleDrafts(for: m, in: s)
+                self.hasAnyDrafts = !drafts.isEmpty
+                self.draftOptions = drafts.map { cand in
+                    let st = Physics.speculativeStats(main: m, draft: cand, bonuses: b)
+                    return DraftOptionSnapshot(id: cand.id, label: "\(cand.name) (\(Fmt.params(cand.design.activeParamsB)) · \(Int((st.acceptance * 100).rounded()))% accept · ×\(Fmt.trim(st.tpsMult, 2)) tok/s)")
+                }
+            } else {
+                self.hasAnyDrafts = false
+                self.draftOptions = []
+            }
+        } else {
+            self.dailyCost = 0
+            self.costPerM = 0
+            self.marketPrice = 0
+            self.targetPrice = 0
+            self.servingCostPerM = 0
+            self.segmentSummary = nil
+            self.addOptions = []
+            self.hasAnyDrafts = false
+            self.draftOptions = []
+        }
+        self.indexSet = indexSet
+        self.extraBench = extraBench
+        let ds = s.domainScores[m.id.uuidString]
+        self.domainScores = ds
+        self.rivalDomains = ds != nil ? rivalDomains : nil
+        self.firstsCount = ds != nil ? s.milestoneWins.filter { $0.isPlayer && $0.credits(m) }.count : 0
+        self.launchDefault = !m.released ? s.launchDefault : nil
+        self.poolsKey = poolsKey
+        self.bonusesKey = bonusesKey
+    }
+}
+
+private struct ModelCard: View, Equatable {
     @Environment(GameStore.self) private var store
     let model: AIModel
+    /// Passed strictly for child views (`ModelDomainsSection`, `LaunchPlanPicker`); excluded from `==` so cards skip redraw on unrelated ticks.
     let state: GameState
-    var isStrongest = false
-    var isCheapest = false
-    var upgradeReason: String? = nil
-    var bestRivalIndex: Double? = nil
-    var bestRivalName: String? = nil
+    let snapshot: ModelCardSnapshot
     @State private var priceText = ""
     @State private var launch: LaunchPlan?   // 3.7: nil = your default plan
     @State private var addAccel = ""
     @State private var confirmRetire = false
+    @State private var retireMessage = ""
     @State private var familySheet: FamilySheet?   // 3.5: model families
+
+    static func == (lhs: ModelCard, rhs: ModelCard) -> Bool {
+        lhs.model == rhs.model && lhs.snapshot == rhs.snapshot
+    }
 
     var body: some View {
         let s = state
         let m = model
-        let d = store.derived
-        let rank = d.rank(m.id)
-        let entry = d.entry(m.id)
+        let snap = snapshot
+        let rank = snap.rank
         let p = Leaderboard.profile(m)
         Card {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(m.name).font(.title2.weight(.bold))
                     BadgeFlowLayout(spacing: 6) {
-                        if isStrongest {
+                        if snap.isStrongest {
                             BestBadge(text: "Strongest")
                                 .help("Highest Intelligence Index among your live models.")
                         }
-                        if isCheapest {
+                        if snap.isCheapest {
                             BestBadge(text: "Cheapest", color: .teal, symbol: "dollarsign.circle.fill")
                                 .help("Lowest serving cost per 1M tokens among your live models.")
                         }
-                        if let upgradeReason {
+                        if let upgradeReason = snap.upgradeReason {
                             BestBadge(text: "Upgrade ready", color: .orange, symbol: "arrow.up.circle.fill")
                                 .help(upgradeReason)
                         }
@@ -190,7 +458,7 @@ private struct ModelCard: View {
                             if m.design.paramsB <= 16.0 {
                                 Pill(text: "Indie ≤16B", color: .mint, symbol: "trophy")
                                     .help("Eligible for the Indie & Efficiency Track (≤16B parameters). Garage & Startup labs can enter any released model; larger labs qualify with ≤16B params or ≤32 H100e training compute.")
-                            } else if Progression.isSmallLab(s) {
+                            } else if snap.isSmallLab {
                                 Pill(text: "Indie-eligible", color: .mint, symbol: "trophy")
                                     .help("Eligible for the Indie & Efficiency Track while you're a Garage or Startup lab (larger labs must stay ≤16B params or ≤32 H100e compute).")
                             } else if Contests.modelTrainingH100e(m) <= 32.0 {
@@ -199,7 +467,7 @@ private struct ModelCard: View {
                             }
                         }
                         if m.reasoning { Pill(text: "Reasoning", color: .pink).help("Uses test-time thinking tokens; tunable via Reasoning effort below.") }
-                        if s.chatModelID == m.id { Pill(text: "Powers chat app", color: .purple, symbol: "bubble.left.fill") }
+                        if snap.isChatModel { Pill(text: "Powers chat app", color: .purple, symbol: "bubble.left.fill") }
                         if m.design.mode == .finetune { Pill(text: "Fine-tune", color: .secondary) }
                         if m.preview {
                             Pill(text: "Preview checkpoint", color: .yellow, symbol: "arrow.triangle.branch")
@@ -207,31 +475,33 @@ private struct ModelCard: View {
                         }
                         if m.rsiGeneration > 0 { Pill(text: "Self-improved g\(m.rsiGeneration)", color: .purple, symbol: "arrow.triangle.2.circlepath") }
                         if m.efficiencyBoost > 0.05 { Pill(text: "+\(Int((m.efficiencyBoost * 100).rounded()))% serving efficiency", color: .teal) }
-                        if s.agentModelID == m.id { Pill(text: "Powers agent product", color: .indigo, symbol: "figure.walk.motion") }
-                        if let f = Families.family(of: m.id, s), let t = f.tier(of: m.id) { Pill(text: "\(f.name) \(t.label)", color: .teal, symbol: t.symbol) }
+                        if snap.isAgentModel { Pill(text: "Powers agent product", color: .indigo, symbol: "figure.walk.motion") }
+                        if let fName = snap.familyName, let tLabel = snap.familyTierLabel, let tSym = snap.familyTierSymbol {
+                            Pill(text: "\(fName) \(tLabel)", color: .teal, symbol: tSym)
+                        }
                         if m.kvQuant != .fp16 { Pill(text: m.kvQuant.short, color: .cyan, symbol: "memorychip.fill") }
                         if m.prefixCache { Pill(text: "Prefix cache", color: .mint, symbol: "bolt.horizontal.fill") }
-                        if let draft = Physics.activeDraft(for: m, in: s, bonuses: store.derived.bonuses) {
-                            Pill(text: "Draft: \(draft.name)", color: .orange, symbol: "hare.fill")
+                        if let draftName = snap.activeDraftName {
+                            Pill(text: "Draft: \(draftName)", color: .orange, symbol: "hare.fill")
                         }
-                        if Physics.disaggregationProfile(m, state: s, bonuses: store.derived.bonuses) != nil {
+                        if snap.disaggSummary != nil {
                             Pill(text: "Disaggregated", color: .indigo, symbol: "arrow.triangle.branch")
                         }
                     }
                     Text("\(Fmt.params(m.design.paramsB)) params\(m.design.isMoE ? " (\(Fmt.params(m.design.activeParamsB)) active)" : "") · \(Fmt.tokens(m.design.tokensT)) tokens · \(m.design.contextK >= 1000 ? "1M" : "\(m.design.contextK)K") context · trained \(m.created.gameShort)")
                         .font(.callout).foregroundStyle(.secondary)
-                    if m.released && !m.retired, let rival = bestRivalIndex {
-                        let idx = entry?.index ?? BenchmarkCatalog.index(p, set: d.indexSet)
+                    if m.released && !m.retired, let rival = snap.bestRivalIndex {
+                        let idx = snap.entryIndex
                         let delta = idx - rival
                         let deltaText = abs(delta) < 0.05 ? "0.0 pts" : "\(delta > 0 ? "+" : "−")\(Fmt.trim(abs(delta), 1)) pts"
-                        let rivalDetail = bestRivalName.map { "\($0) (\(Fmt.score(rival)))" } ?? "world #1 (\(Fmt.score(rival)))"
+                        let rivalDetail = snap.bestRivalName.map { "\($0) (\(Fmt.score(rival)))" } ?? "world #1 (\(Fmt.score(rival)))"
                         VerdictRow(label: "vs best rival", delta: deltaText, positive: delta >= -0.05, detail: rivalDetail)
                     }
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 0) {
                     let cap = BenchmarkCatalog.capability(p)
-                    Text(Fmt.score(entry?.index ?? BenchmarkCatalog.index(p, set: d.indexSet))).font(TypeRamp.bannerMetric)
+                    Text(Fmt.score(snap.entryIndex)).font(TypeRamp.bannerMetric)
                     Text("Index · #\(rank) worldwide").font(.caption).foregroundStyle(.secondary)
                     Text("Capability \(cap.isFinite ? Fmt.int(Int(cap.rounded())) : "—") (GPT-4 = 100)").font(.caption).foregroundStyle(.secondary)
                     Text("Task horizon \(BenchmarkCatalog.formatHorizon(BenchmarkCatalog.taskHorizonMinutes(p)))").font(.caption2).foregroundStyle(.secondary)
@@ -239,11 +509,11 @@ private struct ModelCard: View {
             }
 
             HStack(alignment: .top, spacing: 18) {
-                BenchmarkBars(profile: p, set: d.indexSet, extra: d.benchmarks.filter { $0.isActive(s.date, saturated: s.benchSaturated) && !d.indexSet.contains($0) }.suffix(3).map { $0 },
+                BenchmarkBars(profile: p, set: snap.indexSet, extra: snap.extraBench,
                               arena: Leaderboard.playerArena(m))
                     .frame(maxWidth: .infinity)
                 if !m.retired {
-                    releasePanel(m, s)
+                    releasePanel(m, s, snap: snap)
                         .frame(width: 330)
                 } else {
                     // 3.8: retiring is reversible.
@@ -261,23 +531,24 @@ private struct ModelCard: View {
 
             if m.released && !m.retired {
                 Divider()
-                servingPanel(m, s)
+                servingPanel(m, s, snap: snap)
             }
         }
-        .onAppear { priceText = String(format: "%.3f", m.apiPrice) }
+        .onAppear { priceText = Self.formatPriceInput(m.apiPrice) }
         // 3.9: auto-price and launch pricing move the price daily; the field follows instead of going stale.
-        .onChange(of: m.apiPrice) { _, new in priceText = String(format: "%.3f", new) }
+        .onChange(of: m.apiPrice) { _, new in priceText = Self.formatPriceInput(new) }
         .familySheet($familySheet)
     }
 
     @ViewBuilder
-    private func releasePanel(_ m: AIModel, _ s: GameState) -> some View {
+    private func releasePanel(_ m: AIModel, _ s: GameState, snap: ModelCardSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Distribution").font(.headline)
             if !m.released {
                 Text("Releasing boosts your brand. Then deploy chips and set a price.").font(.caption).foregroundStyle(.secondary)
-                let plan = launch ?? s.launchDefault
-                LaunchPlanPicker(plan: Binding(get: { launch ?? s.launchDefault }, set: { launch = $0 }), state: s, rank: store.derived.rank(m.id))
+                let defaultPlan = snap.launchDefault ?? s.launchDefault
+                let plan = launch ?? defaultPlan
+                LaunchPlanPicker(plan: Binding(get: { launch ?? defaultPlan }, set: { launch = $0 }), state: s, rank: snap.rank)
                 HStack {
                     Button("Release via API") { store.act("\(m.name) released") { $0.release(m.id, api: true, openWeights: false, plan: plan) } }
                         .buttonStyle(.borderedProminent)
@@ -290,22 +561,22 @@ private struct ModelCard: View {
                     .toggleStyle(.switch)
                 // 3.9: during limited-access testing the launch keeps products on the old model every day, so a
                 // switch here would be undone overnight.
-                let testingEnd = Launches.testingUntil(s, m.id)
-                Button(s.chatModelID == m.id ? "Powering your chat app" : "Use for chat app") {
+                let testingEnd = snap.testingEnd
+                Button(snap.isChatModel ? "Powering your chat app" : "Use for chat app") {
                     store.mutate { $0.chatModelID = m.id }
-                    store.show("\(m.name) now powers \(s.companyName) Chat")
+                    store.show("\(m.name) now powers \(snap.companyName) Chat")
                 }
-                .disabled(s.chatModelID == m.id || !m.design.instruct || testingEnd != nil)
-                .help(s.chatModelID == m.id ? "Already powering your chat app."
+                .disabled(snap.isChatModel || !m.design.instruct || testingEnd != nil)
+                .help(snap.isChatModel ? "Already powering your chat app."
                       : (!m.design.instruct ? "Requires instruction tuning (SFT) to power a chat app."
-                      : (testingEnd != nil ? "Locked with trusted testers until \(testingEnd!.gameShort)." : "Switch \(s.companyName) Chat onto \(m.name).")))
-                Button(s.agentModelID == m.id ? "Powering your agent product" : "Use for agent product") {
+                      : (testingEnd != nil ? "Locked with trusted testers until \(testingEnd!.gameShort)." : "Switch \(snap.companyName) Chat onto \(m.name).")))
+                Button(snap.isAgentModel ? "Powering your agent product" : "Use for agent product") {
                     store.mutate { $0.agentModelID = m.id }
-                    store.show("\(m.name) now powers \(s.companyName) Agent")
+                    store.show("\(m.name) now powers \(snap.companyName) Agent")
                 }
-                .disabled(s.agentModelID == m.id || !m.design.toolUse || !store.derived.bonuses.has(.toolUse) || testingEnd != nil)
-                .help(s.agentModelID == m.id ? "Already powering your agent product."
-                      : (!store.derived.bonuses.has(.toolUse) ? "Research Tool Use to unlock the agent product."
+                .disabled(snap.isAgentModel || !m.design.toolUse || !snap.hasToolUse || testingEnd != nil)
+                .help(snap.isAgentModel ? "Already powering your agent product."
+                      : (!snap.hasToolUse ? "Research Tool Use to unlock the agent product."
                       : (!m.design.toolUse ? "Needs a model trained with tool use (function calling)."
                       : (testingEnd != nil ? "Locked with trusted testers until \(testingEnd!.gameShort)." : "Coding & computer-use agent seats powered by \(m.name)."))))
                 if let end = testingEnd {
@@ -318,7 +589,7 @@ private struct ModelCard: View {
                         .help("Publish weights openly for developer goodwill and adoption — rivals can serve them too (irreversible)")
                 }
             }
-            evaluationRow(m, s)   // 3.4: dangerous-capability evaluations
+            evaluationRow(m, snap: snap)   // 3.4: dangerous-capability evaluations
             if !m.preview {
                 // 3.5: model families
                 HStack {
@@ -328,15 +599,18 @@ private struct ModelCard: View {
                         .help("Reasoning RL, agentic training, safety tuning or long context as a point release — or fork a coding, science, medicine, reasoning, vision & voice or robotics specialist into its family")
                 }
             }
-            Button("Retire model…", role: .destructive) { confirmRetire = true }
-                .buttonStyle(.link)
-                .font(.caption)
-                .confirmationDialog("Retire \(m.name)?", isPresented: $confirmRetire, titleVisibility: .visible) {
-                    Button("Retire", role: .destructive) { store.mutate { $0.retire(m.id) } }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text(retireWarning(m, s))
-                }
+            Button("Retire model…", role: .destructive) {
+                retireMessage = retireWarning(m, store.game)
+                confirmRetire = true
+            }
+            .buttonStyle(.link)
+            .font(.caption)
+            .confirmationDialog("Retire \(m.name)?", isPresented: $confirmRetire, titleVisibility: .visible) {
+                Button("Retire", role: .destructive) { store.mutate { $0.retire(m.id) } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(retireMessage)
+            }
         }
     }
 
@@ -359,56 +633,59 @@ private struct ModelCard: View {
 
     /// Whether the model has been through dangerous-capability evaluations, and the button that commissions them.
     @ViewBuilder
-    private func evaluationRow(_ m: AIModel, _ s: GameState) -> some View {
-        if Evaluations.isEvaluated(s, m) {
+    private func evaluationRow(_ m: AIModel, snap: ModelCardSnapshot) -> some View {
+        if snap.isEvaluated {
             Label("Capability evaluations on record", systemImage: "checkmark.shield")
                 .font(.caption).foregroundStyle(.secondary)
         } else if let due = m.evalDue {
             Label("Evaluations under way: results \(due.gameShort)", systemImage: "hourglass")
                 .font(.caption).foregroundStyle(.secondary)
-        } else {
-            let why = Evaluations.blocker(s, m)
-            Button(evaluationTitle(m, s)) { store.act("Evaluations commissioned for \(m.name)") { $0.evaluateModel(m.id) } }
-                .disabled(why != nil)
-                .help(why ?? evaluationHelp(s))
+        } else if let title = snap.evalTitle {
+            Button(title) { store.act("Evaluations commissioned for \(m.name)") { $0.evaluateModel(m.id) } }
+                .disabled(snap.evalBlocker != nil)
+                .help(snap.evalBlocker ?? (snap.evalHelp ?? ""))
         }
     }
 
-    private func evaluationTitle(_ m: AIModel, _ s: GameState) -> String {
-        "Commission evaluations (\(Fmt.money(Evaluations.cost(s, m))), \(Evaluations.days) days)"
-    }
-
-    private func evaluationHelp(_ s: GameState) -> String {
-        let law = s.market.euAIAct ? " The EU AI Act fines near-frontier models shipped without them." : ""
-        return "Red-teamers and outside evaluators test it for dangerous capabilities: +3 safety." + law
-    }
-
     @ViewBuilder
-    private func servingPanel(_ m: AIModel, _ s: GameState) -> some View {
-        let b = store.derived.bonuses
-        let pools = store.derived.pools
+    private func servingPanel(_ m: AIModel, _ s: GameState, snap: ModelCardSnapshot) -> some View {
         let load = m.capacityTokensDay > 0 ? m.demandTokensDay / m.capacityTokensDay : 0
-        let dailyCost = m.deployments.reduce(0.0) { acc, d in acc + (HardwareCatalog.get(d.accelID).map { Economy.chipDailyCost($0, count: d.chips, state: s) } ?? 0) }
-        // 3.8: per 1M tokens sold: a reasoning model's servers also generate its thinking tokens.
-        let costPerM = m.capacityTokensDay > 0 ? dailyCost / m.capacityTokensDay * 1e6 * Families.thinkingTokens(m, b) : 0
-        // 3.9: the going rate shown beside the buttons (after the serving penalty and rivals' price cuts).
-        let ref = Treasury.marketPrice(m, s)
-        let leases = s.leases
+        let dailyCost = snap.dailyCost
+        let costPerM = snap.costPerM
+        let ref = snap.marketPrice
+        let allowed = snap.allowedPrecisions
 
         HStack(alignment: .top, spacing: 18) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Inference deployment").font(.headline)
-                let serveAccel = m.deployments.first.flatMap { HardwareCatalog.get($0.accelID) } ?? pools.max { $0.total < $1.total }?.accel ?? HardwareCatalog.h100
-                let allowed = Physics.allowedServingPrecisions(serveAccel, bonuses: b)
-                Picker("Serving precision", selection: Binding(get: { m.servingPrecision }, set: { p in setPrecision(m, p) })) {
-                    ForEach(Precision.allCases) { p in
-                        Text(p == .bf16 ? "BF16" : (p == .fp8 ? "FP8/INT8" : "4-bit")).tag(p)
-                            .disabled(!allowed.contains(p))
-                    }
+                let precisionOptions: [OptionChip<Precision>] = Precision.allCases.map { p in
+                    let isAllowed = allowed.contains(p)
+                    let label = p == .bf16 ? "BF16" : (p == .fp8 ? "FP8/INT8" : "4-bit")
+                    let help: String = {
+                        switch p {
+                        case .bf16: return "Serve in BF16 (full quality, largest replicas)."
+                        case .fp8: return isAllowed ? "Serve in 8-bit precision (halves replica memory, −0.01 c quality cost)." : "Research 8-bit serving to unlock."
+                        case .fp4: return isAllowed ? "Serve in 4-bit precision (quarters replica memory, −0.05 c quality cost)." : "Research 4-bit serving to unlock."
+                        }
+                    }()
+                    return OptionChip(value: p, label: label, locked: !isAllowed, help: help)
                 }
-                .pickerStyle(.segmented)
+                HStack(spacing: 8) {
+                    Text("Serving precision").font(.caption).foregroundStyle(.secondary)
+                    OptionChipStrip(
+                        title: "Serving precision",
+                        selection: Binding(
+                            get: { m.servingPrecision },
+                            set: { p in
+                                guard allowed.contains(p) else { return }
+                                setPrecision(m, p)
+                            }
+                        ),
+                        options: precisionOptions
+                    )
+                }
                 // 3.9: what each precision does on the chips it actually runs on (it was "boosts speed" everywhere).
-                Text(Self.precisionText(m, accel: serveAccel, allowed: allowed, b))
+                Text(snap.precisionText)
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if m.reasoning {
                     // 3.8: test-time compute — how long it thinks before answering.
@@ -416,51 +693,45 @@ private struct ModelCard: View {
                         ForEach(ReasoningEffort.allCases) { e in Text(e.label).tag(e) }
                     }
                     .pickerStyle(.segmented)
-                    Text(Self.effortText(m, b)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let effortText = snap.effortText {
+                        Text(effortText).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                servingStackPanel(m, s, b)
+                servingStackPanel(m, snap: snap)
                 ForEach(m.deployments) { d in
                     if let a = HardwareCatalog.get(d.accelID) {
                         DeploymentRow(model: m, dep: d, accel: a, state: s)
                     }
                 }
                 // 3.9: chips leased out count too: deploying recalls them.
-                let options = pools.filter { p in !m.deployments.contains { $0.accelID == p.accel.id } && p.free + (leases[p.accel.id] ?? 0) > 0 }
+                let options = snap.addOptions
                 if !options.isEmpty {
                     // 3.9: one copy of the model needs `k` chips of a type; a pool with fewer can't serve it at all, so say
                     // so up front instead of asking for a full replica and failing with "only N chips available".
-                    let perReplica = { (p: ComputePool) in max(1, Physics.chipsPerReplica(m, accel: p.accel, precision: m.servingPrecision, bonuses: b)) }
-                    let chosen = options.first { $0.accel.id == addAccel }
+                    let chosen = options.first { $0.id == addAccel }
                     HStack {
                         Picker("Add accelerators", selection: $addAccel) {
                             Text("Choose hardware…").tag("")
-                            ForEach(options) { p in
-                                let k = perReplica(p), avail = p.free + (leases[p.accel.id] ?? 0)
-                                let lease = (leases[p.accel.id] ?? 0) > 0 ? " incl. \(Fmt.int(leases[p.accel.id] ?? 0)) leased out" : ""
-                                Text(avail >= k ? "\(p.accel.name) (\(Fmt.int(p.free)) free\(lease), \(Fmt.plural(avail / k, "replica")))"
-                                                : "\(p.accel.name) (\(Fmt.int(avail)) available — one replica needs \(k))").tag(p.accel.id)
+                            ForEach(options) { opt in
+                                Text(opt.pickerLabel).tag(opt.id)
                             }
                         }
                         Button("Deploy") {
-                            guard let p = chosen else { return }
+                            guard let opt = chosen else { return }
                             // Whole replicas from free chips; recall leased chips only when that is the only way to one replica.
-                            let k = perReplica(p)
-                            let n = max(p.free / k * k, k)
-                            store.act("Deployed \(Fmt.plural(n, "chip"))") { $0.deploy(m.id, accelID: p.accel.id, chips: n) }
+                            let k = opt.perReplica
+                            let n = max(opt.free / k * k, k)
+                            store.act("Deployed \(Fmt.plural(n, "chip"))") { $0.deploy(m.id, accelID: opt.id, chips: n) }
                             addAccel = ""
                         }
-                        .disabled(chosen.map { $0.free + (leases[$0.accel.id] ?? 0) < perReplica($0) } ?? true)
-                        .help(chosen.map {
-                            let k = perReplica($0)
-                            let avail = $0.free + (leases[$0.accel.id] ?? 0)
-                            return avail < k ? "Need at least \(Fmt.plural(k, "chip")) for one replica of \(m.name)" : "Deploy whole replicas of \(m.name) onto \($0.accel.name)"
-                        } ?? "Choose hardware first")
+                        .disabled(!(chosen?.canDeploy ?? false))
+                        .help(chosen?.help ?? "Choose hardware first")
                     }
-                    if let p = chosen, p.free + (leases[p.accel.id] ?? 0) < perReplica(p) {
-                        Text("\(m.name) needs \(perReplica(p)) \(p.accel.name) chips for one copy of itself at \(m.servingPrecision.short); you have \(p.free + (leases[p.accel.id] ?? 0)) free or leased out. Free more, serve at a lower precision, or pick other chips.")
+                    if let opt = chosen, !opt.canDeploy {
+                        Text("\(m.name) needs \(opt.perReplica) \(opt.name) chips for one copy of itself at \(m.servingPrecision.short); you have \(opt.free + opt.leased) free or leased out. Free more, serve at a lower precision, or pick other chips.")
                             .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                    } else if let p = chosen, p.free < perReplica(p) {
-                        Text("Only \(Fmt.int(p.free)) are free: deploying takes \(Fmt.int(perReplica(p) - p.free)) back off lease.")
+                    } else if let opt = chosen, opt.free < opt.perReplica {
+                        Text("Only \(Fmt.int(opt.free)) are free: deploying takes \(Fmt.int(opt.perReplica - opt.free)) back off lease.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 } else if m.deployments.isEmpty {
@@ -489,15 +760,14 @@ private struct ModelCard: View {
                     if load > 1 { Text("Over capacity: requests are failing and users are churning. Add chips!").font(.caption).foregroundStyle(.red) }
                 }
                 // 3.8: which kinds of API work it wins.
-                let segs = Market.segments(of: m.id, store.derived.snapshot)
-                if m.api && !segs.isEmpty {
-                    Text(Self.segmentText(segs))
+                if let segText = snap.segmentSummary {
+                    Text(segText)
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         .help("Its share of each kind of API work. Buyers pick models on the domains the work needs: a coding specialist wins coding traffic from a stronger generalist.")
                 }
                 if m.api {
                     Toggle(isOn: Binding(get: { m.autoPrice }, set: { v in store.mutate { $0.setAutoPrice(m.id, v) } })) {
-                        Text("Auto-price: keep it 80–90% busy near the going rate (\(Fmt.price(Treasury.targetPrice(m, s))) today)")
+                        Text("Auto-price: keep it 80–90% busy near the going rate (\(Fmt.price(snap.targetPrice)) today)")
                     }
                     .help("Re-prices a little every day: up when the model is swamped, down when it sits idle, within half to twice the going rate and never below serving cost. Setting a price by hand turns it off.")
                     HStack {
@@ -515,10 +785,10 @@ private struct ModelCard: View {
                         Text("Auto-price sets this every day. Turn it off to type a price.").font(.caption).foregroundStyle(.secondary)
                     }
                     HStack(spacing: 12) {
-                        Text("Going rate \(Fmt.price(Treasury.marketPrice(m, s))) · serving cost \(Fmt.price(Economy.servingCostPerM(m, s)))").font(.caption).foregroundStyle(.secondary)
-                        Button("Match market") { priceText = String(format: "%.3f", ref); applyPrice(m) }.buttonStyle(.link).font(.caption)
+                        Text("Going rate \(Fmt.price(snap.marketPrice)) · serving cost \(Fmt.price(snap.servingCostPerM))").font(.caption).foregroundStyle(.secondary)
+                        Button("Match market") { applyPriceValue(m, ref) }.buttonStyle(.link).font(.caption)
                             .help("Set the API price to the current going rate and disable auto-price")
-                        Button("Undercut 30%") { priceText = String(format: "%.3f", ref * 0.7); applyPrice(m) }.buttonStyle(.link).font(.caption)
+                        Button("Undercut 30%") { applyPriceValue(m, ref * 0.7) }.buttonStyle(.link).font(.caption)
                             .help("Price 30% below the going rate (held at serving cost floor) and disable auto-price")
                     }
                 }
@@ -530,18 +800,15 @@ private struct ModelCard: View {
     /// 3.6: interactive Serving Stack panel — KV quantisation, prefix caching, speculative draft model pairing,
     /// and disaggregated prefill/decode across heterogeneous chip deployments.
     @ViewBuilder
-    private func servingStackPanel(_ m: AIModel, _ s: GameState, _ b: ResearchBonuses) -> some View {
-        let kvAllowed = Physics.allowedKVQuant(b)
-        let hasCache = b.researched.contains("prompt_caching")
-        let hasSpec = b.researched.contains("speculative")
-        let hasDisagg = b.researched.contains("disaggregation")
-        if kvAllowed.count > 1 || hasCache || hasSpec || hasDisagg {
+    private func servingStackPanel(_ m: AIModel, snap: ModelCardSnapshot) -> some View {
+        let kvAllowed = snap.allowedKV
+        if kvAllowed.count > 1 || snap.hasPromptCaching || snap.hasSpeculative || snap.hasDisagg {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Label("Serving architecture", systemImage: "cpu.fill").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     Spacer()
-                    if let dis = Physics.disaggregationProfile(m, state: s, bonuses: b) {
-                        Text("Prefill \(dis.prefill.name) → Decode \(dis.decode.name) (×\(Fmt.trim(dis.capMult, 2)) cap, ×\(Fmt.trim(dis.tpsMult, 2)) tok/s)")
+                    if let disagg = snap.disaggSummary {
+                        Text(disagg)
                             .font(.caption2).foregroundStyle(.indigo)
                     }
                 }
@@ -559,7 +826,7 @@ private struct ModelCard: View {
                     Text(m.kvQuant.detail).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 14) {
-                    if hasCache {
+                    if snap.hasPromptCaching {
                         Toggle("Prefix caching (+22% cap)", isOn: Binding(get: { m.prefixCache }, set: { on in
                             store.act(on ? "Prefix caching enabled on \(m.name)" : "Prefix caching disabled") { $0.setPrefixCache(m.id, on) }
                         }))
@@ -568,8 +835,8 @@ private struct ModelCard: View {
                         .font(.caption)
                         .help("Reuse repeated system prompts, repositories and tool schemas in HBM (+22% serving throughput, +12% KV memory).")
                     }
-                    if hasDisagg {
-                        let can = Physics.canDisaggregate(m, bonuses: b)
+                    if snap.hasDisagg {
+                        let can = snap.canDisaggregate
                         Toggle("Disaggregate prefill/decode", isOn: Binding(get: { m.disaggregated && can }, set: { on in
                             store.act(on ? "Disaggregated serving enabled on \(m.name)" : "Disaggregated serving disabled") { $0.setDisaggregated(m.id, on) }
                         }))
@@ -581,29 +848,25 @@ private struct ModelCard: View {
                                   : "Deploy \(m.name) onto at least two chip types (e.g. GPU prefill + wafer/LPU/fast-HBM decode) to enable.")
                     }
                 }
-                if hasSpec {
-                    let drafts = Physics.eligibleDrafts(for: m, in: s)
+                if snap.hasSpeculative {
                     HStack(spacing: 8) {
                         Text("Speculative draft").font(.caption).foregroundStyle(.secondary)
                         Picker("Speculative draft", selection: Binding(get: { m.draftModelID }, set: { did in
                             store.act(did == nil ? "Speculative draft cleared" : "Speculative draft paired") { $0.setDraftModel(m.id, draftID: did) }
                         })) {
                             Text("None").tag(UUID?.none)
-                            ForEach(drafts) { d in
-                                let st = Physics.speculativeStats(main: m, draft: d, bonuses: b)
-                                Text("\(d.name) (\(Fmt.params(d.design.activeParamsB)) · \(Int((st.acceptance * 100).rounded()))% accept · ×\(Fmt.trim(st.tpsMult, 2)) tok/s)").tag(UUID?.some(d.id))
+                            ForEach(snap.draftOptions) { opt in
+                                Text(opt.label).tag(UUID?.some(opt.id))
                             }
                         }
                         .labelsHidden()
-                        .disabled(drafts.isEmpty)
+                        .disabled(!snap.hasAnyDrafts)
                     }
-                    if drafts.isEmpty {
+                    if !snap.hasAnyDrafts {
                         Text("Release a smaller model (≤45% active parameters, e.g. a distilled tier) to pair as a speculative draft.")
                             .font(.caption2).foregroundStyle(.tertiary)
-                    } else if let draft = Physics.activeDraft(for: m, in: s, bonuses: b) {
-                        let st = Physics.speculativeStats(main: m, draft: draft, bonuses: b)
-                        let capEffect = st.capMult < 1 ? "\(Fmt.pct(1 - st.capMult, decimals: 0)) draft FLOP overhead" : "+\(Fmt.pct(st.capMult - 1, decimals: 0)) net capacity"
-                        Text("Drafting with \(draft.name): \(Int((st.acceptance * 100).rounded()))% token acceptance → ×\(Fmt.trim(st.tpsMult, 2)) per-user tok/s (\(capEffect)).")
+                    } else if let summary = snap.activeDraftSummary {
+                        Text(summary)
                             .font(.caption2).foregroundStyle(.orange)
                     }
                 }
@@ -627,18 +890,39 @@ private struct ModelCard: View {
         "API segments: " + segs.prefix(5).map { "\($0.segment.label) \(Fmt.pct($0.share, decimals: 1))" }.joined(separator: " · ")
     }
 
+    static func formatPriceInput(_ v: Double) -> String {
+        guard v.isFinite, v > 0 else { return "0" }
+        let decimals = v >= 0.01 ? 3 : (v >= 0.000001 ? 6 : 8)
+        var out = String(format: "%.\(decimals)f", v)
+        if out.contains(".") {
+            while out.hasSuffix("0") { out.removeLast() }
+            if out.hasSuffix(".") { out.removeLast() }
+        }
+        if out == "0" || out == "-0" { return String(v) }
+        return out
+    }
+
     private func applyPrice(_ m: AIModel) {
         let cleaned = priceText.replacingOccurrences(of: "$", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard let v = Double(cleaned), v.isFinite, v > 0 else {
             store.show("Type a finite price above $0, in dollars per 1M tokens.", error: true)
-            priceText = String(format: "%.3f", m.apiPrice)
+            priceText = Self.formatPriceInput(m.apiPrice)
+            return
+        }
+        applyPriceValue(m, v)
+    }
+
+    private func applyPriceValue(_ m: AIModel, _ v: Double) {
+        guard v.isFinite, v > 0 else {
+            store.show("Market price unavailable right now.", error: true)
+            priceText = Self.formatPriceInput(m.apiPrice)
             return
         }
         // Below serving cost the price is held at the floor: the price still changed, so that's a notice, not a failure (3.9).
         var floorNote: String?
         store.mutate { floorNote = $0.setAPIPrice(m.id, v) }
         store.show((floorNote ?? "Price set to \(Fmt.price(v))/M tokens.") + (m.autoPrice ? " Auto-price is now off." : ""))
-        priceText = String(format: "%.3f", store.game.models.first { $0.id == m.id }?.apiPrice ?? v)
+        priceText = Self.formatPriceInput(store.game.models.first { $0.id == m.id }?.apiPrice ?? v)
     }
 
     /// 3.9: switch serving precision and say what happened to the chips (the engine re-cuts whole replicas).

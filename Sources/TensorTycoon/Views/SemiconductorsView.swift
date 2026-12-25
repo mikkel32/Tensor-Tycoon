@@ -4,6 +4,7 @@ import SwiftUI
 
 struct SemiconductorsView: View {
     @Environment(GameStore.self) private var store
+    @State private var expandedTimelines: Set<UUID> = []
 
     var body: some View {
         @Bindable var store = store
@@ -12,7 +13,7 @@ struct SemiconductorsView: View {
         let inDesign = s.semi.designs.filter { $0.phase.rawValue < SemiPhase.production.rawValue }.count
         let makingDesigns = s.semi.designs.filter(\.inProduction)
         let making = makingDesigns.count
-        let readyChips = Int(makingDesigns.reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
+        let readyChips = safeChipInt(makingDesigns.reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
         let teamEngineers = s.semi.teams.reduce(0) { $0 + $1.engineers }
         let activeShocks = Semis.activeShocks(s)
         let mat = SemiWorld.yieldMaturity(s)
@@ -89,7 +90,7 @@ struct SemiconductorsView: View {
             }
             SectionTabs(selection: $store.semiTab, options: SemiTab.allCases)
             switch store.semiTab {
-            case .design: SemiDesignTab(state: s)
+            case .design: SemiDesignTab(state: s, expandedTimelines: $expandedTimelines)
             case .fabs: SemiFabsTab(state: s)
             case .supply: SemiSupplyTab(state: s)
             case .sales: SemiSalesTab(state: s)
@@ -143,18 +144,30 @@ private struct EventLine: View, Equatable {
 private struct SemiDesignTab: View {
     @Environment(GameStore.self) private var store
     let state: GameState
+    @Binding var expandedTimelines: Set<UUID>
 
     var body: some View {
         let s = state
         let locked = !store.derived.bonuses.has(.customSilicon) || Progression.blocker(s, .chipTeams) != nil
         let reversedDesigns = Array(s.semi.designs.reversed())
-        LazyVStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 16) {
             if locked { SemiUnlockRoadmapCard(state: s) }
             SemiTeamsCard(state: s)
             SoftwareStackCard(state: s)
             FoundryYieldMaturityCard(state: s)
             if !s.semi.teams.isEmpty { NewDesignCard(state: s) }
-            ForEach(reversedDesigns) { d in DesignCard(design: d, state: s) }
+            ForEach(reversedDesigns) { d in
+                DesignCard(
+                    design: d,
+                    state: s,
+                    showTimeline: Binding(
+                        get: { expandedTimelines.contains(d.id) },
+                        set: { isOpen in
+                            if isOpen { expandedTimelines.insert(d.id) } else { expandedTimelines.remove(d.id) }
+                        }
+                    )
+                )
+            }
         }
     }
 }
@@ -181,7 +194,7 @@ private struct SemiTeamsCard: View {
             if let teamBlocker, store.derived.bonuses.has(.customSilicon) {
                 FabUnlockNotice(text: teamBlocker, feature: .chipTeams, state: s)
             }
-            LazyVStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(s.semi.teams) { t in
                     HStack(spacing: 10) {
                         Image(systemName: "person.3.sequence.fill").foregroundStyle(.indigo).frame(width: 24)
@@ -390,7 +403,6 @@ private struct NewDesignCard: View {
                     Text(linkNote(isDerived)).font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
 
                 VStack(alignment: .leading, spacing: 10) {
                     ChipDieBlueprintView(nodeID: nodeID, dieID: die, stacks: stacks, focus: focus, link: link,
@@ -457,7 +469,7 @@ private struct DesignCard: View {
     @Environment(GameStore.self) private var store
     let design: SemiDesign
     let state: GameState
-    @State private var showTimeline = false
+    @Binding var showTimeline: Bool
     @State private var confirmCancel = false
     @State private var confirmRetire = false
 
@@ -540,7 +552,7 @@ private struct DesignCard: View {
                 }
             }
             DisclosureGroup("Timeline (\(d.timeline.count))", isExpanded: $showTimeline) {
-                LazyVStack(alignment: .leading, spacing: 3) { ForEach(Array(d.timeline.enumerated()), id: \.offset) { _, e in EventLine(e: e).equatable() } }
+                VStack(alignment: .leading, spacing: 3) { ForEach(Array(d.timeline.enumerated()), id: \.offset) { _, e in EventLine(e: e).equatable() } }
             }
             .font(.caption)
         }
@@ -635,7 +647,7 @@ private struct ChipBinsTable: View {
 private struct SemiFabsTab: View {
     let state: GameState
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 16) {
             FoundryYieldMaturityCard(state: state)
             SupplyKitPlannerCard(state: state)
             FoundryBookingCard(state: state)
@@ -680,7 +692,7 @@ private struct FoundryBookingCard: View {
         Card {
             CardHeader("Book wafers at a foundry", symbol: "building.2.fill",
                        subtitle: "Take-or-pay: you pay for every wafer booked from its start date, used or not. A booking for a design still in development isn't billed until that design is in production (its dates move back to match), so you can book early. A booking for no product bills from its start.")
-            LazyVStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(SemiCatalog.foundries) { fd in
                     let o = SemiCatalog.nodes.filter { Semis.offered($0, fd, s) }
                     HStack(alignment: .top) {
@@ -774,7 +786,7 @@ private struct BookingsCard: View {
                                message: "Book monthly wafer capacity above, or use the 1-click balanced supply kit when a design is ready.",
                                compact: true)
             }
-            LazyVStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(s.semi.bookings) { bk in
                     let f = SemiCatalog.foundryByID[bk.foundry]
                     let target = bk.designID.flatMap { designByID[$0] }
@@ -833,7 +845,7 @@ private struct OwnFabCard: View {
         Card {
             CardHeader("Your own fabs", symbol: "building.columns.fill",
                        subtitle: "Years to build and billions to pay — then wafers at a fraction of a foundry's price, no allocation fights, and spare capacity you can sell to other chipmakers.")
-            LazyVStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 10) {
                 ForEach(s.semi.fabs) { fab in FabRow(fab: fab, state: s) }
             }
             Divider()
@@ -963,7 +975,7 @@ private struct SemiSupplyTab: View {
         let s = state
         let prodDesigns = s.semi.designs.filter(\.inProduction)
         let needsKit = s.semi.designs.contains { $0.phase != .retired && Semis.sources($0, s).isEmpty }
-        LazyVStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 16) {
             FoundryYieldMaturityCard(state: s)
             if !prodDesigns.isEmpty { BinSLASummaryCard(state: s) }
             if needsKit { SupplyKitPlannerCard(state: s) }
@@ -1102,7 +1114,7 @@ private struct WorldSupplyCard: View {
             if shocks.isEmpty {
                 Text("No supply shocks so far.").font(.caption).foregroundStyle(.secondary)
             }
-            LazyVStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
                 ForEach(shocks.prefix(6)) { sh in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
@@ -1152,7 +1164,7 @@ private struct SupplyContractsCard: View {
                                       : "Every chip needs its HBM stacks (up to 16-Hi; Lite parts use three quarters). Stacks you don't use wait in stock.") {
                 HelpButton(term: pack ? .glassSubstrate : .hbm16Hi)
             }
-            LazyVStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
                 ForEach(mine) { c in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -1216,7 +1228,7 @@ private struct SemiSalesTab: View {
     var body: some View {
         let s = state
         let saleDesigns = s.semi.designs.filter { $0.inProduction || $0.phase == .retired }
-        LazyVStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 16) {
             SemiChartsCard(state: s)
             BinSLASummaryCard(state: s)
             SalesPolicyCard(state: s)
@@ -1324,7 +1336,19 @@ private struct BinSalesRow: View {
     let openWeight: Double
     let unitCostTotal: Double
     @State private var price = 0.0
+    @State private var priceText = ""
     @State private var take = 0
+
+    private static func formatPriceInput(_ value: Double) -> String {
+        guard value.isFinite, value > 0 else { return "" }
+        return value.rounded() == value ? String(format: "%.0f", value) : String(format: "%.2f", value)
+    }
+
+    private static func parsePriceInput(_ text: String) -> Double? {
+        let cleaned = text.filter { $0.isNumber || $0 == "." }
+        guard !cleaned.isEmpty, let v = Double(cleaned), v.isFinite, v >= 0 else { return nil }
+        return v
+    }
 
     var body: some View {
         let d = design
@@ -1340,6 +1364,7 @@ private struct BinSalesRow: View {
         let multi = s.totalFitsAcrossSites(for: chip)
         let most = min(avail, multi.total)
         let take = clamp(self.take, 0, most)
+        let marginText = p >= 1 ? "\(Fmt.pct(1 - unitCostTotal / p, decimals: 0)) margin" : "— margin"
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text(chip.name).font(.callout.weight(.semibold))
@@ -1349,20 +1374,46 @@ private struct BinSalesRow: View {
             }
             HStack(spacing: 8) {
                 Text("Price").font(.caption)
-                TextField("Price", value: Binding(get: { p }, set: { price = $0 }), format: .number)
+                TextField("Price", text: $priceText)
+                    .font(.callout.monospacedDigit())
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 100)
                     .accessibilityLabel("\(chip.name) unit price")
-                Button("Set") { store.act("Price set") { $0.setChipPrice(d.id, bin: b, price: p) } }
+                    .onAppear {
+                        price = d.prices[b]
+                        priceText = Self.formatPriceInput(d.prices[b])
+                    }
+                    .onChange(of: priceText) { _, new in
+                        if let parsed = Self.parsePriceInput(new) {
+                            price = parsed
+                        }
+                    }
+                    .onSubmit {
+                        if let parsed = Self.parsePriceInput(priceText), parsed > 0 {
+                            price = parsed
+                            priceText = Self.formatPriceInput(parsed)
+                            store.act("Price set") { $0.setChipPrice(d.id, bin: b, price: parsed) }
+                        } else {
+                            priceText = Self.formatPriceInput(p)
+                        }
+                    }
+                Button("Set") {
+                    let targetPrice = Self.parsePriceInput(priceText) ?? p
+                    if targetPrice > 0 {
+                        price = targetPrice
+                        priceText = Self.formatPriceInput(targetPrice)
+                        store.act("Price set") { $0.setChipPrice(d.id, bin: b, price: targetPrice) }
+                    }
+                }
                 if d.inProduction {
-                    Button("−15%") { price = presets.undercut; store.act("Undercut price set") { $0.setChipPrice(d.id, bin: b, price: presets.undercut) } }
+                    Button("−15%") { price = presets.undercut; priceText = Self.formatPriceInput(presets.undercut); store.act("Undercut price set") { $0.setChipPrice(d.id, bin: b, price: presets.undercut) } }
                         .controlSize(.small).help("Set undercut price: \(Fmt.money(presets.undercut))")
-                    Button("Optimal") { price = presets.optimal; store.act("Optimal price set") { $0.setChipPrice(d.id, bin: b, price: presets.optimal) } }
+                    Button("Optimal") { price = presets.optimal; priceText = Self.formatPriceInput(presets.optimal); store.act("Optimal price set") { $0.setChipPrice(d.id, bin: b, price: presets.optimal) } }
                         .controlSize(.small).buttonStyle(.borderedProminent).help("Set profit-maximizing price: \(Fmt.money(presets.optimal))")
-                    Button("+15%") { price = presets.premium; store.act("Premium price set") { $0.setChipPrice(d.id, bin: b, price: presets.premium) } }
+                    Button("+15%") { price = presets.premium; priceText = Self.formatPriceInput(presets.premium); store.act("Premium price set") { $0.setChipPrice(d.id, bin: b, price: presets.premium) } }
                         .controlSize(.small).help("Set premium price: \(Fmt.money(presets.premium))")
                 }
-                Text("≈ \(Fmt.count(dem.perDay * open * 30.4))/mo · \(Fmt.pct(1 - unitCostTotal / max(1, p), decimals: 0)) margin").font(.caption).foregroundStyle(.secondary)
+                Text("≈ \(Fmt.count(dem.perDay * open * 30.4))/mo · \(marginText)").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Text("Stock: yours \(Fmt.count(d.stockMine[b])) · customers \(Fmt.count(d.stockSale[b]))").font(.caption.monospacedDigit())
             }
@@ -1389,7 +1440,14 @@ private struct BinSalesRow: View {
             Why("Demand: \(dem.why), × \(Fmt.pct(open, decimals: 0)) of buyers you sell to. Cost per chip \(Fmt.money(unitCostTotal)) (see Supply chain).")
             Divider()
         }
-        .onChange(of: d.prices[b]) { _, new in if new > 0 { price = new } }
+        .onChange(of: d.prices[b]) { _, new in
+            if new > 0 {
+                price = new
+                if Self.parsePriceInput(priceText) != new {
+                    priceText = Self.formatPriceInput(new)
+                }
+            }
+        }
     }
 }
 
@@ -1420,7 +1478,7 @@ private struct ContractsCard: View {
         Card {
             CardHeader("Orders", symbol: "doc.text.fill", subtitle: "Accepted orders ship from customer stock before spot sales. Late ones pay 15% of what's missing.")
             if open.isEmpty { Text("No open orders. Customers send big orders to your inbox while you have chips on sale.").font(.callout).foregroundStyle(.secondary) }
-            LazyVStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
                 ForEach(open) { c in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
@@ -1505,7 +1563,7 @@ private struct SemiHistoryCard: View {
             }
             if !s.semi.log.isEmpty {
                 Divider()
-                LazyVStack(alignment: .leading, spacing: 3) { ForEach(Array(s.semi.log.prefix(10).enumerated()), id: \.offset) { _, e in EventLine(e: e).equatable() } }
+                VStack(alignment: .leading, spacing: 3) { ForEach(Array(s.semi.log.prefix(10).enumerated()), id: \.offset) { _, e in EventLine(e: e).equatable() } }
             }
         }
     }
@@ -1646,9 +1704,9 @@ struct SemiconductorCard: View {
         let activeShocks = Semis.activeShocks(s)
         let readyOwn = prodDesigns.compactMap { d -> (chipID: String, count: Int)? in
             guard let id = d.chipIDs.first, d.stockMine[0] >= 64 else { return nil }
-            return (id, Int(d.stockMine[0]))
+            return (id, safeChipInt(d.stockMine[0]))
         }
-        let totalReadyMine = Int(prodDesigns.reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
+        let totalReadyMine = safeChipInt(prodDesigns.reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
         Card {
             CardHeader(title: "Semiconductors", symbol: "circle.grid.cross.fill") {
                 Button("Semiconductors") { store.open(.semiconductors) }.buttonStyle(.link)

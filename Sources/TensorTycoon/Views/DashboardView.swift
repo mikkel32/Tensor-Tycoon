@@ -23,7 +23,9 @@ struct DashboardView: View {
         let liveRSI = s.rsiRuns.filter { $0.status != .halted }
         let liveRuns = s.runs.filter { $0.status == .running || $0.status == .postTraining || $0.status == .paused }.count
         let hasSmallLab = Progression.isSmallLab(s)
-        let hasOpportunities = OpportunitiesStrip.hasContent(s)
+        let sprintReady = ResearchLab.canPaperSprint(s) == nil
+        let nearMissSynergies = TraitSynergies.nearMiss(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit)
+        let hasOpportunities = sprintReady || s.culturePoints > 0 || !nearMissSynergies.isEmpty
         let hasFrontierPulse = FrontierPulseStrip.hasContent(s)
         let hasFoundingKit = !s.kit.isEmpty || FoundingKit.researchMultiplier(s) > 1
         let hasFoundingContract: Bool = {
@@ -94,11 +96,14 @@ struct DashboardView: View {
                     symbol: "square.grid.2x2",
                     summary: moreSummary,
                     accent: Color.indigo,
-                    initiallyExpanded: false
+                    initiallyExpanded: false,
+                    key: "dashboard.moreTools"
                 ) {
                     VStack(alignment: .leading, spacing: Theme.gap) {
                         if hasSmallLab { SmallLabStrip(state: s) }
-                        if hasOpportunities { OpportunitiesStrip(state: s) }
+                        if hasOpportunities {
+                            OpportunitiesStrip(state: s, sprintReady: sprintReady, nearMiss: nearMissSynergies)
+                        }
                         if hasFrontierPulse { FrontierPulseStrip(state: s) }
 
                         if hasFoundingKit || hasFoundingContract {
@@ -158,7 +163,9 @@ struct DashboardView: View {
                 HealthStrip(tiles: healthTiles, compact: false)   // 3.9
                 CommandStrip(state: s)
                 if hasSmallLab { SmallLabStrip(state: s) }
-                OpportunitiesStrip(state: s)
+                if hasOpportunities {
+                    OpportunitiesStrip(state: s, sprintReady: sprintReady, nearMiss: nearMissSynergies)
+                }
                 FrontierPulseStrip(state: s)
 
                 DashboardSection(title: "Needs you", symbol: "exclamationmark.bubble.fill",
@@ -281,8 +288,8 @@ private struct TodayHeader: View {
                         .accessibilityHidden(true)
                     Text("\(s.date.gameLong) · day \(Fmt.int(day))")
                         .font(.callout.weight(.semibold).monospacedDigit())
-                    if s.year >= 2034 {
-                        let epoch = s.frontier.epochTier > 0 ? EpochEngine.current(s) : EpochEngine.all[1]
+                    if s.frontier.epochTier > 0 {
+                        let epoch = EpochEngine.current(s)
                         Pill(text: "Epoch \(epoch.tier) · \(epoch.short)", color: Color.purple, symbol: epoch.symbol)
                             .help("\(epoch.name) — \(epoch.summary)")
                     }
@@ -352,7 +359,14 @@ private struct TodayHeader: View {
         }
         guard let last = s.history.last else { return "This month \(Fmt.money(s.month.revenue)) so far" }
         guard let ch = change else { return "Last month \(Fmt.money(last.revenue)) · this month \(Fmt.money(s.month.revenue)) so far" }
-        let vs = ch >= 1 ? "\(Fmt.trim(1 + ch, 1))× the month before" : "\(ch >= 0 ? "+" : "−")\(Fmt.pct(abs(ch), decimals: 0)) on the month before"
+        let vs: String
+        if ch >= 1 {
+            vs = "\(Fmt.trim(1 + ch, 1))× the month before"
+        } else if abs(ch) < 0.005 {
+            vs = "flat on the month before"
+        } else {
+            vs = "\(ch > 0 ? "+" : "−")\(Fmt.pct(abs(ch), decimals: 0)) on the month before"
+        }
         return "Last month \(Fmt.money(last.revenue)), \(vs)"
     }
 
@@ -599,7 +613,7 @@ private struct CommandStrip: View {
 
     var body: some View {
         let s = state
-        let readyChips = Int(s.semi.designs.filter(\.inProduction).reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
+        let readyChips = safeChipInt(s.semi.designs.filter(\.inProduction).reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
         let inDesign = s.semi.designs.filter { $0.phase.rawValue < SemiPhase.production.rawValue }.count
         let activeDelegates = [s.ops.autoscale, s.ops.autoLaunch, s.ops.autoRenew, s.ops.leaseIdle, s.ops.autoHire,
                                s.ops.autoRaises, s.ops.autoLeads, s.ops.autoTrain, s.ops.autoOptimizeServing, s.ops.autoSilicon]
@@ -691,18 +705,12 @@ private struct CommandStripButton: View {
 private struct OpportunitiesStrip: View {
     @Environment(GameStore.self) private var store
     let state: GameState
-
-    static func hasContent(_ s: GameState) -> Bool {
-        ResearchLab.canPaperSprint(s) == nil
-            || s.culturePoints > 0
-            || !TraitSynergies.nearMiss(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit).isEmpty
-    }
+    let sprintReady: Bool
+    let nearMiss: [TraitSynergy]
 
     var body: some View {
         let s = state
-        let sprintReady = ResearchLab.canPaperSprint(s) == nil
         let cp = s.culturePoints
-        let nearMiss = TraitSynergies.nearMiss(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit)
 
         if sprintReady || cp > 0 || !nearMiss.isEmpty {
             HStack(spacing: 8) {
@@ -804,13 +812,14 @@ private struct FrontierPulseStrip: View {
                         }
                         if showCollab {
                             let partner = Self.partnerLabel(f.academicPartnerID)
+                            let partnerFull = ResearchLab.academicPartnerByID[f.academicPartnerID]?.name ?? partner
                             let daysLeft = f.academicPartnerUntil.map { max(0, GameCalendar.daysBetween(state.date, $0)) }
                             let suffix = daysLeft.map { $0 == 0 ? " · ends today" : " · \($0)d" } ?? ""
                             OpportunityChipButton(
                                 symbol: "graduationcap.fill",
                                 text: "Collab: \(partner)\(suffix)",
                                 tint: Color.teal,
-                                help: "Active academic collaboration with \(partner)\(daysLeft.map { " (\($0) days left)" } ?? ""). Click to open Research."
+                                help: "Active academic collaboration with \(partnerFull)\(daysLeft.map { " (\($0) days left)" } ?? ""). Click to open Research."
                             ) {
                                 store.researchTab = .tree
                                 store.open(.research)
@@ -854,7 +863,8 @@ private struct FrontierPulseStrip: View {
     }
 
     private static func partnerLabel(_ id: String) -> String {
-        id.split(whereSeparator: { $0 == "_" || $0 == "-" })
+        if let p = ResearchLab.academicPartnerByID[id] { return p.shortName }
+        return id.split(whereSeparator: { $0 == "_" || $0 == "-" })
             .map { part in
                 let s = String(part)
                 return s.count <= 3 ? s.uppercased() : s.capitalized
@@ -1009,10 +1019,17 @@ private struct HeadlineTile: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
                 if let trend {
-                    Image(systemName: trend >= 0 ? "arrow.up.right" : "arrow.down.right")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(trend >= 0 ? Theme.good : Theme.bad)
-                        .accessibilityLabel(trend >= 0 ? "Up" : "Down")
+                    if abs(trend) < 0.005 {
+                        Image(systemName: "arrow.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(Color.secondary)
+                            .accessibilityLabel("Flat")
+                    } else {
+                        Image(systemName: trend > 0 ? "arrow.up.right" : "arrow.down.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(trend > 0 ? Theme.good : Theme.bad)
+                            .accessibilityLabel(trend > 0 ? "Up" : "Down")
+                    }
                 }
             }
             Text(detail)
@@ -1223,7 +1240,7 @@ private struct AlertRow: View {
             Text(alert.date.gameShort).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
             Spacer(minLength: 0)
             Button {
-                store.mutate { $0.dismissAlert(alert.id) }
+                store.mutateUI { $0.dismissAlert(alert.id) }
             } label: {
                 Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundStyle(.secondary)
             }
@@ -1261,7 +1278,7 @@ struct AlignmentBadge: View {
         let tone = Tone.level(value, good: 70, warning: 45)
         Label("\(Int(value))", systemImage: tone == .good ? "checkmark.shield.fill" : (tone == .warning ? "shield.lefthalf.filled" : "exclamationmark.shield.fill"))
             .font(.caption.monospacedDigit())
-            .foregroundStyle(tone == .warning ? Color.yellow : tone.color)
+            .foregroundStyle(tone.color)
             .help("Measured alignment, 0–100")
             .accessibilityLabel("Measured alignment \(Int(value)) of 100, \(tone == .good ? "healthy" : (tone == .warning ? "drifting" : "unsafe"))")
     }
@@ -1375,8 +1392,19 @@ private struct RevenueCard: View {
     let state: GameState
 
     var body: some View {
-        ChartCard(title: "Revenue vs. costs", symbol: "chart.bar.fill", subtitle: "Monthly; the dashed red line is costs", height: 220) {
-            RevenueChart(history: Array(state.history.suffix(24)) + [state.month], week: RevenueChart.week(state.date))
+        let day = GameCalendar.components(state.date).day
+        let daysInMonth = GameCalendar.daysInMonth(state.date)
+        let hasCurrentActivity = state.month.revenue > 0 || state.month.opex > 0 || state.month.costInterest > 0
+        let includeCurrent = state.history.isEmpty || (day > 1 && hasCurrentActivity)
+        let partialCurrent = includeCurrent && day < daysInMonth
+        let rows = includeCurrent
+            ? Array(state.history.suffix(24)) + [state.month]
+            : Array(state.history.suffix(24))
+        let subtitle = partialCurrent
+            ? "Monthly (incl. month to date); the dashed red line is costs"
+            : "Monthly (closed months); the dashed red line is costs"
+        ChartCard(title: "Revenue vs. costs", symbol: "chart.bar.fill", subtitle: subtitle, height: 220) {
+            RevenueChart(history: rows, week: RevenueChart.week(state.date), partialLast: partialCurrent)
                 .equatable()
         } trailing: {
             Button("Finance") { store.open(.finance) }.buttonStyle(.link)
@@ -1511,12 +1539,19 @@ private struct BusinessCard: View {
         let s = state
         let d = derived
         let last = s.history.last
-        let profit = last?.profit ?? 0
+        let profitDisplay: (value: String, symbol: String, tint: Color) = {
+            guard let last else { return ("—", "minus", Theme.neutral) }
+            let p = last.profit
+            if !p.isFinite || abs(p) < 0.005 {
+                return (p.isFinite ? "$0" : signedMoney(p), "minus", Theme.neutral)
+            }
+            return (signedMoney(p), p > 0 ? "arrow.up.forward" : "arrow.down.forward", p > 0 ? Theme.good : Theme.warning)
+        }()
         let best = d.board.filter(\.isPlayer).max { $0.index < $1.index }
         Collapsible("Business at a glance", symbol: "square.grid.2x2.fill", subtitle: "Users, tokens, seats and the rest", key: "business", open: true) {
             KPIRow(minWidth: 190) {
-                StatTile(title: "Last month's profit", value: signedMoney(profit), detail: profitDetail(last),
-                         symbol: profit >= 0 ? "arrow.up.forward" : "arrow.down.forward", tint: profit >= 0 ? Theme.good : Theme.warning)
+                StatTile(title: "Last month's profit", value: profitDisplay.value, detail: profitDetail(last),
+                         symbol: profitDisplay.symbol, tint: profitDisplay.tint)
                 let cap = Commercial.capacity(s)
                 StatTile(title: "You can book", value: "\(Fmt.money(cap.cap))/mo",
                          detail: "Limited by \(cap.limit.title)", symbol: "person.badge.plus",
@@ -1566,9 +1601,10 @@ private struct RaceCard: View {
             RaceChart(points: race.points, colors: colors)
                 .equatable()
                 .frame(height: 210)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading, spacing: 4) {
+            EqualColumns(minWidth: 150, spacing: 8, maxColumns: 6) {
                 ForEach(race.series) { sr in
                     LegendItem(color: colors[sr.id] ?? Color.gray, label: sr.isPlayer ? "\(sr.lab) (you)" : sr.lab, value: "\(Int(sr.capability.rounded()))")
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
@@ -1804,20 +1840,20 @@ private struct LatestNewsCard: View {
     }
 }
 
-/// A card whose body folds away; the choice is remembered.
+/// A card whose body folds away; the choice is remembered and collapsed content is never evaluated eagerly.
 private struct Collapsible<Content: View>: View {
     let title: String
     let symbol: String
     let subtitle: String?
     @AppStorage private var open: Bool
-    @ViewBuilder var content: Content
+    private let content: () -> Content
 
-    init(_ title: String, symbol: String, subtitle: String? = nil, key: String, open: Bool = false, @ViewBuilder content: () -> Content) {
+    init(_ title: String, symbol: String, subtitle: String? = nil, key: String, open: Bool = false, @ViewBuilder content: @escaping () -> Content) {
         self.title = title
         self.symbol = symbol
         self.subtitle = subtitle
         _open = AppStorage(wrappedValue: open, "dashboard.open.\(key)")
-        self.content = content()
+        self.content = content
     }
 
     var body: some View {
@@ -1838,24 +1874,46 @@ private struct Collapsible<Content: View>: View {
             .help(open ? "Collapse \(title)" : "Expand \(title)")
             .accessibilityLabel("\(title), \(open ? "shown" : "hidden")")
             .accessibilityHint(open ? "Hides this card's contents" : "Shows this card's contents")
-            if open { content }
+            if open { content() }
         }
     }
 }
 
 // MARK: - Charts and getting started
 
-/// Redraws when a month closes or a new game week starts, not on every tick: Charts layout is expensive.
+/// Redraws when a month closes, a new game week starts, or the latest month moves meaningfully: Charts layout is expensive.
 struct RevenueChart: View, Equatable {
     let history: [MonthRecord]
     /// The game week this snapshot of the current month was taken in.
     let week: Int
+    /// Whether the final entry is an in-progress partial month.
+    var partialLast: Bool = false
 
     static func week(_ date: Date) -> Int { Int(date.timeIntervalSince1970 / 86_400) / 7 }
 
+    private static func approxBucket(_ v: Double) -> Int {
+        guard v.isFinite, v > 0 else { return 0 }
+        return 1 + Int((log(max(1, v)) / log(1.25)).rounded(.down))
+    }
+
     static func == (a: RevenueChart, b: RevenueChart) -> Bool {
-        a.week == b.week && a.history.count == b.history.count && a.history.first?.month == b.history.first?.month
-            && a.history.last?.month == b.history.last?.month
+        guard a.week == b.week,
+              a.partialLast == b.partialLast,
+              a.history.count == b.history.count,
+              a.history.first?.month == b.history.first?.month,
+              a.history.last?.month == b.history.last?.month else {
+            return false
+        }
+        if a.partialLast {
+            let ar = a.history.last?.revenue ?? 0
+            let br = b.history.last?.revenue ?? 0
+            let ac = (a.history.last?.opex ?? 0) + (a.history.last?.costInterest ?? 0)
+            let bc = (b.history.last?.opex ?? 0) + (b.history.last?.costInterest ?? 0)
+            return approxBucket(ar) == approxBucket(br) && approxBucket(ac) == approxBucket(bc)
+        }
+        return a.history.last?.revenue == b.history.last?.revenue
+            && a.history.last?.opex == b.history.last?.opex
+            && a.history.last?.costInterest == b.history.last?.costInterest
     }
 
     struct Bar: Identifiable {
@@ -1875,8 +1933,9 @@ struct RevenueChart: View, Equatable {
              Bar(month: m.month, kind: "Compute & chips", value: m.revCloud + m.revChips),
              Bar(month: m.month, kind: "Labor & licensing", value: m.revLabor + m.revLicensing),
              Bar(month: m.month, kind: "Contracts & divisions", value: m.revContracts + m.revGroup)]
+                .filter { $0.value.isFinite && $0.value > 0 }
         }
-        if history.allSatisfy({ $0.revenue == 0 && $0.opex == 0 }) {
+        if history.allSatisfy({ $0.revenue == 0 && $0.opex == 0 && $0.costInterest == 0 }) {
             EmptyStateView(symbol: "chart.bar", title: "No numbers yet", message: "Revenue and costs appear here as the weeks go by.", compact: true)
         } else {
             Chart {

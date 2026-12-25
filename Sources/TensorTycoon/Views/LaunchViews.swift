@@ -54,14 +54,42 @@ struct LaunchPlanPicker: View {
     var body: some View {
         let s = state
         let hypeScore = Int(s.hype.meter.rounded())
+        let strategyAvailable = Launches.available(plan.strategy, s)
         VStack(alignment: .leading, spacing: 8) {
-            Picker("Strategy", selection: $plan.strategy) {
-                ForEach(LaunchStyle.allCases) { l in
-                    let locked = !Launches.available(l, s)
-                    Label(locked ? "\(l.title) — \(Launches.requiredStage(l)?.title ?? "")" : l.title, systemImage: locked ? "lock.fill" : l.symbol).tag(l)
+            LabeledContent("Strategy") {
+                Menu {
+                    ForEach(LaunchStyle.allCases) { l in
+                        let locked = !Launches.available(l, s)
+                        let req = Launches.requiredStage(l)?.title
+                        Button {
+                            guard !locked else { return }
+                            plan.strategy = l
+                        } label: {
+                            if locked {
+                                Label("\(l.title)\(req.map { " — \($0)" } ?? "")", systemImage: "lock.fill")
+                            } else if plan.strategy == l {
+                                Label("\(l.title) ✓", systemImage: l.symbol)
+                            } else {
+                                Label(l.title, systemImage: l.symbol)
+                            }
+                        }
+                        .disabled(locked)
+                    }
+                } label: {
+                    Label(plan.strategy.title, systemImage: strategyAvailable ? plan.strategy.symbol : "lock.fill")
                 }
+                .fixedSize()
             }
             .help(plan.strategy.detail)
+            .onAppear {
+                if !Launches.available(plan.strategy, s) { plan.strategy = .standard }
+            }
+            .onChange(of: plan.strategy) { _, newStrategy in
+                if !Launches.available(newStrategy, s) { plan.strategy = .standard }
+            }
+            .onChange(of: s.progression.current) { _, _ in
+                if !Launches.available(plan.strategy, s) { plan.strategy = .standard }
+            }
             Text(plan.strategy.detail).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Picker("Price", selection: $plan.pricing) {
                 ForEach(PricingStance.allCases) { p in Text(p.title).tag(p) }
@@ -189,7 +217,13 @@ struct LaunchReportSheet: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Launch report").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                             Text(r.modelName).font(.largeTitle.weight(.bold))
-                            Text("Launched \(r.date.gameLong) · \(r.plan.summary)\(r.by.isEmpty ? "" : " · by the \(r.by == "family" ? "family pipeline" : "launch delegate")")")
+                            let launchedBy: String = switch r.by {
+                            case "": ""
+                            case "family": " · by the family pipeline"
+                            case "delegate": " · by the launch delegate"
+                            default: " · by \(r.by)"
+                            }
+                            Text("Launched \(r.date.gameLong) · \(r.plan.summary)\(launchedBy)")
                                 .font(.callout).foregroundStyle(.secondary)
                             if !badges.isEmpty || r.upstaged != nil || r.secondWave != nil {
                                 HStack(spacing: 6) {
@@ -449,7 +483,7 @@ struct LaunchHistoryCard: View {
                     .foregroundStyle(.secondary)
                     .padding(.bottom, 6)
                     Divider()
-                    LazyVStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
                         ForEach(list) { r in
                             let badges = launchBadges(for: r, in: state)
                             HStack(spacing: 10) {

@@ -133,19 +133,38 @@ enum ResearchLab {
             return "Already extended through \(until.gameShort) (max 360 days buffered)."
         }
         let cost = academicPartnerCost(s, partner: partner)
-        guard s.cash >= cost else {
-            return "Need \(Fmt.money(cost)) cash to fund a \(academicTermDays)-day agreement with \(partner.name)."
+        var refund = 0.0
+        var refundDays = 0
+        if let prev = current, !isRenewal {
+            refundDays = academicDaysLeft(s)
+            if refundDays > 0 {
+                let prevCost = academicPartnerCost(s, partner: prev)
+                refund = (prevCost * Double(min(refundDays, academicTermDays * 2)) / Double(academicTermDays) / 1_000.0).rounded() * 1_000.0
+            }
         }
-        s.cash -= cost
-        s.month.costOther += cost
+        let netCost = cost - refund
+        if netCost > 0 {
+            guard s.cash >= netCost else {
+                let refundNote = refund > 0 ? " (after \(Fmt.money(refund)) pro-rated refund)" : ""
+                return "Need \(Fmt.money(netCost)) cash\(refundNote) to fund a \(academicTermDays)-day agreement with \(partner.name)."
+            }
+            s.cash -= netCost
+            s.month.costOther += netCost
+        } else if netCost < 0 {
+            s.cash += -netCost
+            s.month.costOther = max(0, s.month.costOther + netCost)
+        }
         let baseDate: Date = isRenewal ? (s.frontier.academicPartnerUntil ?? s.date) : s.date
         let capDate = GameCalendar.addDays(s.date, academicTermDays * 2)
         let nextUntil = GameCalendar.addDays(baseDate, academicTermDays)
         s.frontier.academicPartnerID = partner.id
         s.frontier.academicPartnerUntil = min(nextUntil, capDate)
         let verb = isRenewal ? "Renewed" : (current != nil ? "Switched to" : "Signed")
+        let refundDetail = refund > 0
+            ? " Refunded \(Fmt.money(refund)) pro-rated for \(refundDays) unused day\(refundDays == 1 ? "" : "s") with \(current?.name ?? "prior partner")."
+            : ""
         Sim.news(&s, "\(verb) academic collaboration: \(partner.name)",
-                 "\(academicTermDays)-day joint research agreement in \(partner.city) (\(Fmt.money(cost))). Grants +\(Int((partner.rpBonusPct * 100).rounded()))% RP/day (min +\(Fmt.trim(partner.flatRP, 1)) RP/day), +\(Int((partner.specialtySpeed * 100).rounded()))% speed in \(partner.specialty.rawValue), and +\(Int((partner.paperOddsBonus * 100).rounded()))% paper/eureka odds.",
+                 "\(academicTermDays)-day joint research agreement in \(partner.city) (\(Fmt.money(cost))).\(refundDetail) Grants +\(Int((partner.rpBonusPct * 100).rounded()))% RP/day (min +\(Fmt.trim(partner.flatRP, 1)) RP/day), +\(Int((partner.specialtySpeed * 100).rounded()))% speed in \(partner.specialty.rawValue), and +\(Int((partner.paperOddsBonus * 100).rounded()))% paper/eureka odds.",
                  .research, good: true)
         return nil
     }
@@ -335,12 +354,31 @@ enum ResearchLab {
 
     /// Single source of truth for per-item research speed multiplier (used by daily progress, remaining, and ETAs).
     static func itemSpeedMultiplier(_ s: GameState, _ item: ResearchItem) -> Double {
-        let frontier = max(0.1, item.category == .frontier ? 1 + s.traits.frontierRP : 1)
+        let frontier: Double
+        let science: Double
+        if item.category == .frontier || item.category == .science {
+            let tr = s.traits
+            frontier = item.category == .frontier ? max(0.1, 1 + tr.frontierRP) : 1
+            science = item.category == .science ? max(0.1, 1 + tr.science) : 1
+        } else {
+            frontier = 1
+            science = 1
+        }
         let kit = FoundingKit.categorySpeed(s, item)
         let cap = Capabilities.researchSpeed(s, item)
         let mastery = 1 + ResearchCatalog.masterySpeedBonus(for: item, researched: s.researched)
-        let science = item.category == .science ? max(0.1, 1 + s.traits.science) : 1
         let academic = activeAcademicPartner(s).map { $0.specialty == item.category ? 1 + $0.specialtySpeed : 1 } ?? 1
+        return max(0.1, frontier * kit * cap * mastery * science * academic)
+    }
+
+    /// Precomputed-context overload for hot UI loops (avoids recomputing `s.traits`, category mastery, and active partner per node).
+    static func itemSpeedMultiplier(_ s: GameState, _ item: ResearchItem, traits tr: TraitBonuses, masterySpeed: Double, academicPartner: AcademicPartner?) -> Double {
+        let frontier = max(0.1, item.category == .frontier ? 1 + tr.frontierRP : 1)
+        let kit = FoundingKit.categorySpeed(s, item)
+        let cap = Capabilities.researchSpeed(s, item)
+        let mastery = 1 + (item.isExotic ? 0 : masterySpeed)
+        let science = item.category == .science ? max(0.1, 1 + tr.science) : 1
+        let academic = academicPartner.map { $0.specialty == item.category ? 1 + $0.specialtySpeed : 1 } ?? 1
         return max(0.1, frontier * kit * cap * mastery * science * academic)
     }
 
@@ -391,9 +429,9 @@ enum ResearchLab {
                 pool = 0
             }
         }
-        // 3.9: out of steps with points left (many cheap projects in a day): they go to the next project, not nowhere.
-        if pool > 0.0001, let current = s.researchQueue.first, let (_, mult) = remaining(&s, current) {
-            s.researchProgress[current, default: 0] += pool * mult
+        // 3.9: out of steps with points left (many cheap projects in a day): apply up to completion and bank any overflow.
+        if pool > 0.0001, let current = s.researchQueue.first, remaining(&s, current) != nil {
+            creditQueueRP(&s, pool, target: current)
             pool = 0
         }
 
@@ -669,7 +707,7 @@ enum ResearchLab {
     @discardableResult
     static func awardRunRP(_ s: inout GameState, computeFLOPs: Double, novelty: Double, label: String) -> Double {
         let b = s.bonuses
-        let baseRate = max(1.0, Sim.researchRate(s, b))
+        let baseRate = max(1.0, totalDailyRP(s, b))
         let safeNovelty = max(0.35, novelty)
         let logScale = log10(max(10.0, computeFLOPs / 1e18))
         let baseBurst = clamp(8.0 * logScale * safeNovelty, 12.0, 400.0)
@@ -779,7 +817,7 @@ enum ResearchLab {
         let hireCore = ((base.founder + base.people + hireContribution) * base.computeMult * (1 + base.bonusRP + base.masteryRP) + base.computeFlat)
             * nextAgility * base.openCommunity * max(0.5, 1 + base.traitRP) * max(0.0, 1 - base.friction)
         let hireWithCohesion = hireCore * (1.0 + cohesionBonus(s))
-        let hireBase = hireWithCohesion + academicRPBonus(s, baseRate: hireWithCohesion)
+        let hireBase = (hireWithCohesion + academicRPBonus(s, baseRate: hireWithCohesion)) * EpochEngine.rpMultiplier(s)
         let hireGrand = hireBase * base.foundingKitMult + base.rsiRP + base.swarmRP
         consider("Hire 1 researcher", hireGrand - base.grandTotal, "hire_researcher")
 
@@ -1084,7 +1122,7 @@ enum ResearchLab {
             for p in FrontierProgram.all where p.isOpen(s) && !queued.contains(p.entry) {
                 let cost = p.cost(level: s.programLevel(p.id) + 1)
                 let score = focus == .cheapest ? 1 / cost : focus.weight(p.category) * programValue * treePenalty / pow(cost, 0.48)
-                offer(p.entry, name: p.name, category: p.category, reason: "Frontier programme", score: score, need: cost, isFocusMatch: focus.weight(p.category) > 1)
+                offer(p.entry, name: p.name, category: p.category, reason: "Frontier programme", score: score, need: max(0, entryNeed(s, p.entry)), isFocusMatch: focus.weight(p.category) > 1)
             }
             for id in s.exoticOwned where s.researched.contains(id) && (s.exoticMastery[id] ?? 1) < Breakthroughs.maxMastery
                 && !queued.contains(Breakthroughs.refineID(id)) {
@@ -1094,7 +1132,7 @@ enum ResearchLab {
                 // 3.9: refining is general work: under a chosen focus it ranks below that focus's own research.
                 let general = (focus == .balanced ? 0.9 : 0.45) * treePenalty
                 let score = focus == .cheapest ? 1 / cost : focus.weight(.exotic) * general * value / pow(cost, 0.48)
-                offer(Breakthroughs.refineID(id), name: "Refine \(item.name)", category: .exotic, reason: "Refines breakthrough", score: score, need: cost, isFocusMatch: false)
+                offer(Breakthroughs.refineID(id), name: "Refine \(item.name)", category: .exotic, reason: "Refines breakthrough", score: score, need: max(0, entryNeed(s, Breakthroughs.refineID(id))), isFocusMatch: false)
             }
         }
         // Nothing left to learn: refine your best unique breakthrough.
@@ -1103,9 +1141,9 @@ enum ResearchLab {
                 .filter { !queued.contains(Breakthroughs.refineID($0)) }
             if let id = refinable.max(by: { Breakthroughs.rarity($0).licenseBase < Breakthroughs.rarity($1).licenseBase }),
                let item = ResearchCatalog.byID[id] {
-                let cost = max(50, Breakthroughs.refineCost(item, toLevel: (s.exoticMastery[id] ?? 1) + 1))
+                let need = max(0, entryNeed(s, Breakthroughs.refineID(id)))
                 return [Recommendation(id: Breakthroughs.refineID(id), name: "Refine \(item.name)", category: .exotic,
-                                       reason: "Refines breakthrough", cost: cost, days: qRate > 0 ? cost / qRate : nil, isFocusMatch: false)]
+                                       reason: "Refines breakthrough", cost: need, days: qRate > 0 ? need / qRate : nil, isFocusMatch: false)]
             }
             return []
         }
@@ -1480,9 +1518,20 @@ extension GameState {
     /// Start researching `entry` immediately at #1 (with missing prerequisites in order); returns an error if blocked.
     @discardableResult
     mutating func prioritizeResearch(_ entry: String) -> String? {
-        if let item = ResearchCatalog.byID[entry] {
+        if entry.hasPrefix(FrontierProgram.prefix) {
+            guard let p = FrontierProgram.get(entry: entry) else { return "Unknown programme." }
+            if year < p.opens { return "\(p.name) opens in \(p.opensMonth)." }
+            if !researched.contains(p.prereq) { return "Research \(ResearchCatalog.byID[p.prereq]?.name ?? p.prereq) first." }
+        } else if entry.hasPrefix(Breakthroughs.refinePrefix) {
+            let id = String(entry.dropFirst(Breakthroughs.refinePrefix.count))
+            guard let item = ResearchCatalog.byID[id] else { return "Unknown technique." }
+            guard item.isExotic, researched.contains(id) else { return "Research \(item.name) first." }
+            if (exoticMastery[id] ?? 1) >= Breakthroughs.maxMastery { return "\(item.name) is already fully mastered." }
+        } else if let item = ResearchCatalog.byID[entry] {
             if researched.contains(entry) { return "\(item.name) is already researched." }
             if let why = ResearchLab.blockReason(self, entry) { return why }
+        } else {
+            return "Unknown research project."
         }
         ResearchLab.deduplicateQueue(&self)
         let chain = ResearchLab.missingPrereqs(self, entry) + [entry]

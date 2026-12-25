@@ -302,9 +302,9 @@ enum Launches {
                 break
             }
         }
-        // 4.1: active release license shapes commercial API conversion on open-weights models.
-        if !consumer && s.models.contains(where: { $0.id == modelID && $0.openWeights && $0.released && !$0.retired }) {
-            base *= OpenSource.activeLicense(s).apiConversion
+        // 4.1: published open-weights models keep the license they shipped under for commercial API conversion.
+        if !consumer, let m = s.models.first(where: { $0.id == modelID && $0.openWeights && $0.released && !$0.retired }) {
+            base *= OpenSource.license(of: m).apiConversion
         }
         return base
     }
@@ -360,6 +360,10 @@ enum Launches {
     /// standing, world) and queues rivals' answers. A default plan only records.
     static func launched(_ s: inout GameState, _ i: Int, plan p: LaunchPlan, rank: Int, previousBest: Double?, gain: Double,
                          cost: Double, by: String) {
+        if s.models[i].openWeights || p.strategy == .openWeights {
+            s.models[i].license = s.models[i].license ?? s.frontier.releaseLicense
+        }
+        s.frontier.modelsLaunchedEver += 1
         let m = s.models[i]
         var r = LaunchRecord(modelID: m.id, modelName: m.name, date: s.date, plan: p, rank: rank, index: m.index,
                              previousBest: previousBest, brandGain: gain, cost: cost, usersBefore: s.consumerUsers,
@@ -433,7 +437,7 @@ enum Launches {
         }
         guard held > 0.02, let from = biggest else { return 0 }
         let n = min(room, held > 0.3 ? 3 : (held > 0.12 ? 2 : 1))
-        let size = Macro.marketSize(s.year) * Macro.segmentSplit(s.year, chatMoment: s.chatMoment != nil).enterprise
+        let size = Macro.marketSize(s.year) * EpochEngine.marketMultiplier(s) * Macro.segmentSplit(s.year, chatMoment: s.chatMoment != nil).enterprise
         let titles = dealTitles(s.year).sorted {
             let a = Capabilities.dealFitPoints(m, title: $0, s), b = Capabilities.dealFitPoints(m, title: $1, s)
             return a != b ? a > b : $0 < $1
@@ -470,10 +474,11 @@ enum Launches {
         let openPreview = !s.launches.isEmpty && s.launches.contains { r in
             r.plan.strategy == .researchPreview && GameCalendar.daysBetween(r.date, date) >= 30 && GameCalendar.daysBetween(r.date, date) <= 270
         }
-        let hasOpenWeights = s.models.contains { m in
+        let openModels = s.models.filter { m in
             m.openWeights && m.released && !m.retired && GameCalendar.daysBetween(m.releaseDate ?? m.created, date) >= 0
         }
-        return (openPreview ? 1.5 : 1.0) * (hasOpenWeights ? OpenSource.activeLicense(s).distillExposure : 1.0)
+        let distillFactor = openModels.map { OpenSource.license(of: $0).distillExposure }.max() ?? 1.0
+        return (openPreview ? 1.5 : 1.0) * distillFactor
     }
 
     /// Crisp summary line describing the active release license's effects for launch reports and sheets.
@@ -494,9 +499,10 @@ enum Launches {
     /// it; it grows a tenth of the way to that each month and fades only 3% of the way when you stop feeding it.
     static func ecosystem(_ s: inout GameState) {
         let frontier = Macro.frontier(s.year)
-        let openBase = s.models.filter { $0.released && !$0.retired && $0.openWeights }.map(\.c).max().map { 40 * clamp(1 + $0 - frontier, 0, 1) } ?? 0
+        let bestOpen = s.models.filter { $0.released && !$0.retired && $0.openWeights }.max { $0.c < $1.c }
+        let openBase = bestOpen.map { 40 * clamp(1 + $0.c - frontier, 0, 1) } ?? 0
         let openTrait = s.traits.openCommunity.isFinite ? s.traits.openCommunity : 0
-        let lic = OpenSource.activeLicense(s)
+        let lic = bestOpen.map(OpenSource.license(of:)) ?? OpenSource.activeLicense(s)
         let open = openBase * clamp(1 + openTrait, 0.5, 2.0) * lic.communityGrowth
         let devs = s.world.ready ? s.world.developers : 50
         let target = clamp(open + 150 * s.apiShareNow + 0.4 * (devs - 50) + OpenSource.ecosystemLift(s), 0, 100)   // 3.9: open-source tools + openCommunity trait
@@ -955,7 +961,7 @@ enum Launches {
             }
         }
         if r.plan.strategy == .openWeights || s.models.contains(where: { $0.id == r.modelID && $0.openWeights }) {
-            let lic = OpenSource.activeLicense(s)
+            let lic = s.models.first(where: { $0.id == r.modelID }).map(OpenSource.license(of:)) ?? .apache2
             out.append("Distillation (\(lic.title)): rivals copy outputs at ×\(Fmt.trim(lic.distillExposure, 2)) (\(lic.distillShieldSummary)).")
         }
         if out.isEmpty { out.append(r.plan.isDefault ? "No rival has reacted yet; their next releases are on Rival Watch." : "No rival answer expected.") }

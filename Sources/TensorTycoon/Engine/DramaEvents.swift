@@ -301,6 +301,7 @@ extension Drama {
             case 0:
                 if let i {
                     s.models[i].openWeights = true
+                    s.models[i].license = s.models[i].license ?? s.frontier.releaseLicense
                     if s.models[i].c >= Macro.frontier(s.year) - 0.5 { s.brand = min(100, s.brand + 3) }
                 }
                 s.market.apiPricePressure = max(0.4, s.market.apiPricePressure - 0.02)
@@ -759,6 +760,7 @@ extension Drama {
             default:
                 if let i = s.models.firstIndex(where: { $0.id.uuidString == value(d, "older") }) {
                     s.models[i].openWeights = true
+                    s.models[i].license = s.models[i].license ?? s.frontier.releaseLicense
                     s.brand = min(100, s.brand + 2)
                     return Outcome(title: "\(s.companyName) open-sources \(s.models[i].name)", body: "Your answer to \(rival): weights, a licence and a fine-tuning guide.", tone: .good, category: .competitor)
                 }
@@ -2050,7 +2052,9 @@ extension Drama {
                 s.politicalCapital = min(100, s.politicalCapital + 5)
                 s.brand = min(100, s.brand + 2)
                 People.awardStartupCredits(&s, amount: num(d, "subsidy"), reason: "Sovereign cloud enclave co-funding.")
-                Stakeholders.move(&s, ["eu": 5, "public": 2, home(s): 1], "Committed a dedicated in-region sovereign GPU enclave")
+                var moves: [String: Double] = ["eu": 5, "public": 2]
+                moves[home(s), default: 0] += 1
+                Stakeholders.move(&s, moves, "Committed a dedicated in-region sovereign GPU enclave")
                 return Outcome(title: "Sovereign enclave wins procurement green light", body: "Ministries cleared your stack for public-sector pilots. Political capital +5, brand +2.", tone: .good, category: .policy)
             case 1:
                 s.politicalCapital = min(100, s.politicalCapital + 1.5)

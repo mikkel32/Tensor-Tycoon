@@ -560,6 +560,7 @@ private struct CommandCentre: View {
                     let clusterTitle = run.design.helpers.isEmpty ? "Cluster (\(Fmt.plural(run.design.allChips, "chip")))" : "Cluster (\(Fmt.int(run.design.chips)) lead of \(Fmt.int(run.design.allChips)) chips)"
                     Text(clusterTitle).font(.caption.weight(.semibold))
                     ClusterHeatmap(run: run, mfu: mfu, scaleUp: a?.scaleUp ?? 8, active: run.status != .paused)
+                        .equatable()
                         .frame(height: 130)
                         .clipShape(.rect(cornerRadius: 8))
                         .help("Click any cell to inspect faults, quarantined nodes and ops-agent coverage")
@@ -1547,7 +1548,7 @@ private struct CheckpointCard: View {
 /// ops agents quarantined for silently corrupting gradients; a cyan outline marks the share the agents watch; brightness
 /// is the run's MFU. Nothing moves unless the simulation does, so it is still when the game is paused (and with Reduce
 /// Motion). Click a cell to inspect it.
-struct ClusterHeatmap: View {
+struct ClusterHeatmap: View, Equatable {
     let run: TrainingRun
     let mfu: Double
     let scaleUp: Int
@@ -1555,6 +1556,18 @@ struct ClusterHeatmap: View {
 
     @State private var selected: Int?
     @State private var canvasSize: CGSize = .zero
+
+    static func == (a: ClusterHeatmap, b: ClusterHeatmap) -> Bool {
+        a.mfu == b.mfu
+            && a.scaleUp == b.scaleUp
+            && a.active == b.active
+            && a.run.id == b.run.id
+            && a.run.status == b.run.status
+            && a.run.design.chips == b.run.design.chips
+            && a.run.opsCoverage == b.run.opsCoverage
+            && a.run.telemetry.count == b.run.telemetry.count
+            && a.run.telemetry.suffix(14).elementsEqual(b.run.telemetry.suffix(14))
+    }
 
     /// Cells drawn: one per scale-up domain up to 384, then groups of domains.
     var cells: Int { max(1, min(384, run.design.chips / max(1, min(scaleUp, run.design.chips)))) }

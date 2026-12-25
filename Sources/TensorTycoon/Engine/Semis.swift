@@ -1019,10 +1019,11 @@ enum Semis {
         for i in s.semi.designs.indices where s.semi.designs[i].inProduction {
             let d = s.semi.designs[i]
             for src in sources(d, s) where src.wafersDay > 0 {
-                for b in 0..<3 { s.semi.designs[i].dieBank[b] += src.wafersDay * src.yield.diesPerWafer * src.yield.bins[b] }
+                let y = SemiWorld.effectiveYield(src.yield, s)
+                for b in 0..<3 { s.semi.designs[i].dieBank[b] += src.wafersDay * y.diesPerWafer * y.bins[b] }
                 s.semi.designs[i].wafersDone += src.wafersDay
                 s.semi.month.wafers += src.wafersDay
-                s.semi.month.goodDies += src.wafersDay * src.yield.diesPerWafer * src.yield.good
+                s.semi.month.goodDies += src.wafersDay * y.diesPerWafer * y.good
             }
             for bk in s.semi.bookings where bk.designID == d.id && bk.active(s.date) {
                 s.semi.foundryWafers[bk.foundry, default: 0] += bk.wafersMonth / 30.4 * waferFactor(s, foundry: bk.foundry)

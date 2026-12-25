@@ -815,6 +815,8 @@ struct AIModel: Codable, Identifiable, Hashable {
     /// What passes took away (domain know-how, chat skill), so a merge can win part of it back.
     @D var tradeoffDomains: [Double] = []
     @D var tradeoffChat: Double = 0
+    /// Open-weights release license recorded at launch time (nil for older saves or closed models).
+    @D var license: String? = nil
     /// The model it was distilled from.
     @D var teacherID: UUID? = nil
     /// 3.8: domain know-how from research (CapDomain order) as of its training, kept so later research doesn't flow
@@ -1742,6 +1744,14 @@ struct LabFrontierState: Codable, Hashable, Sendable, DefaultValue {
     @D var epochTier: Int = 0
     @D var lastEpochEventYear: Int = 0
     @D var simpleMode: Bool = true
+    // 4.3: one-shot/accounting guards and cooldowns
+    @D var spotBurstCashPaid: Double = 0
+    @D var redTeamBountyApplied: Double = 0
+    @D var boardDirectiveCooldowns: [String: Int] = [:]
+    @D var boardDirectiveValMult: Double = 1.0
+    @D var modelsLaunchedEver: Int = 0
+    @D var licenseStandingApplied: Double = 0
+    @D var grantsStandingApplied: Bool = false
 }
 
 // MARK: - Self-improvement (RSI)

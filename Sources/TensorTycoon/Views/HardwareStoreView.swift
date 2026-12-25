@@ -18,17 +18,20 @@ struct HardwareStoreView: View {
         let s = store.game
         let d = store.derived
         let catalog = HardwareCatalog.everything
-        let items = filtered(s, catalog)
-        let forSale = catalog.filter { Economy.canBuy($0, s) }.count
-        let rentable = catalog.filter { Economy.canRent($0, s) }.count
-        let snapshot = buildUpgradeSnapshot(s, derived: d, catalog: catalog)
+        let baseRows = buildBaseRows(s, catalog: catalog)
+        let forSale = baseRows.filter(\.canBuy).count
+        let rentable = baseRows.filter(\.canRent).count
+        let snapshot = buildUpgradeSnapshot(s, derived: d, rows: baseRows)
+        let items = filteredRows(s, baseRows: baseRows, snapshot: snapshot)
+        let listDeltaPct = s.market.hardwarePrice.isFinite ? Int(((s.market.hardwarePrice - 1.0) * 100.0).rounded()) : 0
+        let listPriceNote = listDeltaPct == 0 ? "prices at list" : "prices \(listDeltaPct > 0 ? "+" : "−")\(abs(listDeltaPct))% vs list"
         Page(title: "Hardware Store", subtitle: "Real accelerators with real specs. Dense TFLOPS shown (vendor headline numbers are often sparse). Buy for your sites or rent by the chip-hour.", screen: .hardware) {
             ScreenHint(.hardware)
             HeroBanner(image: "hpc_marenostrum5", height: 150) {   // landscape: the GB200 photo is a tall portrait
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Compute is the new oil").font(.title.weight(.bold))
-                        Text("\(Fmt.plural(forSale, "chip")) for sale · \(Fmt.int(rentable)) rentable · market lead time ~\(Fmt.plural(Int(s.market.leadTimeDays), "day")) (each chip below quotes its own) · prices \(s.market.hardwarePrice >= 1 ? "+" : "")\(Int((s.market.hardwarePrice - 1) * 100))% vs list")
+                        Text("\(Fmt.plural(forSale, "chip")) for sale · \(Fmt.int(rentable)) rentable · market lead time ~\(Fmt.plural(Int(s.market.leadTimeDays), "day")) (each chip below quotes its own) · \(listPriceNote)")
                             .font(.callout).opacity(0.9)
                     }
                     Spacer()
@@ -98,43 +101,52 @@ struct HardwareStoreView: View {
             }
             if !compareIDs.isEmpty { compareBar }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 14)], spacing: 14) {
-                ForEach(items) { a in
-                    Button { selected = a } label: {
-                        let isSemi = Semis.isSemiChip(a.id)
-                        let readyStock = isSemi ? Semis.available(a.id, s) : 0
-                        let buyP = Economy.canBuy(a, s) ? Economy.price(a, s) : nil
-                        let rentP = Economy.canRent(a, s) ? Economy.rentQuote(a, s) : nil
-                        let pflopCost: Double? = {
-                            guard a.best > 0 else { return nil }
-                            if let rentP { return rentP * 24 / (a.best / 1000.0) }
-                            if let buyP { return (buyP / (4 * 365)) / (a.best / 1000.0) }
-                            return nil
-                        }()
-                        let fleetRatio: Double? = {
-                            guard let cost = pflopCost, cost > 0, let base = snapshot.fleetPFPerDollar, base > 0 else { return nil }
-                            return (1.0 / cost) / base
-                        }()
-                        AcceleratorCard(accel: a,
-                                        buy: buyP,
-                                        rent: rentP,
-                                        owned: d.poolByID[a.id]?.total ?? 0,
-                                        comingLabel: Economy.availableFor(a, s) > s.date.ym ? Economy.availableFor(a, s).label : nil,
-                                        deal: Economy.hasDeal(a, s),
-                                        early: Economy.isEarlyAccess(a, s),
-                                        blocked: Partners.blocker(a, s) != nil,
-                                        partnerDiscount: Partners.discount(a, s),
-                                        readyStock: readyStock,
-                                        pflopDayCost: pflopCost,
-                                        isBestBuyValue: snapshot.bestBuy?.accel.id == a.id,
-                                        isBestRentValue: snapshot.bestRent?.accel.id == a.id,
-                                        isFastest: snapshot.fastest?.id == a.id,
-                                        fleetRatio: fleetRatio)
-                            .equatable()
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 14, alignment: .top)], spacing: 14) {
+                ForEach(items) { row in
+                    let border = AcceleratorCard.cardBorder(for: row.accel,
+                                                            isBestBuyValue: row.isBestBuyValue,
+                                                            isBestRentValue: row.isBestRentValue,
+                                                            isFastest: row.isFastest)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Button { selected = row.accel } label: {
+                            AcceleratorCard(accel: row.accel,
+                                            buy: row.buyPrice,
+                                            rent: row.rentQuote,
+                                            owned: d.poolByID[row.id]?.total ?? 0,
+                                            comingLabel: row.comingLabel,
+                                            deal: row.hasDeal,
+                                            early: row.isEarlyAccess,
+                                            blocked: row.blocked,
+                                            partnerDiscount: row.partnerDiscount,
+                                            readyStock: row.readyStock,
+                                            pflopDayCost: row.pflopDayCost,
+                                            pflopIsRent: row.pflopIsRent,
+                                            isBestBuyValue: row.isBestBuyValue,
+                                            isBestRentValue: row.isBestRentValue,
+                                            isFastest: row.isFastest,
+                                            fleetRatio: row.vsFleet,
+                                            embedded: true)
+                                .equatable()
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Opens specifications, HBM and precision details, and buy or rent options.")
+                        Divider().padding(.horizontal, 12)
+                        HStack(spacing: 8) {
+                            compareToggle(row.accel)
+                            Spacer(minLength: 0)
+                            Button("Details") { selected = row.accel }
+                                .font(.caption.weight(.medium))
+                                .buttonStyle(.borderless)
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Opens specifications, HBM and precision details, and buy or rent options.")
-                    .overlay(alignment: .topLeading) { compareToggle(a).padding(.top, 40).padding(.leading, 10) }
+                    .background(.background.secondary, in: .rect(cornerRadius: Theme.corner))
+                    .clipShape(.rect(cornerRadius: Theme.corner))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.corner).strokeBorder(border.color, lineWidth: border.width))
                 }
             }
             if items.isEmpty {
@@ -167,12 +179,47 @@ struct HardwareStoreView: View {
         }
     }
 
+    private struct BaseRow {
+        let id: String
+        let accel: Accelerator
+        let canBuy: Bool
+        let canRent: Bool
+        let isAnnounced: Bool
+        let buyPrice: Double?
+        let rentQuote: Double?
+        let buyPFDayCost: Double?
+        let rentPFDayCost: Double?
+        let perfPerDollar: Double
+        let perfPerRent: Double
+        let blocked: Bool
+    }
+
+    private struct RowData: Identifiable {
+        let id: String
+        let accel: Accelerator
+        let buyPrice: Double?
+        let rentQuote: Double?
+        let comingLabel: String?
+        let hasDeal: Bool
+        let isEarlyAccess: Bool
+        let blocked: Bool
+        let partnerDiscount: Double
+        let readyStock: Int
+        let pflopDayCost: Double?
+        let pflopIsRent: Bool
+        let isBestBuyValue: Bool
+        let isBestRentValue: Bool
+        let isFastest: Bool
+        let vsFleet: Double?
+    }
+
     private struct ValuePick {
         let accel: Accelerator
         let unitPrice: Double
         let costPerPFDay: Double
         let ratioVsFleet: Double?
         let compatibleSite: Site?
+        let allocLimit: Int
         let roomOrMax: Int
     }
 
@@ -184,7 +231,43 @@ struct HardwareStoreView: View {
         let fleetPrimaryChipID: String?
     }
 
-    private func buildUpgradeSnapshot(_ s: GameState, derived d: Derived, catalog: [Accelerator]) -> UpgradeSnapshot {
+    private func buildBaseRows(_ s: GameState, catalog: [Accelerator]) -> [BaseRow] {
+        catalog.map { a in
+            let canBuy = Economy.canBuy(a, s)
+            let canRent = Economy.canRent(a, s)
+            let buyP = canBuy ? Economy.price(a, s) : nil
+            let rentQ = canRent ? Economy.rentQuote(a, s) : nil
+            let buyPFDay: Double? = {
+                guard a.best > 0, let p = buyP, p.isFinite, p > 0 else { return nil }
+                let c = (p / (4.0 * 365.0)) / (a.best / 1000.0)
+                return c.isFinite && c > 0 ? c : nil
+            }()
+            let rentPFDay: Double? = {
+                guard a.best > 0, let r = rentQ, r.isFinite, r > 0 else { return nil }
+                let c = (r * 24.0) / (a.best / 1000.0)
+                return c.isFinite && c > 0 ? c : nil
+            }()
+            let perfDollar: Double = (buyP.flatMap { $0.isFinite && $0 > 0 ? a.best / $0 : nil }) ?? 0
+            let perfRent: Double = (rentQ.flatMap { $0.isFinite && $0 > 0 ? a.best / $0 : nil }) ?? 0
+            return BaseRow(
+                id: a.id,
+                accel: a,
+                canBuy: canBuy,
+                canRent: canRent,
+                isAnnounced: Economy.isAnnounced(a, s),
+                buyPrice: buyP,
+                rentQuote: rentQ,
+                buyPFDayCost: buyPFDay,
+                rentPFDayCost: rentPFDay,
+                perfPerDollar: perfDollar.isFinite ? perfDollar : 0,
+                perfPerRent: perfRent.isFinite ? perfRent : 0,
+                blocked: Partners.blocker(a, s) != nil
+            )
+        }
+    }
+
+    private func buildUpgradeSnapshot(_ s: GameState, derived d: Derived, rows: [BaseRow]) -> UpgradeSnapshot {
+        let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
         // Estimate weighted current fleet PF/$ across active pools (owned amortised over 4 yrs + live rental rate).
         var totalPF = 0.0
         var totalDailyCost = 0.0
@@ -199,7 +282,7 @@ struct HardwareStoreView: View {
                 if batchCount > 0 {
                     unitCost = matchingBatches.reduce(0.0) { $0 + Double($1.count) * $1.unitCost } / Double(batchCount)
                 } else {
-                    unitCost = Economy.price(pool.accel, s) ?? pool.accel.price ?? 0
+                    unitCost = byID[pool.accel.id]?.buyPrice ?? Economy.price(pool.accel, s) ?? pool.accel.price ?? 0
                 }
                 if unitCost > 0 {
                     totalPF += Double(pool.owned) * pfPerChip
@@ -213,7 +296,7 @@ struct HardwareStoreView: View {
                 if rentCount > 0 {
                     hourly = matchingRentals.reduce(0.0) { $0 + Double($1.count) * $1.hourly } / Double(rentCount)
                 } else {
-                    hourly = Economy.rentQuote(pool.accel, s) ?? pool.accel.rent ?? 0
+                    hourly = byID[pool.accel.id]?.rentQuote ?? Economy.rentQuote(pool.accel, s) ?? pool.accel.rent ?? 0
                 }
                 if hourly > 0 {
                     totalPF += Double(pool.rented) * pfPerChip
@@ -223,46 +306,52 @@ struct HardwareStoreView: View {
         }
         let fleetPFPerDollar: Double? = (totalPF > 0 && totalDailyCost > 0) ? (totalPF / totalDailyCost) : nil
 
-        let unblocked = catalog.filter { $0.best > 0 && Partners.blocker($0, s) == nil }
+        let unblocked = rows.filter { $0.accel.best > 0 && !$0.blocked }
 
         let fastest = unblocked
-            .filter { Economy.canBuy($0, s) || Economy.canRent($0, s) }
-            .max { $0.best < $1.best }
+            .filter { $0.canBuy || $0.canRent }
+            .max { $0.accel.best < $1.accel.best }?.accel
 
         // Best buy value ($/PF-day over 4 years) preferring site-compatible + allocatable chips.
-        let buyCandidates = unblocked.compactMap { a -> ValuePick? in
-            guard Economy.canBuy(a, s), let p = Economy.price(a, s), p > 0 else { return nil }
-            let pfDay = (p / (4.0 * 365.0)) / (a.best / 1000.0)
-            guard pfDay.isFinite, pfDay > 0 else { return nil }
+        let buyCandidates = unblocked.compactMap { row -> ValuePick? in
+            let a = row.accel
+            guard row.canBuy, let p = row.buyPrice, p > 0, let pfDay = row.buyPFDayCost else { return nil }
             let minQty = max(1, a.minOrder)
+            let alloc = Economy.allocationLimit(a, s)
             let site = Campus.defaultSite(for: a, count: minQty, s)
                 ?? s.sites.first { $0.isReady(s.date) && a.tdpW <= $0.maxChipTDP && (!a.liquid || $0.cooling.supportsLiquidChips) }
             let maxOrder: Int
             if let site {
                 let freeKW = max(0, Economy.siteCapacityKW(site, s) - Economy.siteLoadKW(s, site.id))
-                var n = min(Double(Economy.allocationLimit(a, s)), max(0, s.cash) / p, freeKW / max(0.001, Economy.chipKW(a)))
+                var n = min(Double(alloc), max(0, s.cash) / p, freeKW / max(0.001, Economy.chipKW(a)))
                 if AlienFab.isAlienChip(a.id) { n = min(n, Double(min(AlienFab.maxOrder(s), AlienFab.backlogRoom(s)))) }
-                let step = max(1, a.minOrder)
-                maxOrder = max(0, Int(n.rounded(.down))) / step * step
+                maxOrder = max(0, Int(n.rounded(.down))) / minQty * minQty
             } else {
                 maxOrder = 0
             }
-            let ratio = fleetPFPerDollar.map { (1.0 / pfDay) / $0 }
-            return ValuePick(accel: a, unitPrice: p, costPerPFDay: pfDay, ratioVsFleet: ratio, compatibleSite: site, roomOrMax: maxOrder)
+            let ratio = fleetPFPerDollar.flatMap { base -> Double? in
+                guard base > 0 else { return nil }
+                let r = (1.0 / pfDay) / base
+                return r.isFinite && r > 0 ? r : nil
+            }
+            return ValuePick(accel: a, unitPrice: p, costPerPFDay: pfDay, ratioVsFleet: ratio, compatibleSite: site, allocLimit: alloc, roomOrMax: maxOrder)
         }
-        let compatibleBuys = buyCandidates.filter { $0.compatibleSite != nil && Economy.allocationLimit($0.accel, s) >= max(1, $0.accel.minOrder) }
+        let compatibleBuys = buyCandidates.filter { $0.compatibleSite != nil && $0.allocLimit >= max(1, $0.accel.minOrder) }
         let readyBuys = compatibleBuys.filter { $0.roomOrMax >= max(1, $0.accel.minOrder) }
         let bestBuy = (readyBuys.isEmpty ? (compatibleBuys.isEmpty ? buyCandidates : compatibleBuys) : readyBuys)
             .min { $0.costPerPFDay < $1.costPerPFDay }
 
         // Best rent value ($/PF-day at live quote) preferring chips with available rental headroom.
-        let rentCandidates = unblocked.compactMap { a -> ValuePick? in
-            guard Economy.canRent(a, s), let r = Economy.rentQuote(a, s), r > 0 else { return nil }
-            let pfDay = (r * 24.0) / (a.best / 1000.0)
-            guard pfDay.isFinite, pfDay > 0 else { return nil }
+        let rentCandidates = unblocked.compactMap { row -> ValuePick? in
+            let a = row.accel
+            guard row.canRent, let r = row.rentQuote, r > 0, let pfDay = row.rentPFDayCost else { return nil }
             let room = Economy.rentalRoom(a, s)
-            let ratio = fleetPFPerDollar.map { (1.0 / pfDay) / $0 }
-            return ValuePick(accel: a, unitPrice: r, costPerPFDay: pfDay, ratioVsFleet: ratio, compatibleSite: nil, roomOrMax: room)
+            let ratio = fleetPFPerDollar.flatMap { base -> Double? in
+                guard base > 0 else { return nil }
+                let val = (1.0 / pfDay) / base
+                return val.isFinite && val > 0 ? val : nil
+            }
+            return ValuePick(accel: a, unitPrice: r, costPerPFDay: pfDay, ratioVsFleet: ratio, compatibleSite: nil, allocLimit: 0, roomOrMax: room)
         }
         let openRents = rentCandidates.filter { $0.roomOrMax > 0 }
         let bestRent = (openRents.isEmpty ? rentCandidates : openRents)
@@ -282,16 +371,25 @@ struct HardwareStoreView: View {
                 let comparePicks = [snapshot.bestBuy?.accel.id, snapshot.bestRent?.accel.id, snapshot.fleetPrimaryChipID]
                     .compactMap { $0 }
                     .reduce(into: [String]()) { if !$0.contains($1) && $0.count < HardwareCompareView.maxChips { $0.append($1) } }
-                if comparePicks.count >= 2 {
+                if comparePicks.count >= 2 || compareIDs.count >= 2 {
                     Button {
-                        compareIDs = comparePicks
+                        // Preserve manual picks; only seed/append when fewer than two chips are picked.
+                        if compareIDs.count < 2 {
+                            for id in comparePicks where !compareIDs.contains(id) && compareIDs.count < HardwareCompareView.maxChips {
+                                compareIDs.append(id)
+                            }
+                        }
                         showCompare = true
                     } label: {
-                        Label("Compare", systemImage: "rectangle.split.3x1")
+                        Label(compareIDs.count >= 2 ? "Compare (\(compareIDs.count))" : "Compare", systemImage: "rectangle.split.3x1")
                     }
                     .controlSize(.small)
                     .buttonStyle(.bordered)
-                    .help("Compare the top value picks against your fleet side by side.")
+                    .help(compareIDs.count >= 2
+                          ? "Open your \(compareIDs.count) selected chips side by side without replacing them."
+                          : (compareIDs.isEmpty
+                             ? "Compare the top value picks against your fleet side by side."
+                             : "Add top value picks alongside your selection and compare side by side."))
                 }
             }
             EqualColumns(minWidth: 320, spacing: Theme.Space.m, maxColumns: 2) {
@@ -416,14 +514,24 @@ struct HardwareStoreView: View {
         .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.control))
     }
 
-    /// A check on each card's photo that adds the chip to the comparison.
+    /// Compact toggle placed in the card's footer so it never overlaps photo badges or clickable content.
     private func compareToggle(_ a: Accelerator) -> some View {
         let on = compareIDs.contains(a.id)
         let full = !on && compareIDs.count >= HardwareCompareView.maxChips
         return Button {
             if on { compareIDs.removeAll { $0 == a.id } } else if !full { compareIDs.append(a.id) }
         } label: {
-            PhotoPill(text: on ? "Comparing" : "Compare", color: on ? Color.green : Color.white, symbol: on ? "checkmark.square.fill" : "square")
+            HStack(spacing: 4) {
+                Image(systemName: on ? "checkmark.square.fill" : "square")
+                Text(on ? "Comparing" : "Compare")
+            }
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(on ? Color.green : (full ? Color.secondary.opacity(0.55) : Color.secondary))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(on ? Color.green.opacity(0.14) : Theme.insetFill, in: .capsule)
+            .overlay(Capsule().strokeBorder(on ? Color.green.opacity(0.32) : Theme.hairline, lineWidth: 0.6))
+            .contentShape(.capsule)
         }
         .buttonStyle(.plain)
         .disabled(full)
@@ -431,35 +539,72 @@ struct HardwareStoreView: View {
         .accessibilityLabel(on ? "Remove \(a.name) from the comparison" : "Compare \(a.name)")
     }
 
-    private func filtered(_ s: GameState, _ catalog: [Accelerator]) -> [Accelerator] {
-        var list = catalog.filter { a in
+    private func filteredRows(_ s: GameState, baseRows: [BaseRow], snapshot: UpgradeSnapshot) -> [RowData] {
+        var list = baseRows.filter { row in
+            let a = row.accel
             switch availability {
-            case 0: return Economy.canBuy(a, s) || Economy.canRent(a, s)
-            case 1: return Economy.isAnnounced(a, s) && (a.discontinued.map { $0 > s.date.ym } ?? true || Economy.canRent(a, s))
-            default: return Economy.isAnnounced(a, s)
+            case 0: return row.canBuy || row.canRent
+            case 1: return row.isAnnounced && (a.discontinued.map { $0 > s.date.ym } ?? true || row.canRent)
+            default: return row.isAnnounced
             }
         }
-        if let vendor { list = list.filter { $0.vendor == vendor } }
-        if let cls { list = list.filter { $0.cls == cls } }
-        if !search.isEmpty { list = list.filter { $0.name.localizedCaseInsensitiveContains(search) || $0.architecture.localizedCaseInsensitiveContains(search) } }
+        if let vendor { list = list.filter { $0.accel.vendor == vendor } }
+        if let cls { list = list.filter { $0.accel.cls == cls } }
+        if !search.isEmpty { list = list.filter { $0.accel.name.localizedCaseInsensitiveContains(search) || $0.accel.architecture.localizedCaseInsensitiveContains(search) } }
         switch sort {
-        case "perfDollar": list.sort { perfPerDollar($0, s) > perfPerDollar($1, s) }
-        case "perfRent": list.sort { perfPerRent($0, s) > perfPerRent($1, s) }
-        case "memory": list.sort { $0.memoryGB > $1.memoryGB }
-        case "newest": list.sort { $0.available > $1.available }
-        default: list.sort { $0.best > $1.best }
+        case "perfDollar": list.sort { $0.perfPerDollar > $1.perfPerDollar }
+        case "perfRent": list.sort { $0.perfPerRent > $1.perfPerRent }
+        case "memory": list.sort { $0.accel.memoryGB > $1.accel.memoryGB }
+        case "newest": list.sort { $0.accel.available > $1.accel.available }
+        default: list.sort { $0.accel.best > $1.accel.best }
         }
-        return list
-    }
-
-    private func perfPerDollar(_ a: Accelerator, _ s: GameState) -> Double {
-        guard let p = Economy.price(a, s), Economy.canBuy(a, s) else { return 0 }
-        return a.best / p
-    }
-
-    private func perfPerRent(_ a: Accelerator, _ s: GameState) -> Double {
-        guard let r = Economy.rentQuote(a, s), Economy.canRent(a, s) else { return 0 }   // 3.9: what you'd actually pay
-        return a.best / r
+        let fleetBase = snapshot.fleetPFPerDollar
+        let bestBuyID = snapshot.bestBuy?.accel.id
+        let bestRentID = snapshot.bestRent?.accel.id
+        let fastestID = snapshot.fastest?.id
+        return list.map { row in
+            let a = row.accel
+            let isBestBuy = bestBuyID == row.id
+            let isBestRent = bestRentID == row.id
+            let useRent: Bool = {
+                if isBestBuy && !isBestRent { return false }
+                if isBestRent && !isBestBuy { return true }
+                if isBestBuy && isBestRent {
+                    if sort == "perfDollar", row.buyPFDayCost != nil { return false }
+                    if sort == "perfRent", row.rentPFDayCost != nil { return true }
+                    if let b = row.buyPFDayCost, let r = row.rentPFDayCost { return r < b }
+                    return row.rentPFDayCost != nil
+                }
+                if sort == "perfDollar" { return row.buyPFDayCost == nil && row.rentPFDayCost != nil }
+                if sort == "perfRent" { return row.rentPFDayCost != nil }
+                return row.rentPFDayCost != nil
+            }()
+            let pflopCost = useRent ? row.rentPFDayCost : row.buyPFDayCost
+            let ratio: Double? = {
+                guard let cost = pflopCost, cost > 0, let base = fleetBase, base > 0 else { return nil }
+                let r = (1.0 / cost) / base
+                return r.isFinite && r > 0 ? r : nil
+            }()
+            let avail = Economy.availableFor(a, s)
+            return RowData(
+                id: row.id,
+                accel: a,
+                buyPrice: row.buyPrice,
+                rentQuote: row.rentQuote,
+                comingLabel: avail > s.date.ym ? avail.label : nil,
+                hasDeal: Economy.hasDeal(a, s),
+                isEarlyAccess: Economy.isEarlyAccess(a, s),
+                blocked: row.blocked,
+                partnerDiscount: Partners.discount(a, s),
+                readyStock: Semis.isSemiChip(a.id) ? Semis.available(a.id, s) : 0,
+                pflopDayCost: pflopCost,
+                pflopIsRent: useRent && row.rentPFDayCost != nil,
+                isBestBuyValue: isBestBuy,
+                isBestRentValue: isBestRent,
+                isFastest: fastestID == row.id,
+                vsFleet: ratio
+            )
+        }
     }
 }
 
@@ -475,10 +620,19 @@ struct AcceleratorCard: View, Equatable {
     var partnerDiscount = 0.0
     var readyStock = 0
     var pflopDayCost: Double? = nil
+    var pflopIsRent = false
     var isBestBuyValue = false
     var isBestRentValue = false
     var isFastest = false
     var fleetRatio: Double? = nil
+    var embedded = false
+
+    static func cardBorder(for accel: Accelerator, isBestBuyValue: Bool, isBestRentValue: Bool, isFastest: Bool) -> (color: Color, width: CGFloat) {
+        if accel.vendor == .custom { return (Color.indigo.opacity(0.8), 1.4) }
+        if isBestBuyValue || isBestRentValue { return (Color.green.opacity(0.45), 1.4) }
+        if isFastest { return (Color.purple.opacity(0.42), 1.4) }
+        return (Color.secondary.opacity(0.25), 0.5)
+    }
 
     var body: some View {
         let a = accel
@@ -509,7 +663,8 @@ struct AcceleratorCard: View, Equatable {
                     HStack(spacing: 6) {
                         if a.minOrder > 1 { PhotoPill(text: "Racks of \(a.minOrder)", color: .cyan, symbol: "square.stack.3d.up.fill") }
                         if deal { PhotoPill(text: "Supply deal", color: .green, symbol: "signature") }
-                        if partnerDiscount > 0 { PhotoPill(text: "Partner −\(Int((partnerDiscount * 100).rounded()))%", color: .green, symbol: "tag.fill") }
+                        let discountPct = Int((partnerDiscount * 100).rounded())
+                        if discountPct > 0 { PhotoPill(text: "Partner −\(discountPct)%", color: .green, symbol: "tag.fill") }
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
@@ -564,8 +719,8 @@ struct AcceleratorCard: View, Equatable {
                         }
                     }
                     Spacer()
-                    if let pflopDayCost, pflopDayCost.isFinite {
-                        let source = rent != nil ? "rental rate" : "4-year amortised buy price"
+                    if let pflopDayCost, pflopDayCost.isFinite, pflopDayCost > 0 {
+                        let source = pflopIsRent ? "rental rate" : "4-year amortised buy price"
                         let vsFleetNote: String = {
                             guard let r = fleetRatio, r.isFinite, r > 0 else { return "" }
                             return " (\(Fmt.trim(r, 1))× PF/$ vs fleet)"
@@ -592,16 +747,25 @@ struct AcceleratorCard: View, Equatable {
             }
             .padding(12)
         }
-        .background(.background.secondary, in: .rect(cornerRadius: Theme.corner))
-        .clipShape(.rect(cornerRadius: Theme.corner))
-        .overlay(RoundedRectangle(cornerRadius: Theme.corner)
-            .strokeBorder(
-                a.vendor == .custom
-                    ? Color.indigo.opacity(0.8)
-                    : (isBestBuyValue || isBestRentValue ? Color.green.opacity(0.45) : (isFastest ? Color.purple.opacity(0.42) : Color.secondary.opacity(0.25))),
-                lineWidth: (a.vendor == .custom || isBestBuyValue || isBestRentValue || isFastest) ? 1.4 : 0.5
-            ))
-        .contentShape(.rect(cornerRadius: Theme.corner))
+        .modifier(CardChromeModifier(enabled: !embedded,
+                                     border: Self.cardBorder(for: a, isBestBuyValue: isBestBuyValue, isBestRentValue: isBestRentValue, isFastest: isFastest)))
+    }
+}
+
+private struct CardChromeModifier: ViewModifier {
+    let enabled: Bool
+    let border: (color: Color, width: CGFloat)
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .background(.background.secondary, in: .rect(cornerRadius: Theme.corner))
+                .clipShape(.rect(cornerRadius: Theme.corner))
+                .overlay(RoundedRectangle(cornerRadius: Theme.corner).strokeBorder(border.color, lineWidth: border.width))
+                .contentShape(.rect(cornerRadius: Theme.corner))
+        } else {
+            content
+        }
     }
 }
 
@@ -784,6 +948,12 @@ struct AcceleratorDetail: View {
                             Text("\(site.name) — \(fits ? "\(Fmt.watts(max(0, free) * 1000)) free" : (a.liquid && !site.cooling.supportsLiquidChips ? "air-cooled, can't take these" : "can't power these"))\(site.isReady(s.date) ? "" : " (under construction)")").tag(UUID?.some(site.id))
                         }
                     }
+                    if pickedSite == nil && !sites.isEmpty {
+                        Label("No compatible site — none of your sites support \(a.liquid ? "liquid-cooled " : "")\(Int(a.tdpW)) W parts.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if let site = pickedSite {
                         let best = siteMaxOrder(a, site: site, s)
                         HStack {
@@ -839,8 +1009,11 @@ struct AcceleratorDetail: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(over)
-                        .help(over ? (pickedSite.map { "Quantity exceeds the limit at \($0.name): \(buyBlock(a, site: $0, s))." } ?? "Quantity exceeds site limit.")
-                                   : (pickedSite.map { "Place order for \(Fmt.plural(qty, "chip")) at \($0.name) (\(Fmt.money(total)))." } ?? "Pick a compatible site to order."))
+                        .help(over
+                              ? (pickedSite.map { "Quantity exceeds the limit at \($0.name): \(buyBlock(a, site: $0, s))." }
+                                 ?? "No compatible site — lease a colocation cage or build a compatible datacenter on Sites & Power.")
+                              : (pickedSite.map { "Place order for \(Fmt.plural(qty, "chip")) at \($0.name) (\(Fmt.money(total)))." }
+                                 ?? "No compatible site."))
                     }
                     if a.liquid { Label("Needs a liquid-cooled colocation cage or datacenter.", systemImage: "drop.fill").font(.caption).foregroundStyle(.blue) }
                 }
@@ -915,6 +1088,7 @@ struct AcceleratorDetail: View {
     /// Effective max chips orderable for `site`, using `Economy.siteCapacityKW` so garage 4 → 16 kW upgrades apply immediately.
     private func siteMaxOrder(_ a: Accelerator, site: Site, _ s: GameState) -> Int {
         guard let unit = Economy.price(a, s), unit > 0 else { return 0 }
+        if a.tdpW > site.maxChipTDP || (a.liquid && !site.cooling.supportsLiquidChips) { return 0 }
         let freeKW = max(0, Economy.siteCapacityKW(site, s) - Economy.siteLoadKW(s, site.id))
         var n = min(Double(Economy.allocationLimit(a, s)), max(0, s.cash) / unit, freeKW / max(0.001, Economy.chipKW(a)))
         if AlienFab.isAlienChip(a.id) { n = min(n, Double(min(AlienFab.maxOrder(s), AlienFab.backlogRoom(s)))) }
@@ -923,9 +1097,9 @@ struct AcceleratorDetail: View {
         return Int(n) / step * step
     }
 
-    /// 3.9: Buy is off when the quantity is over what you can order for that site (the line above it says why).
+    /// 3.9: Buy is off when no compatible site exists or the quantity is over what you can order for that site.
     private func buyOver(_ a: Accelerator, _ s: GameState) -> Bool {
-        guard let site = buySite(a, s) else { return false }
+        guard let site = buySite(a, s) else { return true }
         return qty > siteMaxOrder(a, site: site, s)
     }
 

@@ -265,6 +265,13 @@ struct ToolbarSnapshot: Equatable {
     }
 }
 
+/// Isolated observable scroll state so screens that don't read it incur zero invalidation during scrolling.
+@MainActor
+@Observable
+final class ScrollActivity {
+    var isScrolling = false
+}
+
 @MainActor
 @Observable
 final class GameStore {
@@ -333,13 +340,19 @@ final class GameStore {
     @ObservationIgnored private var lastAutosave = ""
     /// Expensive intelligence is at most 750 ms old during unattended playback (1 s on Turbo), never stale after a player action.
     @ObservationIgnored private var lastIntelligenceRefresh: TimeInterval = -.infinity
-    /// Coalesce background simulation publishes during active NSScrollView gestures and brief tab transitions so scrolling stays silky at 120 Hz.
+    /// Coalesce background simulation publishes during active scroll gestures and brief tab transitions so scrolling stays silky at 120 Hz.
+    @ObservationIgnored let scrollActivity = ScrollActivity()
     @ObservationIgnored private var scrollObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var liveScrollDepth = 0
-    @ObservationIgnored private var liveScrollGuard: DispatchWorkItem?
+    @ObservationIgnored private var scrollPhaseActive = false
+    @ObservationIgnored private var lastScrollMovement: TimeInterval = -.infinity
+    @ObservationIgnored private var scrollSafetyWork: DispatchWorkItem?
+    @ObservationIgnored private var pendingFlushWork: DispatchWorkItem?
     @ObservationIgnored private var deferTicksUntil: TimeInterval = 0
     @ObservationIgnored private var pendingTickState: GameState?
     @ObservationIgnored private var pendingTickStartMonth: YM?
+
+    private var isScrollDeferred: Bool { liveScrollDepth > 0 || scrollPhaseActive }
 
     private static let prewarmHeroes: [(String, ImageLibrary.Size)] = [
         ("hpc_marenostrum5", .banner), ("supercomputer", .banner), ("hyperscale_campus", .banner),
@@ -360,28 +373,74 @@ final class GameStore {
     }
 
     deinit {
-        liveScrollGuard?.cancel()
+        scrollSafetyWork?.cancel()
+        pendingFlushWork?.cancel()
         for o in scrollObservers { NotificationCenter.default.removeObserver(o) }
+    }
+
+    private func updateScrollActivity() {
+        let active = isScrollDeferred
+        if scrollActivity.isScrolling != active {
+            scrollActivity.isScrolling = active
+        }
+    }
+
+    private func scheduleScrollSafety(after delay: TimeInterval) {
+        scrollSafetyWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let sinceMove = ProcessInfo.processInfo.systemUptime - self.lastScrollMovement
+                if sinceMove < 0.35 {
+                    self.scheduleScrollSafety(after: 1.5)
+                    return
+                }
+                self.liveScrollDepth = 0
+                self.scrollPhaseActive = false
+                self.scrollSafetyWork = nil
+                self.updateScrollActivity()
+                self.flushPendingTick()
+            }
+        }
+        scrollSafetyWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    func setScrollActive(_ active: Bool) {
+        if active {
+            scrollPhaseActive = true
+            lastScrollMovement = ProcessInfo.processInfo.systemUptime
+            scheduleScrollSafety(after: 4.0)
+        } else {
+            scrollPhaseActive = false
+            liveScrollDepth = 0
+            scrollSafetyWork?.cancel()
+            scrollSafetyWork = nil
+            flushPendingTick()
+        }
+        updateScrollActivity()
+    }
+
+    func noteScrollMovement() {
+        lastScrollMovement = ProcessInfo.processInfo.systemUptime
+        if isScrollDeferred && scrollSafetyWork == nil {
+            scheduleScrollSafety(after: 4.0)
+        }
     }
 
     private func beginLiveScroll() {
         liveScrollDepth += 1
-        liveScrollGuard?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                self?.liveScrollDepth = 0
-                self?.flushPendingTick()
-            }
-        }
-        liveScrollGuard = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85, execute: work)
+        lastScrollMovement = ProcessInfo.processInfo.systemUptime
+        scheduleScrollSafety(after: 4.0)
+        updateScrollActivity()
     }
 
     private func endLiveScroll() {
         liveScrollDepth = max(0, liveScrollDepth - 1)
-        if liveScrollDepth == 0 {
-            liveScrollGuard?.cancel()
-            liveScrollGuard = nil
+        if liveScrollDepth == 0 && !scrollPhaseActive {
+            scrollSafetyWork?.cancel()
+            scrollSafetyWork = nil
+            updateScrollActivity()
             flushPendingTick()
         }
     }
@@ -392,8 +451,27 @@ final class GameStore {
         if target > deferTicksUntil { deferTicksUntil = target }
     }
 
-    private func flushPendingTick() {
+    private func flushPendingTick(force: Bool = false) {
         guard let s = pendingTickState else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if !force && now < deferTicksUntil {
+            pendingFlushWork?.cancel()
+            let delay = max(0.02, deferTicksUntil - now + 0.02)
+            let work = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.pendingFlushWork = nil
+                    if !self.isScrollDeferred {
+                        self.flushPendingTick()
+                    }
+                }
+            }
+            pendingFlushWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            return
+        }
+        pendingFlushWork?.cancel()
+        pendingFlushWork = nil
         let startMonth = pendingTickStartMonth ?? s.date.ym
         pendingTickState = nil
         pendingTickStartMonth = nil
@@ -440,7 +518,17 @@ final class GameStore {
         let nowUrgent = nowOver ? nil : s.decisions.first(where: Alerts.isUrgent)?.id
         if urgentDecisionID != nowUrgent { urgentDecisionID = nowUrgent }
         let newSidebar = SidebarSnapshot.make(s)
-        if sidebar != newSidebar { sidebar = newSidebar }
+        if sidebar != newSidebar {
+            if sidebar.activeRunName == newSidebar.activeRunName,
+               newSidebar.activeRunPct != 0, newSidebar.activeRunPct != 100,
+               abs(newSidebar.activeRunPct - sidebar.activeRunPct) < 2 {
+                var copy = newSidebar
+                copy.activeRunPct = sidebar.activeRunPct
+                if sidebar != copy { sidebar = copy }
+            } else {
+                sidebar = newSidebar
+            }
+        }
         let newToolbar = ToolbarSnapshot.make(s, derived: derived)
         if toolbar != newToolbar { toolbar = newToolbar }
         var newBanners: [GameAlert] = []
@@ -505,7 +593,7 @@ final class GameStore {
     }
 
     func quitToMenu() {
-        flushPendingTick()
+        flushPendingTick(force: true)
         save(force: true)
         setSpeed(0)
         clearTransientUI()
@@ -518,7 +606,7 @@ final class GameStore {
 
     func setSpeed(_ s: Int) {
         let s = max(0, min(Self.speeds.count - 1, s))
-        if s == 0 { flushPendingTick() }
+        if s == 0 { flushPendingTick(force: true) }
         speed = s
         if s > 0 { pauseReason = nil }
         timer?.invalidate()
@@ -574,7 +662,7 @@ final class GameStore {
         }
         let urgent = s.decisions.contains(where: Alerts.isUrgent)
         let stop = s.gameOver != nil || urgent || reason != nil || finished != nil
-        let deferring = liveScrollDepth > 0 || ProcessInfo.processInfo.systemUptime < deferTicksUntil
+        let deferring = isScrollDeferred || ProcessInfo.processInfo.systemUptime < deferTicksUntil
         if !stop && deferring {
             pendingTickState = s
             pendingTickStartMonth = startMonth
@@ -601,7 +689,7 @@ final class GameStore {
 
     /// Advance exactly one day (for the "step" button).
     func step() {
-        flushPendingTick()
+        flushPendingTick(force: true)
         guard state != nil else { return }
         Sim.advanceDay(&state!)
         state!.pauseRequested = false
@@ -651,7 +739,7 @@ final class GameStore {
 
     @discardableResult
     func act(_ success: String? = nil, _ action: (inout GameState) -> String?) -> Bool {
-        flushPendingTick()
+        flushPendingTick(force: true)
         guard state != nil else { return false }
         if let err = StableID.drawing({ action(&state!) }) {
             show(err, error: true)
@@ -663,7 +751,7 @@ final class GameStore {
     }
 
     func mutate(_ action: (inout GameState) -> Void) {
-        flushPendingTick()
+        flushPendingTick(force: true)
         guard state != nil else { return }
         StableID.drawing { action(&state!) }
         refreshDerived()
@@ -672,7 +760,7 @@ final class GameStore {
     /// Lightweight mutation for pure UI/read-tracking flags (`unreadNews`, `dismissAlert`, `lastLook`, `markBriefingSeen`).
     /// Updates chrome snapshots without rebuilding the leaderboard, rival watch or advisor.
     func mutateUI(_ action: (inout GameState) -> Void) {
-        flushPendingTick()
+        flushPendingTick(force: true)
         guard state != nil else { return }
         StableID.drawing { action(&state!) }
         lastState = state
@@ -787,7 +875,7 @@ final class GameStore {
 
     /// Encodes and writes on a background queue so saving never stalls the UI.
     func save(force: Bool = false, announce: Bool = false) {
-        flushPendingTick()
+        flushPendingTick(force: true)
         guard var s = state, let url = currentSaveURL else { return }
         s.idStream = StableID.current
         if !force && Date().timeIntervalSince(lastSave) < 12 { return }
@@ -805,7 +893,7 @@ final class GameStore {
 
     /// Writes the save before returning: used when quitting or relaunching for an update.
     func saveNow() {
-        flushPendingTick()
+        flushPendingTick(force: true)
         guard var s = state, let url = currentSaveURL else { return }
         s.idStream = StableID.current
         lastSave = Date()

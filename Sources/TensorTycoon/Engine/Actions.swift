@@ -464,6 +464,7 @@ extension GameState {
         if publishWeights && !models[i].openWeights {
             let bestOpenBefore = models.filter { $0.openWeights && $0.id != id }.map(\.c).max()
             models[i].openWeights = true
+            models[i].license = models[i].license ?? frontier.releaseLicense
             // Near-frontier weights are big news; older ones barely register, and weights no better than ones
             // you've already published don't register at all.
             var gain = models[i].c >= Macro.frontier(year) - 0.5 ? 8 * (1 + traits.openBrand) : 2

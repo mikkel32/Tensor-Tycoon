@@ -68,6 +68,7 @@ struct RunReportSheet: View {
                             ForecastVerdict(run: run, forecast: fc, model: model, index: index, set: d.indexSet)
                         }
                         LeaderboardPlacement(index: index, rivals: rivals, playerColor: Theme.logoColor(s.logoColor))
+                            .equatable()
                             .frame(height: 82)
                         if let results { domainsCard(results) }
                         HStack(alignment: .top, spacing: 16) {
@@ -689,7 +690,7 @@ private struct ReportStat: View {
 
 /// A 0–100 strip with every rival lab's best model as a tick and your model as a big marker.
 /// Labels are packed greedily into up to three rows so close scores never overlap.
-private struct LeaderboardPlacement: View {
+private struct LeaderboardPlacement: View, Equatable {
     let index: Double
     let rivals: [Leaderboard.Entry]
     let playerColor: Color

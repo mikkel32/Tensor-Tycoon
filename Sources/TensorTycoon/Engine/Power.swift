@@ -445,7 +445,7 @@ enum Power {
             // Take-or-pay: the rest is sold into the market at 70% of the local wholesale price.
             delta += left * 24 * (c.location.powerPrice * grid * 0.7 - c.priceMWh / 1000)
         }
-        delta *= billFactor(s)   // the same factors as the power bill itself (Sim.dailyCosts)
+        delta *= max(0.1, billFactor(s) * EpochEngine.powerEfficiency(s))   // the same factors as the power bill itself (Sim.dailyCosts)
         s.cash += delta
         s.month.costPower -= delta
     }

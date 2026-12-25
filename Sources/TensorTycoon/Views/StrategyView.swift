@@ -7,9 +7,14 @@ struct StrategyView: View {
 
     var body: some View {
         let s = store.game
-        let bestPerk = bestNextPerk(state: s)
+        let nearMiss = TraitSynergies.nearMiss(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit)
+        let bestPerk = bestNextPerk(state: s, nearMiss: nearMiss)
         let traitSections = TraitEffectsCard.sections(s.traits).filter { !$0.rows.isEmpty }
         let traitCount = traitSections.reduce(0) { $0 + $1.rows.count }
+        let directiveProg = (!s.isPublicProgram && !s.frontier.boardDirectiveID.isEmpty) ? Board.directiveProgress(s) : nil
+        let directiveLabels = directiveProg != nil ? Board.directiveProgressLabels(s) : nil
+        let hasActiveDirective = directiveProg != nil && directiveLabels != nil
+        let directiveOptions: [BoardDirectiveDef] = (!s.isPublicProgram && !hasActiveDirective) ? Board.directiveOptions(s) : []
         Page(title: "Strategy & Traits", subtitle: "Who your lab is: the doctrine you founded it on, your own background, the culture you build with culture points — and the board that judges you.", screen: .strategy) {
             HeroBanner(image: "sf_skyline", height: 150) {
                 HStack(alignment: .bottom) {
@@ -32,19 +37,16 @@ struct StrategyView: View {
                 }
             }
 
-            BuildSynergyCard(state: s) { branch in
+            BuildSynergyCard(state: s, nearMiss: nearMiss) { branch in
                 cultureCategory = CultureCategory.group(for: branch)
                 highlightedBranch = branch
             }
 
             if !s.isPublicProgram {
-                let hasActiveDirective = !s.frontier.boardDirectiveID.isEmpty
-                    && Board.directiveProgress(s) != nil
-                    && Board.directiveProgressLabels(s) != nil
                 if hasActiveDirective {
-                    BoardDirectiveCard(state: s)
+                    BoardDirectiveCard(state: s, prog: directiveProg, labels: directiveLabels, options: directiveOptions)
                 } else {
-                    let optionsCount = Board.directiveOptions(s).count
+                    let optionsCount = directiveOptions.count
                     let doneCount = s.frontier.boardDirectivesDone
                     let directiveSummary = optionsCount > 0
                         ? "Board directives · \(Fmt.int(doneCount)) completed · \(Fmt.int(optionsCount)) optional 90-day \(optionsCount == 1 ? "goal" : "goals")"
@@ -56,7 +58,7 @@ struct StrategyView: View {
                         accent: doneCount > 0 ? Color.green : Color.secondary,
                         initiallyExpanded: false
                     ) {
-                        BoardDirectiveCard(state: s, embedded: true)
+                        BoardDirectiveCard(state: s, embedded: true, prog: directiveProg, labels: directiveLabels, options: directiveOptions)
                     }
                 }
             }
@@ -116,7 +118,7 @@ private struct VictoryCard: View {
         let s = state
         Card {
             CardHeader("Victory paths", symbol: "flag.checkered.2.crossed", subtitle: "Five ways to win. Reach one to retire as a legend — or keep going. Legacy score \(Victory.legacyScore(s))")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 12)], spacing: 12) {
+            EqualColumns(minWidth: 230, spacing: 12, maxColumns: 5) {
                 ForEach(Victory.available(s)) { v in
                     let done = s.victories.contains(v.rawValue)
                     let p = done ? 1 : Victory.progress(v, s)
@@ -129,7 +131,7 @@ private struct VictoryCard: View {
                         }
                         Text(v.goal).font(.caption2).foregroundStyle(.secondary).lineLimit(3, reservesSpace: true)
                         Meter(value: p, tint: done ? .yellow : .accentColor, height: 6)
-                        Text("\(Int(p * 100))%").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        Text("\(Int((p * 100).rounded()))%").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                     }
                     .padding(10)
                     .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
@@ -213,8 +215,8 @@ private struct SynergyGap {
 private func synergyGap(for syn: TraitSynergy, doctrine d: LabDoctrine, background b: FounderBackground, perks: Set<String>, kit: [String]) -> SynergyGap? {
     func cpToReach(_ perkID: String) -> (branch: CultureBranch, name: String, cp: Int)? {
         guard let perk = CultureCatalog.byID[perkID] else { return nil }
-        let cp = CultureCatalog.all
-            .filter { $0.branch == perk.branch && $0.tier <= perk.tier && !perks.contains($0.id) }
+        let cp = (CultureCatalog.byBranch[perk.branch] ?? [])
+            .filter { $0.tier <= perk.tier && !perks.contains($0.id) }
             .reduce(0) { $0 + $1.cost }
         return (perk.branch, perk.name, cp)
     }
@@ -309,13 +311,13 @@ private func synergyGap(for syn: TraitSynergy, doctrine d: LabDoctrine, backgrou
 
 private struct BuildSynergyCard: View {
     let state: GameState
+    let nearMiss: [TraitSynergy]
     var onJumpToBranch: (CultureBranch) -> Void = { _ in }
 
     var body: some View {
         let s = state
         let mastered = CultureCatalog.masteredBranches(s.perks)
         let active = TraitSynergies.active(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit)
-        let nearMiss = TraitSynergies.nearMiss(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit)
 
         Card {
             CardHeader(
@@ -329,7 +331,7 @@ private struct BuildSynergyCard: View {
                 }
             }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 10)], spacing: 10) {
+            EqualColumns(minWidth: 165, spacing: 10, maxColumns: 5) {
                 BuildChip(label: "Doctrine", value: s.doctrine.title, symbol: s.doctrine.symbol, tint: .blue)
                 BuildChip(label: "Background", value: s.background.title, symbol: s.background.symbol, tint: .indigo)
                 BuildChip(
@@ -350,7 +352,7 @@ private struct BuildSynergyCard: View {
             if !active.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Active synergies").font(.caption.weight(.semibold)).foregroundStyle(Theme.good)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 10)], spacing: 10) {
+                    EqualColumns(minWidth: 260, spacing: 10, maxColumns: 4) {
                         ForEach(active) { syn in
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 6) {
@@ -375,7 +377,7 @@ private struct BuildSynergyCard: View {
             if !nearMiss.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Almost unlocked (1 step away)").font(.caption.weight(.semibold)).foregroundStyle(.orange)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 10)], spacing: 10) {
+                    EqualColumns(minWidth: 260, spacing: 10, maxColumns: 4) {
                         ForEach(nearMiss) { syn in
                             let p = syn.progress(s.doctrine, s.background, s.perks, s.kit)
                             let gap = synergyGap(for: syn, doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit)
@@ -425,10 +427,50 @@ private struct BuildSynergyCard: View {
     }
 }
 
+private struct DirectivePillsLayout: Layout {
+    var hSpacing: CGFloat = 6
+    var vSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxW = (proposal.width ?? .infinity).isFinite ? (proposal.width ?? .infinity) : .greatestFiniteMagnitude
+        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, usedW: CGFloat = 0
+        for s in subviews {
+            let sz = s.sizeThatFits(.unspecified)
+            if x > 0 && x + sz.width > maxW {
+                x = 0
+                y += rowH + vSpacing
+                rowH = 0
+            }
+            x += (x > 0 ? hSpacing : 0) + sz.width
+            usedW = max(usedW, x)
+            rowH = max(rowH, sz.height)
+        }
+        return CGSize(width: usedW, height: subviews.isEmpty ? 0 : y + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
+        for s in subviews {
+            let sz = s.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + sz.width > bounds.maxX {
+                x = bounds.minX
+                y += rowH + vSpacing
+                rowH = 0
+            }
+            s.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(sz))
+            x += sz.width + hSpacing
+            rowH = max(rowH, sz.height)
+        }
+    }
+}
+
 private struct BoardDirectiveCard: View {
     @Environment(GameStore.self) private var store
     let state: GameState
     var embedded: Bool = false
+    let prog: (current: Double, target: Double, frac: Double, daysLeft: Int)?
+    let labels: (current: String, target: String)?
+    let options: [BoardDirectiveDef]
     @State private var confirmAbandon = false
 
     var body: some View {
@@ -484,8 +526,8 @@ private struct BoardDirectiveCard: View {
     @ViewBuilder
     private func directiveContent(_ s: GameState) -> some View {
             if !s.frontier.boardDirectiveID.isEmpty,
-               let prog = Board.directiveProgress(s),
-               let labels = Board.directiveProgressLabels(s) {
+               let prog,
+               let labels {
                 let def = Board.directive(id: s.frontier.boardDirectiveID)
                 let hit = prog.frac >= 1.0
                 let urgent = !hit && prog.daysLeft <= 15
@@ -536,7 +578,7 @@ private struct BoardDirectiveCard: View {
 
                     HStack(alignment: .center, spacing: 8) {
                         if let pills = def?.rewardPills {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 6)], alignment: .leading, spacing: 6) {
+                            DirectivePillsLayout(hSpacing: 6, vSpacing: 6) {
                                 ForEach(pills, id: \.self) { label in
                                     Pill(text: label, color: .green, symbol: "gift.fill")
                                 }
@@ -558,13 +600,12 @@ private struct BoardDirectiveCard: View {
                 .background(tint.opacity(0.06), in: .rect(cornerRadius: Theme.Radius.inset))
                 .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(tint.opacity(0.32), lineWidth: 1))
             } else {
-                let options = Board.directiveOptions(s)
                 if options.isEmpty {
                     Text("No optional board directives available right now.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 265), spacing: 10, alignment: .top)], spacing: 10) {
+                    EqualColumns(minWidth: 265, spacing: 10, maxColumns: 4) {
                         ForEach(options) { def in
                             VStack(alignment: .leading, spacing: 7) {
                                 HStack(spacing: 7) {
@@ -589,7 +630,7 @@ private struct BoardDirectiveCard: View {
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
 
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 82), spacing: 4)], alignment: .leading, spacing: 4) {
+                                DirectivePillsLayout(hSpacing: 4, vSpacing: 4) {
                                     ForEach(def.rewardPills, id: \.self) { label in
                                         Pill(text: label, color: .green)
                                     }
@@ -678,12 +719,11 @@ private struct BestNextPerk {
     let completesCapstone: Bool
 }
 
-private func bestNextPerk(state s: GameState) -> BestNextPerk? {
-    let nearMiss = TraitSynergies.nearMiss(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit)
+private func bestNextPerk(state s: GameState, nearMiss: [TraitSynergy]) -> BestNextPerk? {
     let affordable: [CulturePerk] = CultureCatalog.all.filter { perk in
         guard !s.perks.contains(perk.id), s.culturePoints >= perk.cost else { return false }
         if perk.tier > 1 {
-            guard let prev = CultureCatalog.all.first(where: { $0.branch == perk.branch && $0.tier == perk.tier - 1 }),
+            guard let prev = CultureCatalog.prevPerkByID[perk.id],
                   s.perks.contains(prev.id) else {
                 return false
             }
@@ -697,7 +737,7 @@ private func bestNextPerk(state s: GameState) -> BestNextPerk? {
         let matchedSynergy = nearMiss.first { syn in
             syn.isActive(doctrine: s.doctrine, background: s.background, perks: trial, kit: s.kit)
         }
-        let branchPerks = CultureCatalog.all.filter { $0.branch == perk.branch }
+        let branchPerks = CultureCatalog.byBranch[perk.branch] ?? []
         let finishesCapstone = branchPerks.count == 5 && branchPerks.allSatisfy { trial.contains($0.id) }
 
         let reason: String
@@ -817,7 +857,7 @@ private struct CultureTree: View {
                     }
                 }
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 380), spacing: 12, alignment: .top)], spacing: 12) {
+                EqualColumns(minWidth: 220, spacing: 12, maxColumns: 3) {
                     ForEach(category.branches) { branch in
                         CultureBranchColumn(
                             branch: branch,
@@ -900,7 +940,7 @@ private struct CultureBranchColumn: View {
 
     var body: some View {
         let s = state
-        let branchPerks = CultureCatalog.all.filter { $0.branch == branch }
+        let branchPerks = CultureCatalog.byBranch[branch] ?? []
         let ownedCount = branchPerks.filter { s.perks.contains($0.id) }.count
         let spent = CultureCatalog.branchSpent(branch, perks: s.perks)
         let branchRefund = CultureCatalog.branchRespecRefund(branch, perks: s.perks)
@@ -968,7 +1008,7 @@ private struct PerkTile: View {
     var body: some View {
         let s = state
         let owned = s.perks.contains(perk.id)
-        let prev = CultureCatalog.all.first { $0.branch == perk.branch && $0.tier == perk.tier - 1 }
+        let prev = CultureCatalog.prevPerkByID[perk.id]
         let unlocked = prev.map { s.perks.contains($0.id) } ?? true
         let affordable = s.culturePoints >= perk.cost
         let canDrop = owned && CultureCatalog.canRespec(perk, perks: s.perks)
@@ -1071,7 +1111,7 @@ private struct TraitEffectsCard: View {
             if sections.isEmpty {
                 Text("No active trait modifiers yet.").font(.caption).foregroundStyle(.secondary)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 14, alignment: .top)], spacing: 14) {
+                EqualColumns(minWidth: 270, spacing: 14, maxColumns: 4) {
                     ForEach(sections) { section in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 6) {

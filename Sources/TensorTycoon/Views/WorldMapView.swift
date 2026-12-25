@@ -192,7 +192,7 @@ struct MapCamera: Equatable {
 }
 
 /// Miller cylindrical projection: like Mercator in the tropics, with the high latitudes tamed.
-struct MapProjection {
+struct MapProjection: Equatable {
     let size: CGSize
     let zoom: Double
     let center: GeoPoint
@@ -371,6 +371,7 @@ private struct MapChip: View {
 
 /// Sizes the map to its natural shape and hosts the replay clock.
 private struct MapStageHost: View {
+    @Environment(GameStore.self) private var store
     let snap: MapSnapshot
     let layers: Set<MapLayer>
     let flows: Bool
@@ -403,7 +404,7 @@ private struct MapStageHost: View {
             .overlay {
                 if resolvedSize.width > 1 && resolvedSize.height > 1 {
                     if let replayStart {
-                        TimelineView(.animation) { tl in
+                        TimelineView(.animation(paused: store.scrollActivity.isScrolling)) { tl in
                             let t = min(1, tl.date.timeIntervalSince(replayStart) / WorldMapView.replaySeconds)
                             let eased = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
                             stage(resolvedSize, replay: start.addingTimeInterval(now.timeIntervalSince(start) * eased))
@@ -463,8 +464,10 @@ private struct MapStage: View, Animatable {
             Rectangle().fill(MapPalette.ocean(dark))
             MapBaseLayer(size: size, zoom: zoom, lon: lon, lat: lat, dark: dark, tints: tints)
                 .equatable()
-            MapMotionLayer(proj: proj, flows: flows ? visibleFlows : [], zones: zones ? snap.zones : [], placed: placed, calm: calm, dark: dark)
+            MapMotionLayer(proj: proj, flows: flows ? visibleFlows : [], zones: zones ? snap.zones : [], placed: placed, calm: calm, paused: store.scrollActivity.isScrolling, dark: dark)
+                .equatable()
             MapLeaders(placed: placed, dark: dark)
+                .equatable()
             ForEach(placed, id: \.pin.id) { item in
                 MapPinView(pin: item.pin, radius: item.radius, isNew: isNew(item.pin), selected: $selected, company: company,
                            pop: popScale(item.pin), dark: dark)
@@ -576,7 +579,109 @@ private struct MapStage: View, Animatable {
 
 // MARK: - Layers
 
-/// The land as dots, the graticule and the export-control tint. Equatable so the daily tick doesn't redraw it.
+/// Caches rasterized base-map dot layers by `(camera, theme, size, tints, scale)` so panning/daily ticks don't redraw 5–7K dots every frame.
+@MainActor
+private enum MapBaseRasterCache {
+    struct Key: Hashable {
+        let width: CGFloat
+        let height: CGFloat
+        let scale: CGFloat
+        let zoom: Double
+        let lon: Double
+        let lat: Double
+        let dark: Bool
+        let tints: [Color?]
+    }
+
+    private static var cache: [Key: CGImage] = [:]
+    private static var order: [Key] = []
+    private static let maxEntries = 8
+
+    static func image(size: CGSize, zoom: Double, lon: Double, lat: Double, dark: Bool, tints: [Color?], scale: CGFloat, env: EnvironmentValues) -> CGImage? {
+        let clampedScale = max(1, min(3, scale))
+        let w = size.width.rounded(.up)
+        let h = size.height.rounded(.up)
+        guard w >= 1, h >= 1 else { return nil }
+        let key = Key(width: w, height: h, scale: clampedScale, zoom: zoom, lon: lon, lat: lat, dark: dark, tints: tints)
+        if let hit = cache[key] { return hit }
+        guard let rendered = render(size: CGSize(width: w, height: h), zoom: zoom, lon: lon, lat: lat, dark: dark, tints: tints, scale: clampedScale, env: env) else {
+            return nil
+        }
+        cache[key] = rendered
+        order.removeAll { $0 == key }
+        order.append(key)
+        while order.count > maxEntries {
+            let evicted = order.removeFirst()
+            cache.removeValue(forKey: evicted)
+        }
+        return rendered
+    }
+
+    private static func render(size: CGSize, zoom: Double, lon: Double, lat: Double, dark: Bool, tints: [Color?], scale: CGFloat, env: EnvironmentValues) -> CGImage? {
+        let pxW = max(1, Int((size.width * scale).rounded(.up)))
+        let pxH = max(1, Int((size.height * scale).rounded(.up)))
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: pxW,
+            height: pxH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+        ctx.translateBy(x: 0, y: CGFloat(pxH))
+        ctx.scaleBy(x: scale, y: -scale)
+
+        let proj = MapProjection(size: size, zoom: zoom, center: GeoPoint(lon, lat))
+        // Graticule every 30°.
+        var grid = Path()
+        for lonLine in stride(from: -150.0, through: 180, by: 30) {
+            grid.move(to: proj.point(GeoPoint(lonLine, WorldMapGeo.latRange.lowerBound)))
+            grid.addLine(to: proj.point(GeoPoint(lonLine, WorldMapGeo.latRange.upperBound)))
+        }
+        for latLine in stride(from: -30.0, through: 60, by: 30) {
+            grid.move(to: proj.point(GeoPoint(WorldMapGeo.lonRange.lowerBound, latLine)))
+            grid.addLine(to: proj.point(GeoPoint(WorldMapGeo.lonRange.upperBound, latLine)))
+        }
+        ctx.saveGState()
+        ctx.setStrokeColor(MapPalette.grid(dark).resolve(in: env).cgColor)
+        ctx.setLineWidth(0.6)
+        ctx.setLineDash(phase: 0, lengths: [2, 4])
+        ctx.addPath(grid.cgPath)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        // Dots, batched by colour.
+        let r = max(0.7, min(3, proj.dotPitch * 0.34))
+        let view = CGRect(origin: .zero, size: size).insetBy(dx: -8, dy: -8)
+        var plain = Path()
+        var tinted = Array(repeating: Path(), count: tints.count)
+        for d in WorldMapGeo.dots {
+            let p = proj.point(d.point)
+            guard view.contains(p) else { continue }
+            let rect = CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)
+            if d.region >= 0, Int(d.region) < tints.count, tints[Int(d.region)] != nil {
+                tinted[Int(d.region)].addEllipse(in: rect)
+            } else {
+                plain.addEllipse(in: rect)
+            }
+        }
+        ctx.setFillColor(MapPalette.land(dark).resolve(in: env).cgColor)
+        ctx.addPath(plain.cgPath)
+        ctx.fillPath()
+        for (i, path) in tinted.enumerated() {
+            if let c = tints[i] {
+                ctx.setFillColor(c.resolve(in: env).cgColor)
+                ctx.addPath(path.cgPath)
+                ctx.fillPath()
+            }
+        }
+        return ctx.makeImage()
+    }
+}
+
+/// The land as dots, the graticule and the export-control tint. Rasterized once per `(camera, theme, size, tints)`.
 private struct MapBaseLayer: View, Equatable {
     let size: CGSize
     let zoom: Double
@@ -585,37 +690,20 @@ private struct MapBaseLayer: View, Equatable {
     let dark: Bool
     let tints: [Color?]
 
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.self) private var env
+
     var body: some View {
-        Canvas { ctx, _ in
-            let proj = MapProjection(size: size, zoom: zoom, center: GeoPoint(lon, lat))
-            // Graticule every 30°.
-            var grid = Path()
-            for lonLine in stride(from: -150.0, through: 180, by: 30) {
-                grid.move(to: proj.point(GeoPoint(lonLine, WorldMapGeo.latRange.lowerBound)))
-                grid.addLine(to: proj.point(GeoPoint(lonLine, WorldMapGeo.latRange.upperBound)))
+        let scale = max(1, min(3, displayScale))
+        Group {
+            if let cg = MapBaseRasterCache.image(size: size, zoom: zoom, lon: lon, lat: lat, dark: dark, tints: tints, scale: scale, env: env) {
+                Image(decorative: cg, scale: scale, orientation: .up)
+                    .resizable()
+                    .interpolation(.medium)
+                    .frame(width: size.width, height: size.height)
+            } else {
+                Color.clear.frame(width: size.width, height: size.height)
             }
-            for latLine in stride(from: -30.0, through: 60, by: 30) {
-                grid.move(to: proj.point(GeoPoint(WorldMapGeo.lonRange.lowerBound, latLine)))
-                grid.addLine(to: proj.point(GeoPoint(WorldMapGeo.lonRange.upperBound, latLine)))
-            }
-            ctx.stroke(grid, with: .color(MapPalette.grid(dark)), style: StrokeStyle(lineWidth: 0.6, dash: [2, 4]))
-            // Dots, batched by colour.
-            let r = max(0.7, min(3, proj.dotPitch * 0.34))
-            let view = CGRect(origin: .zero, size: size).insetBy(dx: -8, dy: -8)
-            var plain = Path()
-            var tinted = Array(repeating: Path(), count: tints.count)
-            for d in WorldMapGeo.dots {
-                let p = proj.point(d.point)
-                guard view.contains(p) else { continue }
-                let rect = CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)
-                if d.region >= 0, Int(d.region) < tints.count, tints[Int(d.region)] != nil {
-                    tinted[Int(d.region)].addEllipse(in: rect)
-                } else {
-                    plain.addEllipse(in: rect)
-                }
-            }
-            ctx.fill(plain, with: .color(MapPalette.land(dark)))
-            for (i, path) in tinted.enumerated() { if let c = tints[i] { ctx.fill(path, with: .color(c)) } }
         }
         .allowsHitTesting(false)
     }
@@ -625,19 +713,43 @@ private struct MapBaseLayer: View, Equatable {
     }
 }
 
-/// Flows, pulses and export-control arrows, redrawn every frame while anything moves.
-private struct MapMotionLayer: View {
+/// Flows, pulses and export-control arrows, redrawn every frame while anything moves (paused during scrolling).
+private struct MapMotionLayer: View, Equatable {
     let proj: MapProjection
     let flows: [MapFlow]
     let zones: [MapZone]
     let placed: [MapLayout.Placed]
     let calm: Bool
+    let paused: Bool
     let dark: Bool
+
+    static func == (a: MapMotionLayer, b: MapMotionLayer) -> Bool {
+        guard a.proj == b.proj && a.calm == b.calm && a.paused == b.paused && a.dark == b.dark
+                && a.flows.count == b.flows.count && a.zones.count == b.zones.count && a.placed.count == b.placed.count else {
+            return false
+        }
+        for (x, y) in zip(a.flows, b.flows) {
+            if x.id != y.id || x.kind != y.kind || x.from != y.from || x.to != y.to || x.tone != y.tone || x.weight != y.weight {
+                return false
+            }
+        }
+        for (x, y) in zip(a.zones, b.zones) {
+            if x.region != y.region || x.level != y.level || x.targets != y.targets || x.hitsYou != y.hitsYou {
+                return false
+            }
+        }
+        for (x, y) in zip(a.placed, b.placed) {
+            if x.pin.id != y.pin.id || x.pin.building != y.pin.building || x.pin.kind != y.pin.kind || x.pin.tone != y.pin.tone || x.origin != y.origin || x.at != y.at || x.radius != y.radius {
+                return false
+            }
+        }
+        return true
+    }
 
     var body: some View {
         let pulsing = placed.filter { $0.pin.building || $0.pin.kind == .rivalRun || $0.pin.kind == .alienFab || $0.pin.kind == .hq }
         let hasZones = zones.contains { !$0.targets.isEmpty }
-        let idle = calm || (flows.isEmpty && !hasZones && pulsing.isEmpty)
+        let idle = calm || paused || (flows.isEmpty && !hasZones && pulsing.isEmpty)
         TimelineView(.animation(minimumInterval: 1 / 20, paused: idle)) { tl in
             let t = idle ? 0.35 : tl.date.timeIntervalSinceReferenceDate
             Canvas { ctx, _ in
@@ -726,9 +838,17 @@ private struct MapMotionLayer: View {
 }
 
 /// Thin lines from pins nudged apart (a crowded city) back to where they really are.
-private struct MapLeaders: View {
+private struct MapLeaders: View, Equatable {
     let placed: [MapLayout.Placed]
     let dark: Bool
+
+    static func == (a: MapLeaders, b: MapLeaders) -> Bool {
+        guard a.dark == b.dark && a.placed.count == b.placed.count else { return false }
+        for (x, y) in zip(a.placed, b.placed) {
+            if x.pin.id != y.pin.id || x.origin != y.origin || x.at != y.at || x.moved != y.moved { return false }
+        }
+        return true
+    }
 
     var body: some View {
         Canvas { ctx, _ in
@@ -842,7 +962,7 @@ private struct MapPinView: View {
             .opacity(pin.active ? 1 : (pin.id == "foundry:euro_fab" ? 0.8 : 0.55))
         }
         .buttonStyle(.plain)
-        .onHover { h in withAnimation(.snappy(duration: 0.15)) { hover = h } }
+        .onHover { h in hover = h }
         .help("\(pin.title) — \(pin.subtitle)")
         .popover(isPresented: Binding(get: { isSel }, set: { if !$0 && selected == pin.id { selected = nil } }), arrowEdge: .bottom) {
             MapPinDetail(pin: pin, isNew: isNew) { selected = nil }

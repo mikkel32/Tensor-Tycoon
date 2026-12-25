@@ -474,6 +474,25 @@ private func siliconDraftVerdict(spec: Semis.Spec, ref: Accelerator, state: Game
     return (label: "vs. \(ref.name):", delta: delta, positive: positive, detail: detail)
 }
 
+private struct ComparisonBarCanvas: View, Equatable {
+    let ratio: Double
+    let color: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
+            ctx.fill(track, with: .color(Color.primary.opacity(0.08)))
+            // Reference marker at 1.0× (scale 0...2.5×)
+            let refX = size.width * CGFloat(1.0 / 2.5)
+            let fillFrac = clamp(ratio / 2.5, 0.02, 1.0)
+            let bar = Path(roundedRect: CGRect(x: 0, y: 0, width: size.width * CGFloat(fillFrac), height: size.height), cornerRadius: size.height / 2)
+            ctx.fill(bar, with: .color(ratio >= 1.0 ? color : Color.orange))
+            ctx.fill(Path(CGRect(x: refX - 0.75, y: 0, width: 1.5, height: size.height)), with: .color(.primary.opacity(0.45)))
+        }
+        .frame(height: 8)
+    }
+}
+
 struct ChipComparisonBars: View {
     let spec: Semis.Spec
     let ref: Accelerator
@@ -511,17 +530,8 @@ struct ChipComparisonBars: View {
             ForEach(rows, id: \.0) { label, ratio, val, color in
                 HStack(spacing: 8) {
                     Text(label).font(.caption2).foregroundStyle(.secondary).frame(width: 62, alignment: .leading)
-                    Canvas { ctx, size in
-                        let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
-                        ctx.fill(track, with: .color(Color.primary.opacity(0.08)))
-                        // Reference marker at 1.0× (scale 0...2.5×)
-                        let refX = size.width * CGFloat(1.0 / 2.5)
-                        let fillFrac = clamp(ratio / 2.5, 0.02, 1.0)
-                        let bar = Path(roundedRect: CGRect(x: 0, y: 0, width: size.width * CGFloat(fillFrac), height: size.height), cornerRadius: size.height / 2)
-                        ctx.fill(bar, with: .color(ratio >= 1.0 ? color : Color.orange))
-                        ctx.fill(Path(CGRect(x: refX - 0.75, y: 0, width: 1.5, height: size.height)), with: .color(.primary.opacity(0.45)))
-                    }
-                    .frame(height: 8)
+                    ComparisonBarCanvas(ratio: ratio, color: color)
+                        .equatable()
                     Text("\(Fmt.trim(ratio, 2))×").font(.caption2.weight(.semibold).monospacedDigit())
                         .foregroundStyle(ratio >= 1.0 ? color : Color.orange)
                         .frame(width: 40, alignment: .trailing)

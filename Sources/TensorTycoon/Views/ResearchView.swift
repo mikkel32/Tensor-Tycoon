@@ -11,7 +11,8 @@ struct ResearchView: View {
     var body: some View {
         @Bindable var store = store
         let s = store.game
-        let rate = ResearchLab.totalDailyRP(s, store.derived.bonuses)
+        let bd = Sim.researchBreakdown(s, store.derived.bonuses)
+        let rate = bd.grandTotal
         let qRate = ResearchLab.queueRate(s, total: rate)
         let core = ResearchCatalog.core + ResearchCatalog.lateGame + ResearchCatalog.capabilityTech
         let doneCount = core.filter { s.researched.contains($0.id) }.count
@@ -19,9 +20,21 @@ struct ResearchView: View {
         let exoticOwned = s.exoticOwned.count
         let exoticDone = s.exoticOwned.filter { s.researched.contains($0) }.count
         let gymsCount = s.rlGyms.levels.count
-        let topRec = ResearchLab.recommendations(s, limit: 1).first
+        let recs = ResearchLab.recommendations(s, limit: 3)
+        let topRec = recs.first
+        let runnerUpRecs = Array(recs.dropFirst())
         let masteries = ResearchCatalog.categoryMastery(s.researched)
-        let globalMasteryBonus = ResearchCatalog.globalMasteryRPBonus(s.researched)
+        let globalMasteryBonus: Double = {
+            let catBonus = masteries.reduce(0.0) { $0 + $1.rpBonus }
+            let count = masteries.reduce(0) { $0 + $1.done }
+            let milestone: Double
+            if count >= 150 { milestone = 0.08 }
+            else if count >= 100 { milestone = 0.06 }
+            else if count >= 50 { milestone = 0.04 }
+            else if count >= 25 { milestone = 0.02 }
+            else { milestone = 0.0 }
+            return min(0.50, catBonus + milestone)
+        }()
         let maxedMasteries = masteries.filter { $0.nextThreshold == nil }.count
         let masterySummary: String = {
             var parts: [String] = [
@@ -35,8 +48,11 @@ struct ResearchView: View {
         }()
         let activePartner = ResearchLab.activeAcademicPartner(s)
         let partnerDays = ResearchLab.academicDaysLeft(s)
-        let readyBounties = ResearchLab.availableBounties(s).count
-        let cohesionPct = Int((ResearchLab.cohesionBonus(s) * 100).rounded())
+        let bounties = ResearchLab.availableBounties(s)
+        let readyBounties = bounties.count
+        let cohesion = ResearchLab.cohesionBonus(s)
+        let cohesionTraits = ResearchLab.distinctCohesionTraits(s)
+        let cohesionPct = Int((cohesion * 100).rounded())
         let collabSummary: String = {
             var parts: [String] = [
                 activePartner.map { "\($0.shortName) active (\(partnerDays)d)" } ?? "No active partner",
@@ -71,7 +87,7 @@ struct ResearchView: View {
                         }
                         .buttonStyle(.plain)
                         .help("Open unique breakthroughs and frontier programmes")
-                        if s.year >= 2027.2 {
+                        if s.year >= ResearchLab.lateDirectorYear {
                             let openProgs = FrontierProgram.all.filter { $0.isOpen(s) }.count
                             Button { store.researchTab = .breakthroughs } label: {
                                 Pill(text: "Frontier: \(openProgs)/\(FrontierProgram.all.count) open · L\(s.programLevelsTotal)", color: Color.pink, symbol: "infinity")
@@ -90,16 +106,16 @@ struct ResearchView: View {
                     }
                 }
                 HStack(alignment: .top, spacing: Theme.gap) {
-                    QueueCard(state: s, rate: rate)
+                    QueueCard(state: s, rate: rate, runnerUpRecs: runnerUpRecs)
                         .frame(maxWidth: .infinity)
-                    CapacityCard(state: s, rate: rate)
+                    CapacityCard(state: s, rate: rate, bd: bd, cohesion: cohesion, cohesionTraits: cohesionTraits, activePartner: activePartner)
                         .frame(minWidth: 320, idealWidth: 380, maxWidth: 400)
                 }
                 CalmDisclosure("Category mastery", symbol: "rosette", summary: masterySummary, accent: Color.purple) {
-                    CategoryMasteryStrip(state: s, embedded: true)
+                    CategoryMasteryStrip(state: s, masteries: masteries, globalBonus: globalMasteryBonus, embedded: true)
                 }
                 CalmDisclosure("Collabs & bounties", symbol: "building.columns.fill", summary: collabSummary, accent: Color.teal) {
-                    LabCollabAndBountiesCard(state: s, embedded: true)
+                    LabCollabAndBountiesCard(state: s, bd: bd, active: activePartner, daysLeft: partnerDays, cohesion: cohesion, cohesionTraits: cohesionTraits, bounties: bounties, embedded: true)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -150,13 +166,15 @@ struct ResearchView: View {
                 }
 
                 if treeMode != "grid" {
-                    TechTreeView(state: s)
+                    TechTreeView(state: s, hoistedTotalRP: rate, hoistedBestRec: topRec, hoistedMasteries: masteries, hasHoistedInputs: true)
                 } else {
+                    let grouped = Dictionary(grouping: core.filter { item in
+                        item.category != .exotic && (filter == nil || filter == item.category)
+                            && (!hideDone || !s.researched.contains(item.id))
+                            && (q.isEmpty || item.name.lowercased().contains(q) || item.blurb.lowercased().contains(q))
+                    }, by: \.category)
                     let matchingCats = ResearchCategory.allCases.filter { cat in
-                        cat != .exotic && (filter == nil || filter == cat) && core.contains { item in
-                            item.category == cat && (!hideDone || !s.researched.contains(item.id))
-                                && (q.isEmpty || item.name.lowercased().contains(q) || item.blurb.lowercased().contains(q))
-                        }
+                        cat != .exotic && !(grouped[cat]?.isEmpty ?? true)
                     }
                     if matchingCats.isEmpty {
                         Card {
@@ -177,10 +195,7 @@ struct ResearchView: View {
                         }
                     } else {
                         ForEach(matchingCats) { cat in
-                            let items = core.filter { item in
-                                item.category == cat && (!hideDone || !s.researched.contains(item.id))
-                                    && (q.isEmpty || item.name.lowercased().contains(q) || item.blurb.lowercased().contains(q))
-                            }.sorted { $0.year < $1.year }
+                            let items = (grouped[cat] ?? []).sorted { $0.year < $1.year }
                             VStack(alignment: .leading, spacing: 10) {
                                 Label(cat.rawValue, systemImage: cat.symbol).font(.title3.weight(.semibold))
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 290), spacing: 12, alignment: .top)], spacing: 12) {
@@ -262,7 +277,7 @@ private struct SignatureCard: View {
                 HStack(alignment: .top, spacing: 20) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Working for you now").font(.caption.weight(.semibold))
-                        ForEach(sig.perLevel.map { ResearchCatalog.describe($0, r: Double(level)) }, id: \.self) { line in
+                        ForEach(Array(sig.perLevel.map { ResearchCatalog.describe($0, r: Double(level)) }.enumerated()), id: \.offset) { _, line in
                             Label(line, systemImage: "arrow.up.right").font(.caption).foregroundStyle(.green)
                         }
                         if !maxed {
@@ -301,6 +316,9 @@ private struct SignatureCard: View {
                 guard !loaded else { return }
                 loaded = true
                 share = s.signatureShare
+            }
+            .onChange(of: s.signatureShare) { _, newValue in
+                share = newValue
             }
         } else {
             SignatureChooser()
@@ -381,7 +399,8 @@ private struct RecommendedNextSpotlight: View {
     var body: some View {
         let item = ResearchCatalog.byID[rec.id]
         let speedMult = item.map { ResearchLab.itemSpeedMultiplier(state, $0) } ?? 1.0
-        let eta: Double? = queueRate > 0.01 ? (rec.cost / queueRate) : rec.days
+        let remainingNeed = max(0, ResearchLab.entryNeed(state, rec.id))
+        let eta: Double? = queueRate > 0.01 ? (remainingNeed / queueRate) : rec.days
         let canInspect = item != nil && !(item?.isExotic ?? false)
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: rec.category?.symbol ?? "sparkles")
@@ -419,7 +438,7 @@ private struct RecommendedNextSpotlight: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(Color.secondary)
                         .lineLimit(1)
-                    Pill(text: eta.map { "ETA \(Fmt.days($0))" } ?? "\(Fmt.count(rec.cost)) RP",
+                    Pill(text: eta.map { "ETA \(Fmt.days($0))" } ?? "\(Fmt.count(remainingNeed)) RP",
                          color: Color.blue, symbol: "clock")
                     Pill(text: "×\(Fmt.trim(speedMult, 2)) speed",
                          color: speedMult > 1.05 ? Color.teal : Color.secondary, symbol: "bolt.fill")
@@ -456,6 +475,7 @@ private struct QueueCard: View {
     @Environment(GameStore.self) private var store
     let state: GameState
     let rate: Double
+    let runnerUpRecs: [ResearchLab.Recommendation]
 
     var body: some View {
         let s = state
@@ -469,7 +489,6 @@ private struct QueueCard: View {
         if s.researchQueue.count > 1, let totalETA = ResearchLab.totalQueueETA(s, rate: qRate) {
             flow += " · Queue total: \(Fmt.days(totalETA))"
         }
-        let runnerUpRecs = Array(ResearchLab.recommendations(s, limit: 3).dropFirst())
         let sprintCost = ResearchLab.paperSprintCost(s)
         let sprintRP = ResearchLab.paperSprintRP(s)
         let sprintErr = ResearchLab.canPaperSprint(s)
@@ -748,16 +767,17 @@ private struct CapacityCard: View {
     @Environment(GameStore.self) private var store
     let state: GameState
     let rate: Double
+    let bd: ResearchBreakdown
+    let cohesion: Double
+    let cohesionTraits: [TalentTrait]
+    let activePartner: AcademicPartner?
 
     var body: some View {
         let s = state
-        let bonuses = store.derived.bonuses
-        let bd = Sim.researchBreakdown(s, bonuses)
-        let cohesion = ResearchLab.cohesionBonus(s)
-        let cohesionTraits = ResearchLab.distinctCohesionTraits(s)
+        let epochMult = EpochEngine.rpMultiplier(s)
         let corePreBonus = ((bd.founder + bd.people) * bd.computeMult * (1 + bd.bonusRP + bd.masteryRP) + bd.computeFlat)
             * bd.agility * bd.openCommunity * max(0.5, 1 + bd.traitRP) * max(0.0, 1 - bd.friction)
-        let academicPartner = ResearchLab.activeAcademicPartner(s)
+        let academicPartner = activePartner
         let academicRP = ResearchLab.academicRPBonus(s, baseRate: corePreBonus * (1.0 + cohesion))
         Card {
             CardHeader(title: "Research capacity", symbol: "brain") {
@@ -861,7 +881,16 @@ private struct CapacityCard: View {
                                 otherPF: otherPF,
                                 rpWith: { n in
                                     let pf = otherPF + Double(n) * p.accel.bf16 / 1000
-                                    return Sim.researchBreakdown(s, bonuses, computePF: pf).grandTotal
+                                    let computeRP = 4 * pow(max(0, pf), 0.45)
+                                    let computeMult = computeRP <= 30.0
+                                        ? (1.0 + computeRP / 10.0)
+                                        : (4.0 + 2.2 * log(1.0 + (computeRP - 30.0) / 30.0))
+                                    let computeFlat = computeRP * 0.2
+                                    let core = ((bd.founder + bd.people) * computeMult * (1 + bd.bonusRP + bd.masteryRP) + computeFlat)
+                                        * bd.agility * bd.openCommunity * max(0.5, 1 + bd.traitRP) * max(0.0, 1 - bd.friction)
+                                    let withCohesion = core * (1.0 + cohesion)
+                                    let acad = ResearchLab.academicRPBonus(s, baseRate: withCohesion)
+                                    return (withCohesion + acad) * epochMult * bd.foundingKitMult + bd.rsiRP + bd.swarmRP
                                 })
             }
             let capPF = Sim.researchComputeCapPF
@@ -911,11 +940,11 @@ private struct CapacityCard: View {
 
 private struct CategoryMasteryStrip: View {
     let state: GameState
+    let masteries: [CategoryMastery]
+    let globalBonus: Double
     var embedded: Bool = false
 
     var body: some View {
-        let masteries = ResearchCatalog.categoryMastery(state.researched)
-        let globalBonus = ResearchCatalog.globalMasteryRPBonus(state.researched)
         let runsRewarded = state.researchRunsRewarded
         let bodyContent = VStack(alignment: .leading, spacing: Theme.Space.m) {
             HStack(spacing: 8) {
@@ -1026,23 +1055,28 @@ private struct CategoryMasteryStrip: View {
 private struct LabCollabAndBountiesCard: View {
     @Environment(GameStore.self) private var store
     let state: GameState
+    let bd: ResearchBreakdown
+    let active: AcademicPartner?
+    let daysLeft: Int
+    let cohesion: Double
+    let cohesionTraits: [TalentTrait]
+    let bounties: [(id: String, name: String, category: ResearchCategory, cost: Double, rpReward: Double, brandReward: Double)]
     var embedded: Bool = false
 
     var body: some View {
         let s = state
-        let active = ResearchLab.activeAcademicPartner(s)
-        let daysLeft = ResearchLab.academicDaysLeft(s)
-        let cohesion = ResearchLab.cohesionBonus(s)
-        let cohesionTraits = ResearchLab.distinctCohesionTraits(s)
-        let bounties = ResearchLab.availableBounties(s)
         let targetCat = ResearchLab.activeHypothesis(s)
         let taken = Set(s.exoticOwned + s.rivalTech.values.flatMap { $0 })
         let unownedExotic = ResearchCatalog.exotic.filter { !taken.contains($0.id) && $0.year <= s.year + 3 }
         let matchingExoticCount = targetCat.map { cat in unownedExotic.filter { ResearchLab.exoticMatchesCategory($0, cat) }.count } ?? unownedExotic.count
-        let bd = Sim.researchBreakdown(s, store.derived.bonuses)
         let corePreBonus = ((bd.founder + bd.people) * bd.computeMult * (1 + bd.bonusRP + bd.masteryRP) + bd.computeFlat)
             * bd.agility * bd.openCommunity * max(0.5, 1 + bd.traitRP) * max(0.0, 1 - bd.friction)
         let activeAcademicRP = ResearchLab.academicRPBonus(s, baseRate: corePreBonus * (1.0 + cohesion))
+        let refundOnSwitch: Double = {
+            guard let prev = active, daysLeft > 0 else { return 0 }
+            let prevCost = ResearchLab.academicPartnerCost(s, partner: prev)
+            return (prevCost * Double(min(daysLeft, ResearchLab.academicTermDays * 2)) / Double(ResearchLab.academicTermDays) / 1_000.0).rounded() * 1_000.0
+        }()
         let bodyContent = VStack(alignment: .leading, spacing: Theme.Space.m) {
             if embedded {
                 HStack(spacing: 8) {
@@ -1096,11 +1130,13 @@ private struct LabCollabAndBountiesCard: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 8, alignment: .top)], spacing: 8) {
                 ForEach(ResearchLab.academicPartners) { p in
                     let isActive = active?.id == p.id
+                    let isSwitch = active != nil && !isActive
                     let cost = ResearchLab.academicPartnerCost(s, partner: p)
+                    let netCost = isSwitch ? max(0, cost - refundOnSwitch) : cost
                     let affinity = ResearchLab.academicAffinity(s, partner: p)
                     let atCap = isActive && daysLeft >= ResearchLab.academicTermDays
-                    let canAfford = s.cash >= cost
-                    let btnLabel = isActive ? (atCap ? "Max buffer" : "Renew · \(Fmt.money(cost))") : (active != nil ? "Switch · \(Fmt.money(cost))" : "Sign · \(Fmt.money(cost))")
+                    let canAfford = s.cash >= netCost
+                    let btnLabel = isActive ? (atCap ? "Max buffer" : "Renew · \(Fmt.money(cost))") : (isSwitch ? "Switch · \(Fmt.money(netCost))" : "Sign · \(Fmt.money(cost))")
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 5) {
                             Image(systemName: p.symbol)
@@ -1141,7 +1177,7 @@ private struct LabCollabAndBountiesCard: View {
                     .background(isActive ? Color.teal.opacity(0.08) : Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.control))
                     .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control)
                         .strokeBorder(isActive ? Color.teal.opacity(0.55) : Theme.hairline, lineWidth: isActive ? 1.0 : 0.6))
-                    .help("\(p.name) (\(p.city)): \(p.blurb) 180-day fee: \(Fmt.money(cost)). +10% paper & eureka odds.")
+                    .help("\(p.name) (\(p.city)): \(p.blurb) 180-day fee: \(Fmt.money(cost)).\(isSwitch && refundOnSwitch > 0 ? " Pro-rated refund from \(active?.shortName ?? "prior partner"): \(Fmt.money(refundOnSwitch))." : "") +10% paper & eureka odds.")
                 }
             }
 
@@ -1262,7 +1298,12 @@ private struct ResearchChipRow: View {
     @State private var value = 0
 
     var body: some View {
-        let top = assigned + pool.free
+        let top = max(0, assigned + pool.free)
+        let clampedVal = clamp(value, 0, top)
+        let clampedBinding = Binding<Int>(
+            get: { clamp(value, 0, top) },
+            set: { value = clamp($0, 0, top) }
+        )
         let cap = max(1, Int(((Sim.researchComputeCapPF - otherPF) * 1000 / max(0.001, pool.accel.bf16)).rounded(.up)))
         // Coarse steps far from the cap, fine ones near it.
         let step = max(1, min(top / 16, cap / 10))
@@ -1270,22 +1311,25 @@ private struct ResearchChipRow: View {
             HStack {
                 Text(pool.accel.name).font(.caption).lineLimit(1)
                 Spacer()
-                Stepper("\(Fmt.int(value))", value: $value, in: 0...top, step: step)
+                Stepper("\(Fmt.int(clampedVal))", value: clampedBinding, in: 0...top, step: step)
                     .font(.caption.monospacedDigit())
-                Button("Set") { store.act(value < assigned ? "Research limited to \(Fmt.int(value)) \(pool.accel.name)" : "Research set to \(Fmt.int(value)) \(pool.accel.name)") { $0.setResearchChips(pool.accel.id, value) } }
-                    .disabled(value == assigned)
+                Button("Set") { store.act(clampedVal < assigned ? "Research limited to \(Fmt.int(clampedVal)) \(pool.accel.name)" : "Research set to \(Fmt.int(clampedVal)) \(pool.accel.name)") { $0.setResearchChips(pool.accel.id, clampedVal) } }
+                    .disabled(clampedVal == assigned)
                     .font(.caption)
             }
-            Text("\(Fmt.trim(rpWith(value), 1)) RP/day with \(Fmt.int(value)) · soft knee at \(Fmt.int(cap)) of these\(top < cap ? " (you have \(Fmt.int(top)) free or assigned)" : "")")
+            Text("\(Fmt.trim(rpWith(clampedVal), 1)) RP/day with \(Fmt.int(clampedVal)) · soft knee at \(Fmt.int(cap)) of these\(top < cap ? " (you have \(Fmt.int(top)) free or assigned)" : "")")
                 .font(.caption2).foregroundStyle(.secondary)
             if let limit {
                 Text("Your limit: \(Fmt.int(limit)). The director and idle-chip leasing won't add more; set a higher number to lift it.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }
-        .onAppear { value = assigned }
+        .onAppear { value = clamp(assigned, 0, top) }
         // 3.9: the director, leasing and autoscale change this every day; follow them so "Set" never reverts their work.
-        .onChange(of: assigned) { value = assigned }
+        .onChange(of: assigned) { _, newAssigned in value = clamp(newAssigned, 0, top) }
+        .onChange(of: top) { _, newTop in
+            if value > newTop { value = newTop }
+        }
     }
 }
 
@@ -1400,7 +1444,7 @@ private struct UniqueCard: View {
                 }
             }
             Text(item.blurb).font(.caption).foregroundStyle(.secondary).lineLimit(5).fixedSize(horizontal: false, vertical: true)
-            ForEach(item.shownEffects.map { (ResearchCatalog.describe($0, r: $0.isDownside ? down : up), $0.isDownside) }, id: \.0) { line in
+            ForEach(Array(item.shownEffects.map { (ResearchCatalog.describe($0, r: $0.isDownside ? down : up), $0.isDownside) }.enumerated()), id: \.offset) { _, line in
                 Label(line.0, systemImage: line.1 ? "arrow.down.right" : "arrow.up.right")
                     .font(.caption2)
                     .foregroundStyle(line.1 ? Color.orange : Color.green)
@@ -1524,7 +1568,7 @@ private struct FrontierProgramsSection: View {
             Text("Open-ended research for when the tree runs dry. Every level costs more than the last and adds a little less, but never nothing. The research director queues them by itself once nothing better is left.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if s.year >= 2027.2 || !openPrograms.isEmpty {
+            if s.year >= ResearchLab.lateDirectorYear || !openPrograms.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Pill(text: s.frontier.epochTier > 0 ? "Epoch \(s.frontier.epochTier)" : "Epoch", color: Color.pink, symbol: "infinity")
@@ -1598,7 +1642,7 @@ private struct ProgramCard: View {
                 }
             }
             Text(p.blurb).font(.caption).foregroundStyle(.secondary).lineLimit(4).fixedSize(horizontal: false, vertical: true)
-            ForEach(p.effects.map { ResearchCatalog.describe($0, r: FrontierProgram.strength(max(1, level))) }, id: \.self) { line in
+            ForEach(Array(p.effects.map { ResearchCatalog.describe($0, r: FrontierProgram.strength(max(1, level))) }.enumerated()), id: \.offset) { _, line in
                 Label(line, systemImage: "arrow.up.right")
                     .font(.caption2)
                     .foregroundStyle(level > 0 ? Color.green : Color.secondary)
@@ -1892,7 +1936,7 @@ struct ResearchCard: View, Equatable {
             }
             Text(item.blurb).font(.caption).foregroundStyle(.secondary).lineLimit(5).fixedSize(horizontal: false, vertical: true)
             let r = result ?? 1
-            ForEach(item.shownEffects.map { (ResearchCatalog.describe($0, r: r), $0.isDownside) }, id: \.0) { line in
+            ForEach(Array(item.shownEffects.map { (ResearchCatalog.describe($0, r: r), $0.isDownside) }.enumerated()), id: \.offset) { _, line in
                 Label(line.0, systemImage: line.1 ? "arrow.down.right" : "arrow.up.right")
                     .font(.caption2)
                     .foregroundStyle(line.1 ? Color.orange : Color.green)

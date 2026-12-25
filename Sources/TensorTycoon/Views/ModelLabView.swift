@@ -89,6 +89,15 @@ struct ModelLabView: View {
         let d = store.derived
         let b = d.bonuses
         let proposalKey = "\(s.date.ym.year)-\(s.date.ym.month)-\(d.totalChips)-\(s.researched.count)-\(s.runs.count)-\(s.models.count)"
+        let bestStack = d.pools.isEmpty ? nil : computeBestStack(for: design, s: s, b: b)
+        let currentBestCtx: Int = {
+            guard let stack = bestStack else { return 8 }
+            if design.attention == stack.attention && design.optimizer == stack.optimizer && design.precision == stack.precision {
+                return stack.contextK
+            }
+            return bestUnlockedContextK(b: b, design: design)
+        }()
+        let currentEstimate = d.pools.isEmpty ? nil : Physics.estimate(design, state: s, lr: lr, interval: interval)
         return Page(title: "Model Lab", subtitle: "Design a training run. Every choice moves the forecast — and the forecast is honest about how sure it is.", screen: .lab) {
             ScreenHint(.lab)
             if d.pools.isEmpty {
@@ -96,31 +105,43 @@ struct ModelLabView: View {
                     EmptyStateView(symbol: "cpu", title: "No compute", message: "You need accelerators to train. Buy some or rent cloud capacity.",
                                    actionTitle: "Hardware Store") { store.open(.hardware) }
                 }
-            } else {
+            } else if let bestStack {
                 planStrip(s)
                 recipeStrip(s, b)
-                stackVerdictBar(s, b)
+                stackVerdictBar(s, b, bestStack: bestStack)
                 blueprintStrip(s)
                 upgradeStrip(s)
                 HStack(alignment: .top, spacing: 18) {
-                    designForm(s, d, b)
+                    designForm(s, d, b, bestStack: bestStack, currentBestCtx: currentBestCtx)
                         .frame(minWidth: 440, maxWidth: 540)
                     VStack(spacing: 14) {
                         ArchitectureDiagram(design: design, state: s)
                         ForecastPanel(design: design, lr: lr, interval: interval, state: s, derived: d,
+                                      estimate: currentEstimate,
                                       start: {
                                           // Experiments start at once; anything bigger gets the pre-training review first.
                                           if Physics.estimate(design, state: store.game, lr: lr, interval: interval)?.toy ?? true { launch() } else { reviewing = true }
                                       },
                                       ladder: startLadder,
                                       resize: { n in design.chips = max(1, n) })
-                        TargetPlanner(design: $design, target: $targetIndex, state: s, derived: d)
+                        TargetPlanner(design: $design, target: $targetIndex, state: s, derived: d,
+                                      estimate: currentEstimate, lr: lr, interval: interval)
                     }
                 }
             }
         }
         .onAppear { if !prepared { prepare(s, d); prepared = true }; proposals = RunPlanner.proposals(store.game) }
         .onChange(of: proposalKey) { _, _ in if !reviewing { proposals = RunPlanner.proposals(store.game) } }
+        .confirmationDialog("Move \(Fmt.plural(servingPlan?.fromServing ?? 0, "chip")) from serving to training?",
+                            isPresented: Binding(get: { servingPlan != nil }, set: { if !$0 { servingPlan = nil } }), titleVisibility: .visible) {
+            Button("Take them off serving and start") {
+                if let p = servingPlan, store.act("Training started", { RunPlanner.start(p, &$0) }) { proposals = RunPlanner.proposals(store.game) }
+                servingPlan = nil
+            }
+            Button("Cancel", role: .cancel) { servingPlan = nil }
+        } message: {
+            Text("Your weakest models lose those servers first. Users who can't be served go elsewhere until the run ends and the new model launches.")
+        }
         .sheet(isPresented: $reviewing) {
             RunReviewSheet(design: $design, lr: $lr, interval: $interval, launch: launch, ladder: startLadder)
         }
@@ -189,16 +210,6 @@ struct ModelLabView: View {
                         .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
                     }
                 }
-            }
-            .confirmationDialog("Move \(Fmt.plural(servingPlan?.fromServing ?? 0, "chip")) from serving to training?",
-                                isPresented: Binding(get: { servingPlan != nil }, set: { if !$0 { servingPlan = nil } }), titleVisibility: .visible) {
-                Button("Take them off serving and start") {
-                    if let p = servingPlan, store.act("Training started", { RunPlanner.start(p, &$0) }) { proposals = RunPlanner.proposals(store.game) }
-                    servingPlan = nil
-                }
-                Button("Cancel", role: .cancel) { servingPlan = nil }
-            } message: {
-                Text("Your weakest models lose those servers first. Users who can't be served go elsewhere until the run ends and the new model launches.")
             }
         }
     }
@@ -313,21 +324,19 @@ struct ModelLabView: View {
         }
     }
 
-    private func stackVerdictBar(_ s: GameState, _ b: ResearchBonuses) -> some View {
-        let accel = HardwareCatalog.get(design.accelID)
-        let bestAttn = bestUnlockedAttention(b: b, s: s)
-        let bestOpt = bestUnlockedOptimizer(b: b, s: s)
-        let bestPrec = bestUnlockedPrecision(b: b, accel: accel)
-        let bestSched = bestUnlockedSchedule(b: b)
-        let bestCtx = bestUnlockedContextK(b: b, design: design)
+    private func stackVerdictBar(_ s: GameState, _ b: ResearchBonuses, bestStack: BestStack) -> some View {
         var missing: [String] = []
-        if design.attention != bestAttn { missing.append(bestAttn.rawValue) }
-        if design.optimizer != bestOpt { missing.append(bestOpt.rawValue) }
-        if design.precision != bestPrec { missing.append(bestPrec.short) }
-        if design.schedule != bestSched { missing.append(bestSched == .wsd ? "WSD" : bestSched.rawValue) }
-        if design.contextK != bestCtx { missing.append(ctxLabel(bestCtx)) }
+        if design.attention != bestStack.attention { missing.append(bestStack.attention.rawValue) }
+        if design.optimizer != bestStack.optimizer { missing.append(bestStack.optimizer.rawValue) }
+        if design.precision != bestStack.precision { missing.append(bestStack.precision.short) }
+        if design.schedule != bestStack.schedule { missing.append(bestStack.schedule == .wsd ? "WSD" : bestStack.schedule.rawValue) }
+        if design.contextK != bestStack.contextK { missing.append(ctxLabel(bestStack.contextK)) }
+        if bestStack.mtp && !design.mtp { missing.append("MTP") }
+        if bestStack.anneal && !design.anneal { missing.append("Annealing") }
+        if bestStack.safetyEvals && !design.safetyEvals { missing.append("Safety evals") }
         let matched = missing.isEmpty
-        let stackText = "\(bestAttn.rawValue) · \(bestOpt.rawValue) · \(bestPrec.short) · \(bestSched == .wsd ? "WSD" : bestSched.rawValue) · \(ctxLabel(bestCtx))"
+        let stackParts = bestStack.labels
+        let stackText = stackParts.joined(separator: " · ")
         return HStack(spacing: 12) {
             if design.mode == .finetune {
                 BestBadge(text: "Base arch", color: .mint, symbol: "wand.and.rays")
@@ -340,7 +349,7 @@ struct ModelLabView: View {
                 VerdictRow(label: "Best unlocked stack", delta: stackText, positive: true, detail: "missing \(missing.joined(separator: ", "))")
             }
             Button("Pick best unlocked stack", systemImage: "sparkles") {
-                applyBestUnlockedStack(s, b)
+                applyBestUnlockedStack(bestStack)
             }
             .controlSize(.small)
             .buttonStyle(.borderedProminent)
@@ -348,8 +357,8 @@ struct ModelLabView: View {
             .disabled(matched || design.mode == .finetune)
             .help(design.mode == .finetune
                   ? "Fine-tuning uses the base open model's architecture"
-                  : (matched ? "Your design already uses the best unlocked attention, optimizer, precision, schedule and context"
-                             : "Apply the best unlocked attention, optimizer, precision, LR schedule and fitting context window for your lab"))
+                  : (matched ? "Your design already uses the best unlocked stack for your lab"
+                             : "Apply \(stackParts.joined(separator: ", ")) for your lab"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -357,18 +366,17 @@ struct ModelLabView: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(matched ? Color.green.opacity(0.26) : Color.indigo.opacity(0.26), lineWidth: 0.6))
     }
 
-    private func applyBestUnlockedStack(_ s: GameState, _ b: ResearchBonuses) {
+    private func applyBestUnlockedStack(_ stack: BestStack) {
         selectedBlueprintID = nil
-        let accel = HardwareCatalog.get(design.accelID)
-        design.attention = bestUnlockedAttention(b: b, s: s)
-        design.optimizer = bestUnlockedOptimizer(b: b, s: s)
-        design.precision = bestUnlockedPrecision(b: b, accel: accel)
-        design.schedule = bestUnlockedSchedule(b: b)
-        design.contextK = bestUnlockedContextK(b: b, design: design)
-        design.mtp = b.has(.mtp)
-        design.anneal = b.has(.curriculum)
-        design.safetyEvals = s.researched.contains("evals_rsp")
-        store.show("Best unlocked stack applied: \(design.attention.rawValue), \(design.optimizer.rawValue), \(design.precision.short), \(design.schedule == .wsd ? "WSD" : design.schedule.rawValue), \(ctxLabel(design.contextK))")
+        design.attention = stack.attention
+        design.optimizer = stack.optimizer
+        design.precision = stack.precision
+        design.schedule = stack.schedule
+        design.contextK = stack.contextK
+        design.mtp = stack.mtp
+        design.anneal = stack.anneal
+        design.safetyEvals = stack.safetyEvals
+        store.show("Best unlocked stack applied: \(stack.labels.joined(separator: ", "))")
     }
 
     private func loadBlueprint(_ bp: RunBlueprint) {
@@ -391,12 +399,17 @@ struct ModelLabView: View {
     // MARK: Recipes
 
     private func recipeStrip(_ s: GameState, _ b: ResearchBonuses) -> some View {
-        let hasOpenModels = !Physics.openModels(s).isEmpty
+        let openModels = Physics.openModels(s)
+        let hasOpenModels = !openModels.isEmpty
+        let hasSmallOpenModels = openModels.contains { $0.model.paramsB <= 16.0 }
         return ScrollView(.horizontal) {
             HStack(spacing: 10) {
                 ForEach(Recipe.allCases) { r in
-                    let locked = (r == .moe && !b.has(.moe)) || (r == .reasoning && !b.has(.reasoning)) || ((r == .finetune || r == .boutiqueLora) && !hasOpenModels)
-                    let helpText = locked ? recipeLockReason(r, b, hasOpenModels: hasOpenModels) : r.blurb
+                    let locked = (r == .moe && !b.has(.moe))
+                        || (r == .reasoning && !b.has(.reasoning))
+                        || (r == .finetune && !hasOpenModels)
+                        || (r == .boutiqueLora && !hasSmallOpenModels)
+                    let helpText = locked ? recipeLockReason(r, b, hasOpenModels: hasOpenModels, hasSmallOpenModels: hasSmallOpenModels) : r.blurb
                     Button { apply(r, s) } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
@@ -431,11 +444,12 @@ struct ModelLabView: View {
         .scrollIndicators(.never)
     }
 
-    private func recipeLockReason(_ r: Recipe, _ b: ResearchBonuses, hasOpenModels: Bool) -> String {
+    private func recipeLockReason(_ r: Recipe, _ b: ResearchBonuses, hasOpenModels: Bool, hasSmallOpenModels: Bool) -> String {
         switch r {
         case .moe where !b.has(.moe): "Research Mixture-of-Experts to unlock."
         case .reasoning where !b.has(.reasoning): "Research Reasoning RL to unlock."
-        case .finetune where !hasOpenModels, .boutiqueLora where !hasOpenModels: "No open-weights models are released yet — wait for one before fine-tuning."
+        case .finetune where !hasOpenModels: "No open-weights models are released yet — wait for one before fine-tuning."
+        case .boutiqueLora where !hasSmallOpenModels: "No ≤16B open-weights models are available yet — wait for one before using Boutique LoRA."
         default: r.blurb
         }
     }
@@ -467,8 +481,22 @@ struct ModelLabView: View {
     }
 
     private func apply(_ r: Recipe, _ s: GameState) {
-        selectedBlueprintID = nil
         let b = store.derived.bonuses
+        // For fine-tune recipes, validate that an eligible open base fits in memory before mutating `design`.
+        var finetunePick: FinetunePick? = nil
+        if r == .finetune || r == .boutiqueLora {
+            let maxChips: Int? = r == .boutiqueLora ? 16 : nil
+            let maxParamsB: Double? = r == .boutiqueLora ? 16.0 : nil
+            guard let pick = resolveFinetuneBase(s, maxChips: maxChips, maxParamsB: maxParamsB) else {
+                let message = r == .boutiqueLora
+                    ? "No ≤16B open-weights model fits your cluster's memory for Boutique LoRA. Wait for a smaller open model, add chips, or research model parallelism."
+                    : "No open model fits your cluster's memory. Rent bigger chips or research model parallelism."
+                store.show(message, error: true)
+                return
+            }
+            finetunePick = pick
+        }
+        selectedBlueprintID = nil
         design.mode = .scratch
         design.baseModelRef = nil
         design.helpers = []   // 3.9: a recipe is a one-chip-type run; a whole-fleet plan's helper groups don't carry over
@@ -527,24 +555,27 @@ struct ModelLabView: View {
             interval = 0.05
             note = autoSize(s, days: 35, overtrain: 2)
         case .finetune:
-            design.chips = max(1, usable(design.accelID))
-            guard pickFinetuneBase(s) else {
-                store.show("No open model fits your cluster's memory. Rent bigger chips or research model parallelism.", error: true)
-                return
-            }
+            guard let pick = finetunePick else { return }
+            design.chips = pick.chips
+            design.mode = .finetune
+            design.baseModelRef = pick.ref
+            design.paramsB = pick.paramsB
+            design.activeFraction = pick.activeFraction
+            design.tokensT = pick.tokensT
             lr = .conservative
             interval = 0.25
         case .boutiqueLora:
-            design.chips = max(1, min(usable(design.accelID), 16))
-            guard pickFinetuneBase(s) else {
-                store.show("No open model fits your cluster's memory for Boutique LoRA. Try a smaller open model, more chips, or research model parallelism.", error: true)
-                return
-            }
+            guard let pick = finetunePick else { return }
+            design.chips = pick.chips
+            design.mode = .finetune
+            design.baseModelRef = pick.ref
+            design.paramsB = pick.paramsB
+            design.activeFraction = pick.activeFraction
             design.objective = .coding
             design.dataMix = .code
             design.instruct = b.has(.chat)
             design.rlhf = false
-            design.tokensT = clamp(design.tokensT, 0.005, 0.03)
+            design.tokensT = clamp(pick.tokensT, 0.005, 0.03)
             lr = .conservative
             interval = 0.25
             note = "Coding specialist focus enabled for domain-adaptation boost."
@@ -555,7 +586,7 @@ struct ModelLabView: View {
     // MARK: Form
 
     @ViewBuilder
-    private func designForm(_ s: GameState, _ d: Derived, _ b: ResearchBonuses) -> some View {
+    private func designForm(_ s: GameState, _ d: Derived, _ b: ResearchBonuses, bestStack: BestStack, currentBestCtx: Int) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Card {
                 CardHeader(title: "Identity", symbol: "textformat") {
@@ -598,7 +629,27 @@ struct ModelLabView: View {
                     Text(design.objective.blurb + " It works through the settings below, so the forecast shows exactly what it buys.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Picker("Approach", selection: $design.mode) {
+                Picker("Approach", selection: Binding(
+                    get: { design.mode },
+                    set: { newMode in
+                        guard newMode != design.mode else { return }
+                        design.mode = newMode
+                        switch newMode {
+                        case .scratch:
+                            design.baseModelRef = nil
+                        case .finetune:
+                            if let ref = design.baseModelRef,
+                               !Physics.openModels(s, latestPerLab: nil).contains(where: { $0.model.id.uuidString == ref }) {
+                                design.baseModelRef = nil
+                            }
+                        case .distill:
+                            if let ref = design.baseModelRef,
+                               !s.models.contains(where: { $0.id.uuidString == ref }) {
+                                design.baseModelRef = nil
+                            }
+                        }
+                    }
+                )) {
                     ForEach(TrainMode.allCases) { m in Text(m.rawValue).tag(m) }
                 }
                 .pickerStyle(.segmented)
@@ -630,7 +681,8 @@ struct ModelLabView: View {
                         ForEach(s.models) { m in Text(m.name).tag(m.id.uuidString) }
                     }
                     Text("Train a smaller student on a big model's outputs. It can get close to the teacher.").font(.caption).foregroundStyle(.secondary)
-                    if let ref = design.baseModelRef, let id = UUID(uuidString: ref) {
+                    if let ref = design.baseModelRef, let id = UUID(uuidString: ref),
+                       s.models.contains(where: { $0.id == id }) {
                         Button("Distil it as a family tier instead (per-domain retention, serving cost)…") { familySheet = .distill(id) }
                             .buttonStyle(.link).font(.caption)
                     }
@@ -645,25 +697,56 @@ struct ModelLabView: View {
                     if design.isMoE {
                         // Sparsity (the active share) sets the MoE gain; the pool size sets how finely experts specialise
                         // and how much all-to-all traffic every layer sends (3.4).
-                        Picker("Sparsity", selection: Binding(get: { TrainingExperience.experts(for: design.activeFraction).fraction },
-                                                              set: { design.activeFraction = $0; design.experts = 0 })) {
-                            ForEach(TrainingExperience.expertLayouts) { l in
-                                let locked = l.needsFine && !b.has(.fineMoE)
-                                let denom = max(1, Int((1 / max(l.fraction, 1e-9)).rounded()))
-                                Text(locked ? "1/\(denom) 🔒" : "1/\(denom)").tag(l.fraction).disabled(locked)
-                            }
+                        let sparsityOptions = TrainingExperience.expertLayouts.map { l in
+                            let locked = l.needsFine && !b.has(.fineMoE)
+                            let denom = max(1, Int((1 / max(l.fraction, 1e-9)).rounded()))
+                            return OptionChip(
+                                value: l.fraction,
+                                label: "1/\(denom)",
+                                locked: locked,
+                                help: locked ? "Research fine-grained MoE to unlock 1/\(denom) sparsity." : "Activate 1/\(denom) of weights per token."
+                            )
                         }
-                        .pickerStyle(.segmented)
+                        HStack(spacing: 8) {
+                            Text("Sparsity").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            OptionChipStrip(
+                                title: "Sparsity",
+                                selection: Binding(
+                                    get: { TrainingExperience.experts(for: design.activeFraction).fraction },
+                                    set: { val in
+                                        guard sparsityOptions.first(where: { $0.value == val })?.locked == false else { return }
+                                        design.activeFraction = val
+                                        design.experts = 0
+                                    }
+                                ),
+                                options: sparsityOptions
+                            )
+                        }
                         .help("Share of weights activated per token. Sparser models get more capacity per FLOP but move more traffic.")
                         let standard = TrainingExperience.experts(for: design.activeFraction)
-                        Picker("Expert pool", selection: Binding(get: { design.experts == 0 ? standard.experts : design.experts },
-                                                                 set: { design.experts = $0 == standard.experts ? 0 : $0 })) {
-                            ForEach(TrainingExperience.expertChoices(for: design.activeFraction), id: \.self) { n in
-                                let locked = n > 64 && !b.has(.fineMoE)
-                                Text(locked ? "\(n) 🔒" : "\(n)").tag(n).disabled(locked)
-                            }
+                        let poolOptions = TrainingExperience.expertChoices(for: design.activeFraction).map { n in
+                            let locked = n > 64 && !b.has(.fineMoE)
+                            return OptionChip(
+                                value: n,
+                                label: "\(n)",
+                                locked: locked,
+                                help: locked ? "Research fine-grained MoE to unlock pools above 64 experts." : "\(n) experts routed per layer."
+                            )
                         }
-                        .pickerStyle(.segmented)
+                        HStack(spacing: 8) {
+                            Text("Expert pool").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            OptionChipStrip(
+                                title: "Expert pool",
+                                selection: Binding(
+                                    get: { design.experts == 0 ? standard.experts : design.experts },
+                                    set: { n in
+                                        guard poolOptions.first(where: { $0.value == n })?.locked == false else { return }
+                                        design.experts = n == standard.experts ? 0 : n
+                                    }
+                                ),
+                                options: poolOptions
+                            )
+                        }
                         .help("Total experts routed per layer. Pools above 64 require fine-grained MoE research.")
                         Text(moeNote(b, s))
                             .font(.caption).foregroundStyle(.secondary)
@@ -684,7 +767,7 @@ struct ModelLabView: View {
                                 .font(.caption).foregroundStyle(.orange)
                         }
                     }
-                    let bestAttn = bestUnlockedAttention(b: b, s: s)
+                    let bestAttn = bestStack.attention
                     let attnVerdict = attentionVerdict(best: bestAttn, current: design.attention, design: design, b: b, s: s)
                     if advanced {
                         HStack(spacing: 6) {
@@ -722,7 +805,7 @@ struct ModelLabView: View {
                         }
                         VerdictRow(label: attnVerdict.label, delta: attnVerdict.delta, positive: attnVerdict.positive, detail: attnVerdict.detail)
                     }
-                    let bestCtx = bestUnlockedContextK(b: b, design: design)
+                    let bestCtx = currentBestCtx
                     let ctxVerdict = contextVerdict(best: bestCtx, current: design.contextK, design: design, b: b)
                     HStack(spacing: 6) {
                         Text("Context window").font(.caption.weight(.medium)).foregroundStyle(.secondary)
@@ -733,17 +816,26 @@ struct ModelLabView: View {
                             BestBadge(text: "Best: \(ctxLabel(bestCtx))", color: .orange, symbol: "arrow.up.circle.fill")
                         }
                     }
-                    Picker("Context window", selection: $design.contextK) {
-                        Text("2K").tag(2)
-                        Text("8K").tag(8)
-                        Text("32K").tag(32).disabled(!b.has(.context32k))
-                        Text("128K").tag(128).disabled(!b.has(.context128k))
-                        Text("256K").tag(256).disabled(!b.has(.context128k))
-                        Text("512K").tag(512).disabled(!b.has(.context1m))
-                        Text("1M").tag(1000).disabled(!b.has(.context1m))
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                    let ctxOptions: [OptionChip<Int>] = [
+                        OptionChip(value: 2, label: "2K", locked: false, help: "2K-token context window."),
+                        OptionChip(value: 8, label: "8K", locked: false, help: "8K-token context window."),
+                        OptionChip(value: 32, label: "32K", locked: !b.has(.context32k), help: b.has(.context32k) ? "32K-token context window." : "Research RoPE & Context Extension to unlock 32K."),
+                        OptionChip(value: 128, label: "128K", locked: !b.has(.context128k), help: b.has(.context128k) ? "128K-token context window." : "Research 128K Context to unlock 128K."),
+                        OptionChip(value: 256, label: "256K", locked: !b.has(.context128k), help: b.has(.context128k) ? "256K-token context window." : "Research 128K Context to unlock 256K."),
+                        OptionChip(value: 512, label: "512K", locked: !b.has(.context1m), help: b.has(.context1m) ? "512K-token context window." : "Research 1M-token Context (Ring Attention) to unlock 512K."),
+                        OptionChip(value: 1000, label: "1M", locked: !b.has(.context1m), help: b.has(.context1m) ? "1M-token context window." : "Research 1M-token Context (Ring Attention) to unlock 1M."),
+                    ]
+                    OptionChipStrip(
+                        title: "Context window",
+                        selection: Binding(
+                            get: { design.contextK },
+                            set: { val in
+                                guard ctxOptions.first(where: { $0.value == val })?.locked == false else { return }
+                                design.contextK = val
+                            }
+                        ),
+                        options: ctxOptions
+                    )
                     .help("Longer contexts boost long-document & codebase tasks but increase activation and KV-cache memory. Unlocks: 32K (Long Context 32K), 128K & 256K (128K Context), 512K & 1M (1M-token Context / Ring Attention).")
                     VerdictRow(label: ctxVerdict.label, delta: ctxVerdict.delta, positive: ctxVerdict.positive, detail: ctxVerdict.detail)
                     Text(contextCaption(b))
@@ -806,10 +898,11 @@ struct ModelLabView: View {
                     DataPlanPanel(design: design, state: s)   // 3.6: data economy
                 }
 
-                let bestOpt = bestUnlockedOptimizer(b: b, s: s)
-                let bestPrec = bestUnlockedPrecision(b: b, accel: HardwareCatalog.get(design.accelID))
+                let accel = HardwareCatalog.get(design.accelID)
+                let bestOpt = bestStack.optimizer
+                let bestPrec = bestStack.precision
                 let optVerdict = optimizerVerdict(best: bestOpt, current: design.optimizer, design: design, b: b, s: s)
-                let precVerdict = precisionVerdict(best: bestPrec, current: design.precision, design: design, b: b, accel: HardwareCatalog.get(design.accelID))
+                let precVerdict = precisionVerdict(best: bestPrec, current: design.precision, design: design, b: b, accel: accel)
                 if !advanced {
                     Card {
                         CardHeader(title: "Optimization & operations", symbol: "dial.medium") {
@@ -851,13 +944,38 @@ struct ModelLabView: View {
                                 BestBadge(text: "Best: \(bestPrec.short)", color: .orange, symbol: "arrow.up.circle.fill")
                             }
                         }
-                        Picker("Precision", selection: $design.precision) {
-                            Text("BF16").tag(Precision.bf16)
-                            Text("FP8").tag(Precision.fp8).disabled(!b.has(.fp8Training))
-                            Text("FP4").tag(Precision.fp4).disabled(!b.has(.fp4Training))
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
+                        let fp8Allowed = b.has(.fp8Training) && (accel?.supportsTraining(.fp8) ?? false)
+                        let fp4Allowed = b.has(.fp4Training) && (accel?.supportsTraining(.fp4) ?? false)
+                        let precisionOptions: [OptionChip<Precision>] = [
+                            OptionChip(value: .bf16, label: "BF16", locked: false, help: "Full 16-bit training precision."),
+                            OptionChip(
+                                value: .fp8,
+                                label: "FP8",
+                                locked: !fp8Allowed,
+                                help: !b.has(.fp8Training)
+                                    ? "Research FP8 Training to unlock."
+                                    : (!(accel?.supportsTraining(.fp8) ?? false) ? "\(accel?.name ?? "This chip") has no FP8 tensor cores." : "8-bit training precision (−0.01 c noise).")
+                            ),
+                            OptionChip(
+                                value: .fp4,
+                                label: "FP4",
+                                locked: !fp4Allowed,
+                                help: !b.has(.fp4Training)
+                                    ? "Research FP4 Training to unlock."
+                                    : (!(accel?.supportsTraining(.fp4) ?? false) ? "\(accel?.name ?? "This chip") has no FP4 tensor cores." : "4-bit training precision (−0.04 c noise).")
+                            ),
+                        ]
+                        OptionChipStrip(
+                            title: "Precision",
+                            selection: Binding(
+                                get: { design.precision },
+                                set: { val in
+                                    guard precisionOptions.first(where: { $0.value == val })?.locked == false else { return }
+                                    design.precision = val
+                                }
+                            ),
+                            options: precisionOptions
+                        )
                         VerdictRow(label: precVerdict.label, delta: precVerdict.delta, positive: precVerdict.positive, detail: precVerdict.detail)
                         opsCoverageRow(s)
                     }
@@ -920,10 +1038,29 @@ struct ModelLabView: View {
                 FeatureToggle(title: "Reasoning RL", detail: "RL on verifiable problems — gains grow log-linearly with RL compute.",
                               isOn: $design.reasoning, enabled: b.has(.reasoning) && design.instruct)
                 if design.reasoning && b.has(.reasoning) {
-                    Picker("RL compute", selection: $design.rlLevel) {
-                        ForEach(RLLevel.allCases.filter { $0 != .off }) { l in Text(l.label).tag(l).disabled(l == .extreme && !b.has(.extremeRL)) }
+                    let rlOptions = RLLevel.allCases.filter { $0 != .off }.map { l in
+                        let locked = l == .extreme && !b.has(.extremeRL)
+                        return OptionChip(
+                            value: l,
+                            label: l.label,
+                            locked: locked,
+                            help: locked ? "Research RL scaling infrastructure to unlock Extreme RL." : l.detail
+                        )
                     }
-                    .pickerStyle(.segmented)
+                    HStack(spacing: 8) {
+                        Text("RL compute").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        OptionChipStrip(
+                            title: "RL compute",
+                            selection: Binding(
+                                get: { design.rlLevel },
+                                set: { val in
+                                    guard rlOptions.first(where: { $0.value == val })?.locked == false else { return }
+                                    design.rlLevel = val
+                                }
+                            ),
+                            options: rlOptions
+                        )
+                    }
                     Text(design.rlLevel.detail).font(.caption).foregroundStyle(.secondary)
                     if s.researched.contains("async_grpo") || s.frontier.redTeamBounty {
                         HStack(spacing: 6) {
@@ -1157,25 +1294,43 @@ struct ModelLabView: View {
         LabMath.autoSize(&design, days: days, overtrain: overtrain, state: s, lr: lr, interval: interval)
     }
 
-    private func pickFinetuneBase(_ s: GameState) -> Bool {
-        guard let a = HardwareCatalog.get(design.accelID) else { return false }
+    private struct FinetunePick {
+        let chips: Int
+        let ref: String
+        let paramsB: Double
+        let activeFraction: Double
+        let tokensT: Double
+    }
+
+    /// Pure lookup for the strongest eligible open-weights base that fits in memory without mutating `design`.
+    private func resolveFinetuneBase(_ s: GameState, maxChips: Int?, maxParamsB: Double?) -> FinetunePick? {
+        guard let a = HardwareCatalog.get(design.accelID) else { return nil }
         let b = store.derived.bonuses
-        design.chips = Training.healthyChips(design.chips, target: Training.goodputTarget, state: s, bonuses: b)
-        let perDay = Physics.flopsPerDay(design, state: s, lr: .conservative, interval: 0.25)
+        let rawChips = maxChips.map { max(1, min(usable(design.accelID), $0)) } ?? max(1, usable(design.accelID))
+        let healthy = Training.healthyChips(rawChips, target: Training.goodputTarget, state: s, bonuses: b)
+        var probe = design
+        probe.chips = healthy
+        probe.helpers = []
+        probe.mode = .finetune
+        if probe.precision == .bf16, b.has(.fp8Training), a.fp8 > 0 { probe.precision = .fp8 }
+        let perDay = Physics.flopsPerDay(probe, state: s, lr: .conservative, interval: 0.25)
         for item in Physics.openModels(s) {
-            var trial = design
-            trial.mode = .finetune
+            if let maxParamsB, item.model.paramsB > maxParamsB { continue }
+            var trial = probe
             trial.paramsB = item.model.paramsB
             trial.activeFraction = item.model.paramsB > 200 ? 0.06 : 1
             guard Physics.trainingMemory(trial, accel: a, bonuses: b).ok else { continue }
             let tokensT = perDay * 10 / (6 * trial.activeParamsB * 1e9) / 1e12
             guard tokensT >= 0.0005 else { continue }
-            design.mode = .finetune
-            setBase(item.model.id.uuidString, s)
-            design.tokensT = min(0.02, tokensT)
-            return true
+            return FinetunePick(
+                chips: healthy,
+                ref: item.model.id.uuidString,
+                paramsB: item.model.paramsB,
+                activeFraction: trial.activeFraction,
+                tokensT: min(0.02, tokensT)
+            )
         }
-        return false
+        return nil
     }
 
     private func setBase(_ ref: String, _ s: GameState) {
@@ -1249,6 +1404,56 @@ private func bestUnlockedSchedule(b: ResearchBonuses) -> ScheduleKind {
     b.has(.wsd) ? .wsd : .cosine
 }
 
+/// Resolved best unlocked training stack, computed against target attn/opt/prec so context window matches apply.
+private struct BestStack {
+    let attention: AttentionKind
+    let optimizer: OptimizerKind
+    let precision: Precision
+    let schedule: ScheduleKind
+    let contextK: Int
+    let mtp: Bool
+    let anneal: Bool
+    let safetyEvals: Bool
+
+    var labels: [String] {
+        var out = [
+            attention.rawValue,
+            optimizer.rawValue,
+            precision.short,
+            schedule == .wsd ? "WSD" : schedule.rawValue,
+            ctxLabel(contextK),
+        ]
+        if mtp { out.append("MTP") }
+        if anneal { out.append("Annealing") }
+        if safetyEvals { out.append("Safety evals") }
+        return out
+    }
+}
+
+private func computeBestStack(for base: ModelDesign, s: GameState, b: ResearchBonuses) -> BestStack {
+    let accel = HardwareCatalog.get(base.accelID)
+    let attn = bestUnlockedAttention(b: b, s: s)
+    let opt = bestUnlockedOptimizer(b: b, s: s)
+    let prec = bestUnlockedPrecision(b: b, accel: accel)
+    let sched = bestUnlockedSchedule(b: b)
+    var target = base
+    target.attention = attn
+    target.optimizer = opt
+    target.precision = prec
+    target.schedule = sched
+    let ctx = bestUnlockedContextK(b: b, design: target)
+    return BestStack(
+        attention: attn,
+        optimizer: opt,
+        precision: prec,
+        schedule: sched,
+        contextK: ctx,
+        mtp: b.has(.mtp),
+        anneal: b.has(.curriculum),
+        safetyEvals: s.researched.contains("evals_rsp")
+    )
+}
+
 private func bestUnlockedContextK(b: ResearchBonuses, design: ModelDesign) -> Int {
     let candidates = [1000, 512, 256, 128, 32, 8].filter { ctx in
         if ctx >= 512 { return b.has(.context1m) }
@@ -1257,6 +1462,12 @@ private func bestUnlockedContextK(b: ResearchBonuses, design: ModelDesign) -> In
         return true
     }
     guard HardwareCatalog.get(design.accelID) != nil else { return candidates.first ?? 8 }
+    if design.mode == .finetune {
+        let first = candidates.first ?? 8
+        var probe = design
+        probe.contextK = first
+        return (Physics.trainingMemoryAll(probe, bonuses: b)?.ok ?? true) ? first : (candidates.last ?? 8)
+    }
     for ctx in candidates {
         var probe = design
         probe.contextK = ctx
@@ -1265,6 +1476,17 @@ private func bestUnlockedContextK(b: ResearchBonuses, design: ModelDesign) -> In
         }
     }
     return candidates.last ?? 8
+}
+
+private let verdictDummyID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+
+private func previewModel(_ d: ModelDesign, b: ResearchBonuses, s: GameState) -> AIModel {
+    var m = AIModel(id: verdictDummyID, name: d.name, design: d, created: s.date, c: 0, reasoning: d.reasoning,
+                    reasoningBoost: 0, codeBoost: 0, arenaBonus: 0, scores: [:], index: 0)
+    m.servingPrecision = b.has(.int8Serving) ? .fp8 : .bf16
+    m.archV2 = true
+    m.efficiencyBoost = Physics.designEfficiency(d, bonuses: b)
+    return m
 }
 
 private func attentionVerdict(best: AttentionKind, current: AttentionKind, design: ModelDesign, b: ResearchBonuses, s: GameState) -> VerdictCopy {
@@ -1279,12 +1501,20 @@ private func attentionVerdict(best: AttentionKind, current: AttentionKind, desig
     dBest.attention = best
     var dRef = design
     dRef.attention = ref
-    let kvBest = Physics.kvFactor(dBest)
-    let kvRef = Physics.kvFactor(dRef)
+    let mBest = previewModel(dBest, b: b, s: s)
+    let mRef = previewModel(dRef, b: b, s: s)
+    let kvBest = Physics.kvOverhead(mBest, bonuses: b, mastery: s.exoticMastery)
+    let kvRef = Physics.kvOverhead(mRef, bonuses: b, mastery: s.exoticMastery)
     let kvPct = kvRef > 0 ? Int(((kvBest - kvRef) / kvRef * 100).rounded()) : 0
-    let tpsBest = Physics.designEfficiency(dBest, bonuses: b)
-    let tpsRef = Physics.designEfficiency(dRef, bonuses: b)
-    let tpsPct = Int(((tpsBest - tpsRef) * 100).rounded())
+    let sbBest = Physics.servingBonuses(mBest, b, mastery: s.exoticMastery)
+    let sbRef = Physics.servingBonuses(mRef, b, mastery: s.exoticMastery)
+    let tpsBest = (1 + sbBest.tps) * (1 + 0.5 * mBest.efficiencyBoost)
+    let tpsRef = (1 + sbRef.tps) * (1 + 0.5 * mRef.efficiencyBoost)
+    let tpsPct = tpsRef > 0 ? Int(((tpsBest - tpsRef) / tpsRef * 100).rounded()) : 0
+    func attnMFU(_ kind: AttentionKind) -> Double {
+        (kind == .sparse && design.contextK <= 8) ? -1.5 : 0
+    }
+    let mfuDelta = attnMFU(best) - attnMFU(ref)
     var parts: [String] = []
     if kvPct != 0 {
         parts.append("\(kvPct > 0 ? "+" : "−")\(abs(kvPct))% KV")
@@ -1292,18 +1522,33 @@ private func attentionVerdict(best: AttentionKind, current: AttentionKind, desig
     if tpsPct != 0 {
         parts.append("\(tpsPct > 0 ? "+" : "−")\(abs(tpsPct))% TPS")
     }
+    if abs(mfuDelta) >= 0.1 {
+        parts.append("\(mfuDelta > 0 ? "+" : "−")\(Fmt.trim(abs(mfuDelta), 1)) pts MFU")
+    }
     let detail: String
     switch best {
     case .dualPath: detail = "global recall + fast local layers"
     case .sparse: detail = "cuts long-context FLOPs & KV"
-    case .linear: detail = "near-constant KV cache"
+    case .linear: detail = design.contextK >= 256 ? "−0.05 recall at ≥256K" : "near-constant KV cache"
     case .mla: detail = "compressed latent KV cache"
     case .gqa: detail = "shared KV heads"
     case .mha: detail = ""
     }
-    let deltaText = parts.isEmpty ? "smaller KV footprint" : parts.joined(separator: " · ")
-    let label = current == best ? "\(best.rawValue) vs \(ref.rawValue)" : "\(best.rawValue) beats \(ref.rawValue)"
-    return VerdictCopy(label: label, delta: deltaText, positive: true, detail: detail)
+    let hasRecallTax = best == .linear && design.contextK >= 256 && ref != .linear
+    let anyWorse = kvPct > 0 || tpsPct < 0 || mfuDelta < -0.1 || hasRecallTax
+    let anyBetter = kvPct < 0 || tpsPct > 0 || mfuDelta > 0.1
+    let deltaText = parts.isEmpty ? "same KV & TPS" : parts.joined(separator: " · ")
+    let label: String
+    if current == best {
+        label = anyWorse ? "\(best.rawValue) trade-off vs \(ref.rawValue)" : "\(best.rawValue) vs \(ref.rawValue)"
+    } else if anyWorse {
+        label = "\(best.rawValue) trade-off vs \(ref.rawValue)"
+    } else if anyBetter {
+        label = "\(best.rawValue) beats \(ref.rawValue)"
+    } else {
+        label = "\(best.rawValue) vs \(ref.rawValue)"
+    }
+    return VerdictCopy(label: label, delta: deltaText, positive: !anyWorse, detail: detail)
 }
 
 private func optimizerVerdict(best: OptimizerKind, current: OptimizerKind, design: ModelDesign, b: ResearchBonuses, s: GameState) -> VerdictCopy {
@@ -1318,12 +1563,13 @@ private func optimizerVerdict(best: OptimizerKind, current: OptimizerKind, desig
     dBest.optimizer = best
     var dRef = design
     dRef.optimizer = ref
+    let dModel = Physics.shape(design).dModel
     let stateDelta = Physics.stateBytesPerParam(dBest, bonuses: b) - Physics.stateBytesPerParam(dRef, bonuses: b)
     func mfuAdj(_ opt: OptimizerKind) -> Double {
         switch opt {
         case .shampoo: -2.0
         case .muon2: b.has(.muon2) ? 3.5 * b.result("muon2") : 0
-        case .normuon: (s.researched.contains("normuon") && (design.isMoE || Physics.shape(design).dModel >= 4096)) ? 1.5 * b.result("normuon") : 0
+        case .normuon: (s.researched.contains("normuon") && (design.isMoE || dModel >= 4096)) ? 1.5 * b.result("normuon") : 0
         case .adamw, .muon, .scion: 0
         }
     }
@@ -1338,15 +1584,31 @@ private func optimizerVerdict(best: OptimizerKind, current: OptimizerKind, desig
     let detail: String
     switch best {
     case .muon2: detail = "40% fewer Newton–Schulz steps"
-    case .normuon: detail = (design.isMoE || Physics.shape(design).dModel >= 4096) ? "balances MoE & wide layers" : "tighter update stability"
+    case .normuon: detail = (design.isMoE || dModel >= 4096) ? "balances MoE & wide layers" : "tighter update stability"
     case .scion: detail = "−12% forecast variance (σ)"
     case .muon: detail = "~2× sample efficiency"
     case .shampoo: detail = "2nd-order preconditioning"
     case .adamw: detail = ""
     }
+    let worseState = stateDelta > 0.1
+    let worseMFU = mfuDelta < -0.1
+    let betterState = stateDelta < -0.1
+    let betterMFU = mfuDelta > 0.1
+    let anyWorse = worseState || worseMFU
+    let anyBetter = betterState || betterMFU
     let deltaText = parts.isEmpty ? "higher sample efficiency" : parts.joined(separator: " · ")
-    let label = current == best ? "\(best.rawValue) vs \(ref.rawValue)" : "\(best.rawValue) beats \(ref.rawValue)"
-    return VerdictCopy(label: label, delta: deltaText, positive: true, detail: detail)
+    let label: String
+    if current == best {
+        label = anyWorse ? "\(best.rawValue) trade-off vs \(ref.rawValue)" : "\(best.rawValue) vs \(ref.rawValue)"
+    } else if anyWorse {
+        label = "\(best.rawValue) trade-off vs \(ref.rawValue)"
+    } else if anyBetter {
+        label = "\(best.rawValue) beats \(ref.rawValue)"
+    } else {
+        label = "\(best.rawValue) vs \(ref.rawValue)"
+    }
+    let positive = !(worseMFU || (worseState && !betterMFU))
+    return VerdictCopy(label: label, delta: deltaText, positive: positive, detail: detail)
 }
 
 private func precisionVerdict(best: Precision, current: Precision, design: ModelDesign, b: ResearchBonuses, accel: Accelerator?) -> VerdictCopy {
@@ -1367,21 +1629,47 @@ private func precisionVerdict(best: Precision, current: Precision, design: Model
     } ?? 1.0
     let memDelta = Physics.stateBytesPerParam(dBest, bonuses: b) - Physics.stateBytesPerParam(dRef, bonuses: b)
     var parts: [String] = []
-    if speed > 1.05 {
+    if abs(speed - 1.0) >= 0.05 {
         parts.append("\(Fmt.trim(speed, 1))× TFLOPS")
     }
     if abs(memDelta) >= 0.1 {
         parts.append("\(memDelta > 0 ? "+" : "−")\(Fmt.trim(abs(memDelta), 1)) B/param")
     }
-    let detail: String
-    switch best {
-    case .fp4: detail = "−0.04 c training noise"
-    case .fp8: detail = "−0.01 c training noise"
-    case .bf16: detail = ""
+    func noiseCost(_ p: Precision) -> Double {
+        switch p {
+        case .bf16: 0
+        case .fp8: -0.01
+        case .fp4: -0.04
+        }
     }
-    let deltaText = parts.isEmpty ? "lower memory footprint" : parts.joined(separator: " · ")
-    let label = current == best ? "\(best.short) vs \(ref.short)" : "\(best.short) beats \(ref.short)"
-    return VerdictCopy(label: label, delta: deltaText, positive: true, detail: detail)
+    let noiseDelta = noiseCost(best) - noiseCost(ref)
+    let detail: String
+    if abs(noiseDelta) < 0.005 {
+        detail = ""
+    } else if noiseDelta < 0 {
+        detail = "−\(Fmt.trim(-noiseDelta, 2)) c training noise"
+    } else {
+        detail = "+\(Fmt.trim(noiseDelta, 2)) c less noise than \(ref.short)"
+    }
+    let worseSpeed = speed < 0.95
+    let worseMem = memDelta > 0.1
+    let betterSpeed = speed >= 1.05
+    let betterMem = memDelta < -0.1
+    let anyWorse = worseSpeed || worseMem
+    let anyBetter = betterSpeed || betterMem
+    let deltaText = parts.isEmpty ? "same speed & memory" : parts.joined(separator: " · ")
+    let label: String
+    if current == best {
+        label = anyWorse ? "\(best.short) trade-off vs \(ref.short)" : "\(best.short) vs \(ref.short)"
+    } else if anyWorse {
+        label = "\(best.short) trade-off vs \(ref.short)"
+    } else if anyBetter {
+        label = "\(best.short) beats \(ref.short)"
+    } else {
+        label = "\(best.short) vs \(ref.short)"
+    }
+    let positive = !(worseSpeed || (worseMem && !betterSpeed))
+    return VerdictCopy(label: label, delta: deltaText, positive: positive, detail: detail)
 }
 
 private func contextVerdict(best: Int, current: Int, design: ModelDesign, b: ResearchBonuses) -> VerdictCopy {
@@ -1478,6 +1766,60 @@ private func mixerNote(_ m: MixerKind, _ s: GameState) -> String {
     }
 }
 
+struct OptionChip<T: Hashable>: Identifiable {
+    let value: T
+    let label: String
+    var locked: Bool = false
+    var help: String = ""
+    var id: T { value }
+}
+
+/// Custom horizontal chip-strip replacement for segmented pickers with locked/disabled options on macOS
+/// (`NSSegmentedControl` ignores `.disabled()` on child `Text` tags).
+struct OptionChipStrip<T: Hashable>: View {
+    let title: String
+    @Binding var selection: T
+    let options: [OptionChip<T>]
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(options) { opt in
+                let selected = selection == opt.value
+                Button {
+                    guard !opt.locked else { return }
+                    selection = opt.value
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(opt.label)
+                            .font(.caption.weight(selected ? .semibold : .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        if opt.locked {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 8, weight: .semibold))
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 6)
+                    .foregroundStyle(selected ? Color.white : (opt.locked ? Color.secondary : Color.primary))
+                    .background(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(Color.clear), in: .rect(cornerRadius: 6))
+                    .contentShape(.rect(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .disabled(opt.locked)
+                .opacity(opt.locked ? 0.5 : 1)
+                .help(opt.help)
+                .accessibilityLabel("\(title): \(opt.label)")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityHint(opt.locked ? opt.help : "")
+            }
+        }
+        .padding(2)
+        .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 8))
+    }
+}
+
 private struct LabeledPicker<T: Hashable & Identifiable & RawRepresentable>: View where T.RawValue == String {
     let title: String
     @Binding var selection: T
@@ -1485,7 +1827,7 @@ private struct LabeledPicker<T: Hashable & Identifiable & RawRepresentable>: Vie
     let enabled: (T) -> Bool
 
     var body: some View {
-        Picker(title, selection: $selection) {
+        Picker(title, selection: Binding(get: { selection }, set: { if enabled($0) { selection = $0 } })) {
             ForEach(options) { o in
                 Text(o.rawValue + (enabled(o) ? "" : " 🔒")).tag(o).disabled(!enabled(o))
             }
@@ -1501,6 +1843,7 @@ struct ForecastPanel: View {
     let interval: Double
     let state: GameState
     let derived: Derived
+    let estimate: Physics.Estimate?
     let start: () -> Void
     let ladder: () -> Void
     let resize: (Int) -> Void
@@ -1508,7 +1851,7 @@ struct ForecastPanel: View {
     var body: some View {
         let s = state
         let b = derived.bonuses
-        if let est = Physics.estimate(design, state: s, lr: lr, interval: interval) {
+        if let est = estimate {
             let f = est.forecast
             let adjF = adjusted(f)
             let known = b.has(.scalingLaws)
@@ -1528,7 +1871,17 @@ struct ForecastPanel: View {
             let days = est.days
             let advice = Training.goodputAdvice(chips: design.allChips, coverage: est.coverage, running: false, state: s, bonuses: b)
             let blocked = advice?.blocked ?? false
-            let noBase = design.mode != .scratch && design.baseModelRef == nil   // 3.9: Start used to fail only after recalling leases
+            let noBase: Bool = {
+                switch design.mode {
+                case .scratch: return false
+                case .finetune:
+                    guard let ref = design.baseModelRef else { return true }
+                    return !Physics.openModels(s, latestPerLab: nil).contains(where: { $0.model.id.uuidString == ref })
+                case .distill:
+                    guard let ref = design.baseModelRef else { return true }
+                    return !s.models.contains(where: { $0.id.uuidString == ref })
+                }
+            }()
             let postRisks = Training.postTrainingRisks(design, toy: est.toy, state: s)
             let diagnostic = Training.stabilityDiagnostic(design, lr: lr, toy: est.toy, state: s)
             VStack(alignment: .leading, spacing: 14) {
@@ -1875,6 +2228,9 @@ private struct TargetPlanner: View {
     @Binding var target: Double
     let state: GameState
     let derived: Derived
+    let estimate: Physics.Estimate?
+    let lr: LRSchedule
+    let interval: Double
 
     var body: some View {
         let s = state
@@ -1883,7 +2239,7 @@ private struct TargetPlanner: View {
             VStack(alignment: .leading, spacing: 10) {
                 if !b.has(.scalingLaws) {
                     Label("Research Neural Scaling Laws to plan by target.", systemImage: "lock.fill").foregroundStyle(.secondary)
-                } else if design.mode == .scratch, let a = HardwareCatalog.get(design.accelID), let est = Physics.estimate(design, state: s) {
+                } else if design.mode == .scratch, let a = HardwareCatalog.get(design.accelID), let est = estimate {
                     HStack {
                         Text("Target index")
                         Slider(value: $target, in: 5...99, step: 1)
@@ -1897,7 +2253,7 @@ private struct TargetPlanner: View {
                     } else if let need = LabMath.capabilityFor(index: target, base: base, set: derived.indexSet) {
                         let factor = pow(10, need - base.c)
                         let flops = (est.flops + est.postFlops) * factor
-                        let perDay = Physics.flopsPerDay(design, state: s)
+                        let perDay = Physics.flopsPerDay(design, state: s, lr: lr, interval: interval)
                         let days = perDay > 0 ? flops / perDay : .infinity
                         let cost = days.isFinite ? est.dailyCost * days : .infinity
                         let vsCurrent = factor.isFinite && factor > 0 ? (factor >= 1 ? "\(Fmt.trim(factor, 1))× more" : "\(Fmt.trim(1 / factor, 1))× less") : "—"

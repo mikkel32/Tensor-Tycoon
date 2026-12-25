@@ -127,7 +127,7 @@ struct ComputeView: View {
                             .help("Order or rent more \(p.accel.name) chips in the Hardware Store.")
                         }
                     }
-                    LazyVGrid(columns: Theme.columns(min: 130, spacing: 10), alignment: .leading, spacing: 4) {
+                    EqualColumns(minWidth: 130, spacing: 6, maxColumns: 7) {
                         LegendDot(color: .blue, label: "Training")
                         LegendDot(color: .green, label: "Inference")
                         LegendDot(color: .purple, label: "Research")
@@ -144,14 +144,14 @@ struct ComputeView: View {
                 Card {
                     CardHeader("Cloud rentals", symbol: "cloud")
                     if s.rentals.isEmpty { NextStep("Nothing rented. Rent cloud chips by the hour, or reserve them for a year or three at a discount.", action: "Hardware Store", screen: .hardware) }
-                    LazyVStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 10) {
                         ForEach(s.rentals) { r in RentalRow(rental: r, state: s) }
                     }
                 }
                 Card {
                     CardHeader("Owned hardware", symbol: "shippingbox")
                     if s.owned.isEmpty && s.orders.isEmpty { NextStep("You don't own any accelerators. Bought chips need a site with power; renting is the quick start.", action: "Hardware Store", screen: .hardware) }
-                    LazyVStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 10) {
                         ForEach(s.orders) { o in
                             if let a = HardwareCatalog.get(o.accelID) {
                                 HStack {
@@ -314,14 +314,18 @@ private struct SpotExchangeCard: View {
 
     var body: some View {
         let s = state
-        let mult = DCMarket.spotMultiplier(s)
+        let rawMult = DCMarket.spotMultiplier(s)
+        let mult = (rawMult.isFinite && rawMult > 0) ? rawMult : 1.0
         let regime = DCMarket.spotRegime(mult)
         let regimeColor: Color = regime == .low ? Color.green : (regime == .surge ? Color.orange : Color.blue)
         let regimeSymbol = regime == .low ? "arrow.down.circle.fill" : (regime == .surge ? "flame.fill" : "equal.circle.fill")
         let idleH100e = DCMarket.idleOwnedH100e(s, pools: pools)
         let baseDay = DCMarket.baseSpotRatePerH100eDay(s)
         let projectedDay = idleH100e * baseDay * mult
-        let leverage = (1.0 / mult) - 1.0
+        let creditPerDollar = 1.0 / mult
+        let rawLeverage = creditPerDollar - 1.0
+        let leverage = (!rawLeverage.isFinite || abs(rawLeverage) < 0.005) ? 0.0 : rawLeverage
+        let leverageLabel = leverage == 0.0 ? "0%" : Fmt.signedPct(leverage, decimals: 0)
         let leverageColor: Color = leverage >= 0.01 ? Color.green : (leverage <= -0.01 ? Color.orange : Color.secondary)
 
         let summaryParts: [String] = [
@@ -378,7 +382,7 @@ private struct SpotExchangeCard: View {
                             Label("Buy burst during dips", systemImage: "arrow.down.right.and.arrow.up.left")
                                 .font(.callout.weight(.semibold))
                             Spacer()
-                            Text("Today: \(Fmt.signedPct(leverage, decimals: 0)) credit value per $1 (\(Fmt.trim(1.0 / mult, 2))×)")
+                            Text("Today: \(leverageLabel) credit value per $1 (\(Fmt.trim(creditPerDollar, 2))×)")
                                 .font(.caption.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(leverageColor)
                         }
@@ -442,7 +446,8 @@ private struct OwnedRow: View {
                             Pill(text: "\(Fmt.int(sellable)) idle · older", color: Color.orange, symbol: "clock.arrow.circlepath")
                                 .help(dep.tooltip)
                         } else if dep.genFactor < 0.99 || depDrop >= 0.15 {
-                            Pill(text: "−\(Fmt.pct(depDrop, decimals: 0)) dep.",
+                            let depDropPct = max(0, Int((depDrop * 100.0).rounded()))
+                            Pill(text: depDropPct == 0 ? "0% dep." : "−\(depDropPct)% dep.",
                                  color: dep.genFactor < 0.90 ? Color.orange : Color.secondary,
                                  symbol: dep.genFactor < 0.90 ? "arrow.down.right" : nil)
                                 .help(dep.tooltip)
@@ -483,7 +488,8 @@ private struct OwnedRow: View {
                                 .foregroundStyle(dep.genFactor < 0.90 ? Color.orange : Color.secondary)
                         }
                         if let flagship = dep.flagship, dep.genFactor < 0.999 {
-                            Text("\(flagship) pushed \(a.name) resale down −\(Fmt.pct(1.0 - dep.genFactor, decimals: 0)) (age wear: \(Fmt.pct(dep.wearFactor, decimals: 0)) retained).")
+                            let genDropPct = max(0, Int(((1.0 - dep.genFactor) * 100.0).rounded()))
+                            Text("\(flagship) pushed \(a.name) resale down \(genDropPct > 0 ? "−\(genDropPct)%" : "<1%") (age wear: \(Fmt.pct(dep.wearFactor, decimals: 0)) retained).")
                                 .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         } else {
                             Text("Age wear: \(Fmt.trim(dep.ageYears, 1)) yr held (\(Fmt.pct(dep.wearFactor, decimals: 0)) retained). Standard 15% resale spread applies.")

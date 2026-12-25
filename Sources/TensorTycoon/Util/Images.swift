@@ -293,25 +293,29 @@ struct Photo: View {
     }
 }
 
-/// A caption pinned to a corner of a photo (bottom-leading unless the photo already has text there) that adapts
-/// to the photo's width without using GeometryReader.
+/// A caption pinned to a corner of a photo (bottom-leading unless the photo already has text there).
+/// Pass `compact: true` for small thumbnails to avoid multi-pass layout work during scrolling.
 struct PhotoCaptionBadge: View {
     let text: String
     let short: String
     var symbol = "photo"
     var accessibility: String
     var alignment: Alignment = .bottomLeading
+    var compact: Bool = false
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            PhotoPill(text: text, symbol: symbol).padding(6)
-            PhotoPill(text: short, symbol: symbol).padding(6)
-            Image(systemName: symbol)
-                .font(.system(size: 8, weight: .bold))
-                .foregroundStyle(.white)
-                .padding(3)
-                .background(.black.opacity(0.62), in: .circle)
-                .padding(3)
+        Group {
+            if compact {
+                Image(systemName: symbol)
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(3)
+                    .background(.black.opacity(0.62), in: .circle)
+                    .padding(3)
+            } else {
+                PhotoPill(text: text, symbol: symbol)
+                    .padding(6)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
         .allowsHitTesting(false)

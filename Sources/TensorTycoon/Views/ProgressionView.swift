@@ -146,11 +146,18 @@ struct EndlessEpochHorizonCard: View {
             if s.year >= 2034 { return 1 }
             return 0
         }()
-        let activeTier = clamp(max(s.frontier.epochTier, yearTier), 0, epochs.count - 1)
+        let totalEpochs = epochs.count - 1   // 4 post-2034 epochs (tiers 1...4); tier 0 is Pre-Epoch
+        let activeTier = clamp(max(s.frontier.epochTier, yearTier), 0, totalEpochs)
         let active = epochs[activeTier]
-        let pillText = s.frontier.epochTier > 4
-            ? "Epoch 5+ · Tier \(s.frontier.epochTier)"
-            : "Epoch \(activeTier + 1)/\(epochs.count) · \(Int(s.year))"
+        let pillText: String = {
+            if s.frontier.epochTier > totalEpochs {
+                return "Epoch \(s.frontier.epochTier) · \(Int(s.year))"
+            }
+            if activeTier == 0 {
+                return "Pre-Epoch (0/\(totalEpochs)) · \(Int(s.year))"
+            }
+            return "Epoch \(activeTier)/\(totalEpochs) · \(Int(s.year))"
+        }()
 
         Card {
             CardHeader(

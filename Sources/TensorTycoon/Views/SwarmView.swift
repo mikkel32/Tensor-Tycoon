@@ -502,10 +502,43 @@ private struct OversightControls: View {
         let b = store.derived.bonuses
         let autonomousOK = !models.isEmpty && models.allSatisfy { Swarms.canRunAutonomous($0, state, b) }
         VStack(alignment: .leading, spacing: 8) {
-            Picker("Human oversight", selection: $autonomy) {
-                ForEach(0..<3) { i in Text(AgentOrgs.oversightNames[i]).tag(i).disabled(i == 2 && !autonomousOK) }
+            LabeledContent("Human oversight") {
+                HStack(spacing: 4) {
+                    ForEach(0..<3) { i in
+                        let locked = i == 2 && !autonomousOK
+                        let selected = autonomy == i
+                        Button {
+                            guard !locked else { return }
+                            autonomy = i
+                        } label: {
+                            HStack(spacing: 4) {
+                                if locked { Image(systemName: "lock.fill").font(.caption2) }
+                                Text(AgentOrgs.oversightNames[i]).lineLimit(1)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .foregroundStyle(selected ? Color.white : (locked ? Color.secondary : Color.primary))
+                            .background(selected ? Color.accentColor : Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.chip))
+                            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.chip).strokeBorder(selected ? Color.accentColor : Theme.hairline, lineWidth: 0.7))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(locked)
+                        .opacity(locked ? 0.5 : 1)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .help(locked ? "Full autonomy opens with an engineer-level model or Automated AI Research." : AgentOrgs.oversightNames[i])
+                    }
+                }
             }
-            .pickerStyle(.segmented)
+            .onAppear {
+                if !autonomousOK && autonomy == 2 { autonomy = 1 }
+            }
+            .onChange(of: autonomy) { _, newValue in
+                if !autonomousOK && newValue == 2 { autonomy = 1 }
+            }
+            .onChange(of: autonomousOK) { _, ok in
+                if !ok && autonomy == 2 { autonomy = 1 }
+            }
             Text("More autonomy works faster (\(Fmt.trim(Swarms.autonomyOutput[clamp(autonomy, 0, Swarms.autonomyOutput.count - 1)], 2))× output) but drifts out of alignment faster (\(Fmt.trim(Swarms.autonomyDrift[clamp(autonomy, 0, Swarms.autonomyDrift.count - 1)], 1))× drift)."
                  + (abs(state.traits.drift) > 0.005 ? " Lab traits scale drift ×\(Fmt.trim(state.traits.driftKeep, 2))." : "")
                  + (autonomousOK ? "" : " Full autonomy opens with an engineer-level model or Automated AI Research."))

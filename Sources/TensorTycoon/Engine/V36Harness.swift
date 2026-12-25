@@ -522,9 +522,11 @@ enum V36Harness {
         check(CultureCatalog.masteredBranches(cs.perks).contains(.research),
               "v3.9: CultureCatalog.masteredBranches detects full .research branch")
         let cpAfterAdopt = cs.culturePoints
+        // First respec unlocks the `culture_respec` achievement (+1 CP): 2 CP refund (4 - 2 fee) + 1 CP achievement = +3 CP.
         check(cs.respecCulturePerk("r5") == nil && !cs.perks.contains("r5")
-              && cs.culturePoints == cpAfterAdopt + 2 && cs.cultureRespecCount == 1,
-              "v3.9: respecCulturePerk refunds 2 CP (4 - 2 fee) and increments cultureRespecCount")
+              && cs.culturePoints == cpAfterAdopt + 3 && cs.cultureRespecCount == 1
+              && cs.achievements.contains("culture_respec"),
+              "v3.9: respecCulturePerk refunds 2 CP (4 - 2 fee), unlocks culture_respec (+1 CP), and increments cultureRespecCount")
         let cpBeforeBranch = cs.culturePoints
         check(cs.respecCultureBranch(.research) == nil && !cs.perks.contains("r1")
               && cs.culturePoints == cpBeforeBranch + 5 && cs.cultureRespecCount == 2,

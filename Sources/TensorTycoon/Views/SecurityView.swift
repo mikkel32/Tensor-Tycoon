@@ -7,7 +7,7 @@ private func securityUpgradeBlocker(_ next: SecurityLevel, _ s: GameState) -> St
     }
     let cost = SecurityOps.upgradeCost(next, s)
     if cost > s.cash {
-        return "Needs \(Fmt.money(cost)) cash (you have \(Fmt.money(s.cash)))."
+        return "Needs \(Fmt.money(cost)) cash (you have \(Fmt.money(max(0, s.cash))))."
     }
     return nil
 }
@@ -372,7 +372,6 @@ private struct LobbyCard: View {
     @Environment(GameStore.self) private var store
     let state: GameState
     @State private var budgetLog = 5.0
-    @State private var loaded = false
 
     var body: some View {
         let s = state
@@ -406,9 +405,10 @@ private struct LobbyCard: View {
             }
         }
         .onAppear {
-            guard !loaded else { return }
-            loaded = true
-            budgetLog = s.lobbyBudget > 0 ? log10(s.lobbyBudget) : 4
+            budgetLog = s.lobbyBudget > 0 ? clamp(log10(s.lobbyBudget), 4, 8) : 4
+        }
+        .onChange(of: s.lobbyBudget) { _, newValue in
+            budgetLog = newValue > 0 ? clamp(log10(newValue), 4, 8) : 4
         }
     }
 }

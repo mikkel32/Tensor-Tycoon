@@ -342,7 +342,9 @@ enum DCMarket {
         let credits = spotBurstCreditValue(cash: amount, multiplier: mult)
         guard credits.isFinite, credits > 0 else { return "Invalid spot quote." }
         s.cash -= amount
+        s.month.costRent += amount
         s.frontier.spotBurstCredits += credits
+        s.frontier.spotBurstCashPaid += amount
         let ratio = Fmt.trim(1.0 / mult, 2)
         Sim.news(&s, "Bought \(Fmt.money(credits)) in spot compute credits",
                  "Paid \(Fmt.money(amount)) at \(Fmt.trim(mult, 2))× spot (\(ratio)× credit value). Credits automatically offset future cloud rental bills.",
@@ -362,7 +364,8 @@ enum DCMarket {
             s.frontier.spotRevenueMonth = 0
         }
         if s.frontier.spotSellEnabled {
-            let idle = idleOwnedH100e(s)
+            let pools = Economy.pools(s)
+            let idle = idleOwnedH100e(s, pools: pools)
             if idle > 0 {
                 let spotIncome = idle * baseSpotRatePerH100eDay(s) * spotMult
                 if spotIncome.isFinite && spotIncome > 0 {
@@ -371,6 +374,28 @@ enum DCMarket {
                     s.cash += spotIncome
                     s.month.revCloud += spotIncome
                     s.lifetimeRevenue += spotIncome
+                    // Charge incremental active power draw (0.65× TDP above the 0.3× idle baseline in Sim.dailyCosts).
+                    var idleShareByAccel: [String: Double] = [:]
+                    for p in pools where p.owned > 0 {
+                        let idleOwned = max(0, p.owned - p.allocated)
+                        if idleOwned > 0 { idleShareByAccel[p.accel.id] = Double(idleOwned) / Double(p.owned) }
+                    }
+                    let grid = Power.gridMultiplier(s)
+                    var spotPower = 0.0
+                    for bt in s.owned {
+                        guard let share = idleShareByAccel[bt.accelID], share > 0,
+                              let a = HardwareCatalog.get(bt.accelID),
+                              let site = s.sites.first(where: { $0.id == bt.siteID }),
+                              site.isReady(s.date), !site.stateFunded else { continue }
+                        let draw = Economy.chipKW(a) * Double(bt.count) * share * 0.65
+                        spotPower += draw * site.pue * 24 * site.powerPrice * (site.kind == .colo || site.kind == .datacenter ? grid : 1)
+                            * Nations.powerFactor(s, location: site.locationID)
+                    }
+                    spotPower *= max(0.1, Power.billFactor(s) * EpochEngine.powerEfficiency(s))
+                    if spotPower.isFinite && spotPower > 0 {
+                        s.cash -= spotPower
+                        s.month.costPower += spotPower
+                    }
                 }
             }
         }
@@ -379,7 +404,17 @@ enum DCMarket {
             let afterCloudCredits = max(0, rentDay - max(0, s.cloudCredits))
             let applied = min(s.frontier.spotBurstCredits, afterCloudCredits)
             if applied.isFinite && applied > 0 {
+                let basis = s.frontier.spotBurstCredits > 0 ? min(1, max(0, s.frontier.spotBurstCashPaid / s.frontier.spotBurstCredits)) : 1
+                let cashOffset = applied * basis
                 s.frontier.spotBurstCredits = max(0, s.frontier.spotBurstCredits - applied)
+                s.frontier.spotBurstCashPaid = max(0, s.frontier.spotBurstCashPaid - cashOffset)
+                if s.frontier.spotBurstCredits <= 0.01 {
+                    s.frontier.spotBurstCredits = 0
+                    s.frontier.spotBurstCashPaid = 0
+                }
+                // Upfront cash purchase was already expensed to costRent in buySpotBurst; offset full applied list
+                // amount against both cash and costRent so Books reconciles to $0.00 every day and lifetime costRent
+                // equals exact cash paid.
                 s.cash += applied
                 s.month.costRent -= applied
             }

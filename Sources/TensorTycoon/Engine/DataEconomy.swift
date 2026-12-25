@@ -576,7 +576,9 @@ enum DataEconomy {
     /// a run's validation curve (pass the run's snapshot).
     static func uniqueTokensT(_ d: ModelDesign, state s: GameState, sources: [String]) -> Double {
         let p = plan(d, state: s, sources: sources)
-        return Physics.availableTokensT(sources, y: s.year, bonuses: s.bonuses) + p.syntheticUniqueT + (p.active ? p.extraUniqueT : 0)
+        var unique = Physics.availableTokensT(sources, y: s.year, bonuses: s.bonuses) + p.syntheticUniqueT + RLGyms.verifiableTokensT(s) + (p.active ? p.extraUniqueT : 0)
+        if abs(s.traits.dataTokens) > 1e-6 { unique *= max(0.1, 1 + s.traits.dataTokens) }
+        return unique
     }
 
     /// Whether contamination nobody caught leaves a finished run's model benchmark-tuned (a hashed roll on the run).

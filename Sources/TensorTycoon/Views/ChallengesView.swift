@@ -56,7 +56,7 @@ struct GrandChallengesSection: View {
                                    ?? "Every challenge has run its course.", compact: true)
             }
         } else {
-            LazyVStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 18) {
                 ForEach(live) { e in ChallengeEditionCard(state: state, edition: e) }
             }
         }
@@ -201,7 +201,7 @@ struct UpcomingChallengesCard: View {
             if up.isEmpty {
                 Text("Nothing scheduled.").font(.caption).foregroundStyle(.secondary)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(up, id: \.0.id) { d, when in
                         HStack(spacing: 10) {
                             Image(systemName: d.symbol).foregroundStyle(.white).frame(width: 28, height: 28).background(Color.orange.gradient, in: .rect(cornerRadius: 7))
@@ -239,7 +239,7 @@ struct ChallengeHistoryCard: View {
             if done.isEmpty {
                 Text("No results yet.").font(.caption).foregroundStyle(.secondary)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(Array(done.prefix(10))) { e in
                         if let d = e.def {
                             VStack(alignment: .leading, spacing: 2) {
@@ -312,7 +312,7 @@ struct ChallengeCatalogueCard: View {
                 .labelsHidden()
                 .accessibilityLabel("Filter challenges by track")
             }
-            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
                 ForEach(filtered) { d in
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: d.symbol).frame(width: 22).foregroundStyle(.orange)
@@ -580,7 +580,7 @@ struct CommunityLogCard: View {
             if state.challenges.log.isEmpty {
                 Text("Nothing yet. Publish something.").font(.caption).foregroundStyle(.secondary)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(Array(state.challenges.log.prefix(12).enumerated()), id: \.offset) { _, l in
                         Text(l).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
@@ -602,10 +602,14 @@ struct ReposCard: View {
             if repos.isEmpty {
                 EmptyStateView(symbol: "lock.open.fill", title: "Nothing open-sourced yet", message: "Publish a tool below, or open a model's weights. Everything you give away gathers its own community.", compact: true)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(repos) { r in
                         let toolInfo = r.kind == .tool ? OpenSource.tool(r) : nil
-                        let maintCount = r.kind != .model ? OpenSource.maintainers(OpenRepo(id: r.id, kind: r.kind, name: r.name, released: r.released, maintained: true)) : 0
+                        let maintCount: Int = switch r.kind {
+                        case .tool: toolInfo?.maintainers ?? 2
+                        case .challenge: 1
+                        case .model: 0
+                        }
                         HStack(spacing: 10) {
                             Image(systemName: r.kind == .model ? "cube.box.fill" : (r.kind == .tool ? (toolInfo?.symbol ?? "hammer.fill") : "lock.shield.fill"))
                                 .foregroundStyle(.white).frame(width: 26, height: 26).background((r.kind == .model ? Color.blue : (r.kind == .tool ? Color.teal : Color.purple)).gradient, in: .rect(cornerRadius: 6))
@@ -649,7 +653,7 @@ struct OpenToolsCard: View {
         let releasedIDs = Set(state.challenges.repos.map(\.id))
         Card {
             CardHeader("Tools you could open-source", symbol: "hammer.fill", subtitle: "Libraries, data and protocols: each one needs maintainers")
-            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
                 ForEach(ChallengeCatalog.tools) { t in
                     let blocker = OpenSource.toolBlocker(t, state)
                     let released = releasedIDs.contains("tool:\(t.id)")
@@ -695,7 +699,7 @@ struct OpenWeightsCard: View {
             if closed.isEmpty {
                 Text("No released closed-weights models.").font(.caption).foregroundStyle(.secondary)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(closed.prefix(5)) { m in
                         let q = OpenSource.modelQuality(m, state)
                         let tier = SafetyFramework.tier(m)

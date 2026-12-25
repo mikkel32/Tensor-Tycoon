@@ -153,22 +153,38 @@ enum Tone: Hashable, Sendable {
 
 // MARK: - Number formatting
 
+/// Converts a floating-point chip count safely to `Int` without trapping on NaN, infinity, negative or huge values.
+func safeChipInt(_ v: Double) -> Int {
+    guard v.isFinite else { return 0 }
+    return Int(max(0, min(Double(Int.max / 2), v)))
+}
+
 /// View-side additions to `Fmt`: signed values with a true minus sign, so gains and losses line up and read the same
 /// on every screen.
 extension Fmt {
+    private static func isFormattedZero(_ s: String) -> Bool {
+        !s.contains(where: { $0 >= "1" && $0 <= "9" })
+    }
+
     /// "+$1.2M" / "−$450K".
     static func signedMoney(_ v: Double, decimals: Int = 1) -> String {
-        (v < 0 ? "−" : "+") + money(abs(v), decimals: decimals)
+        guard v.isFinite else { return v.isNaN ? "—" : (v < 0 ? "−$∞" : "+$∞") }
+        let mag = money(abs(v), decimals: decimals)
+        return (v < 0 && !isFormattedZero(mag) ? "−" : "+") + mag
     }
 
     /// "+12%" / "−3.5%" from a fraction.
     static func signedPct(_ v: Double, decimals: Int = 0) -> String {
-        (v < 0 ? "−" : "+") + pct(abs(v), decimals: decimals)
+        guard v.isFinite else { return v.isNaN ? "—" : (v < 0 ? "−∞%" : "+∞%") }
+        let mag = pct(abs(v), decimals: decimals)
+        return (v < 0 && !isFormattedZero(mag) ? "−" : "+") + mag
     }
 
     /// "+1.5" / "−2" with trailing zeros trimmed.
     static func signed(_ v: Double, _ decimals: Int = 1) -> String {
-        (v < 0 ? "−" : "+") + trim(abs(v), decimals)
+        guard v.isFinite else { return v.isNaN ? "—" : (v < 0 ? "−∞" : "+∞") }
+        let mag = trim(abs(v), decimals)
+        return (v < 0 && !isFormattedZero(mag) ? "−" : "+") + mag
     }
 
 }

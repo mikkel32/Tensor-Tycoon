@@ -52,8 +52,8 @@ struct AlertBanners: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
-                    .background(.regularMaterial, in: .capsule)
-                    .overlay(Capsule().strokeBorder(.separator.opacity(0.6), lineWidth: 0.5))
+                    .background(Color(nsColor: .controlBackgroundColor).opacity(0.97), in: .capsule)
+                    .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.75))
                 }
             }
             .animation(.spring(duration: 0.35), value: unread.map(\.id))
@@ -98,7 +98,7 @@ struct AlertBanner: View {
         }
         .padding(12)
         .frame(width: 350, alignment: .leading)
-        .background(.regularMaterial, in: .rect(cornerRadius: 14))
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.97), in: .rect(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(alert.tint.opacity(alert.critical || alert.celebrate ? 0.75 : 0.4), lineWidth: alert.critical ? 1.5 : 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(alert.critical ? "Critical alert" : (alert.celebrate ? "Milestone alert" : "Alert"))

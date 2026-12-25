@@ -1255,23 +1255,55 @@ enum ResearchCatalog {
 
     static let masteryItems: [ResearchItem] = core + lateGame + capabilityTech
     static let masteryItemsByCategory: [ResearchCategory: [ResearchItem]] = Dictionary(grouping: masteryItems, by: \.category)
+    private static let masteryCacheLock = NSLock()
+    nonisolated(unsafe) private static var masteryCache: [Set<String>: [ResearchCategory: CategoryMastery]] = [:]
+    private static let maxMasteryCacheEntries = 64
+
+    static func allMasteries(researched: Set<String>) -> [ResearchCategory: CategoryMastery] {
+        masteryCacheLock.lock()
+        if let hit = masteryCache[researched] {
+            masteryCacheLock.unlock()
+            return hit
+        }
+        masteryCacheLock.unlock()
+
+        var counts: [ResearchCategory: Int] = [:]
+        for item in masteryItems where researched.contains(item.id) {
+            counts[item.category, default: 0] += 1
+        }
+        var result: [ResearchCategory: CategoryMastery] = [:]
+        result.reserveCapacity(ResearchCategory.allCases.count)
+        for category in ResearchCategory.allCases {
+            let total = masteryItemsByCategory[category]?.count ?? 0
+            let done = counts[category] ?? 0
+            let frac = total > 0 ? Double(done) / Double(total) : 0
+            let tier: Int
+            if total > 0 && done >= total { tier = 4 }
+            else if frac >= 0.75 { tier = 3 }
+            else if frac >= 0.50 { tier = 2 }
+            else if frac >= 0.25 { tier = 1 }
+            else { tier = 0 }
+            result[category] = CategoryMastery(category: category, done: done, total: total, tier: tier)
+        }
+
+        masteryCacheLock.lock()
+        if masteryCache.count >= maxMasteryCacheEntries {
+            masteryCache.removeAll(keepingCapacity: true)
+        }
+        masteryCache[researched] = result
+        masteryCacheLock.unlock()
+        return result
+    }
 
     static func mastery(for category: ResearchCategory, researched: Set<String>) -> CategoryMastery {
-        let items = masteryItemsByCategory[category] ?? []
-        let total = items.count
-        let done = items.reduce(0) { $0 + (researched.contains($1.id) ? 1 : 0) }
-        let frac = total > 0 ? Double(done) / Double(total) : 0
-        let tier: Int
-        if total > 0 && done >= total { tier = 4 }
-        else if frac >= 0.75 { tier = 3 }
-        else if frac >= 0.50 { tier = 2 }
-        else if frac >= 0.25 { tier = 1 }
-        else { tier = 0 }
-        return CategoryMastery(category: category, done: done, total: total, tier: tier)
+        allMasteries(researched: researched)[category] ?? CategoryMastery(category: category, done: 0, total: 0, tier: 0)
     }
 
     static func categoryMastery(_ researched: Set<String>) -> [CategoryMastery] {
-        ResearchCategory.allCases.filter { $0 != .exotic }.map { mastery(for: $0, researched: researched) }
+        let map = allMasteries(researched: researched)
+        return ResearchCategory.allCases.filter { $0 != .exotic }.map {
+            map[$0] ?? CategoryMastery(category: $0, done: 0, total: 0, tier: 0)
+        }
     }
 
     static func masterySpeedBonus(for item: ResearchItem, researched: Set<String>) -> Double {

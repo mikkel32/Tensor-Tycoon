@@ -62,7 +62,7 @@ struct StarsPanel: View {
                                message: "Star candidates (gold border) come onto the market every few months, and a veteran with skill 82+ after two years can become one. Each star has a personality, a specialty, a trait and an ambition — and rival labs will try to hire them unless they're Loyal.",
                                compact: true)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 340), spacing: 12)], alignment: .leading, spacing: 12) {
+                EqualColumns(minWidth: 340, spacing: 12, maxColumns: 4) {
                     ForEach(st.profiles) { p in
                         if let e = empByID[p.id] { StarCard(profile: p, employee: e, state: s) }
                     }
@@ -190,11 +190,29 @@ private struct BiddingWarCard: View {
     let state: GameState
     @State private var levers: Set<StarLever> = [.salary]
 
+    private func isHeld(_ l: StarLever, _ p: StarProfile) -> Bool {
+        (l == .title && !p.title.isEmpty) || (l == .compute && p.computeBudget > 0) || (l == .mandate && p.mandate)
+    }
+
+    private func validLevers(for s: GameState, profile p: StarProfile) -> Set<StarLever> {
+        Set(StarLever.allCases.filter { Stars.fits(p, $0) && (!s.isPublicProgram || $0 != .equity) && !isHeld($0, p) })
+    }
+
+    private var offerIdentity: String {
+        "\(offer.star)|\(offer.lab)"
+    }
+
+    private var syncKey: String {
+        let p = state.stars.profiles.first { $0.id == offer.star }
+        return "\(offer.star)|\(offer.lab)|\(offer.round)|\(state.isPublicProgram)|\(p?.title ?? "")|\(p?.computeBudget ?? 0)|\(p?.mandate ?? false)"
+    }
+
     var body: some View {
         let s = state
         let o = offer
         let p = s.stars.profiles.first { $0.id == o.star }
         let e = s.employees.first { $0.id.uuidString == o.star }
+        let selectedLevers = p.map { levers.intersection(validLevers(for: s, profile: $0)) } ?? []
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "flame.fill").foregroundStyle(.orange)
@@ -205,45 +223,90 @@ private struct BiddingWarCard: View {
             Text("Their offer: \(Stars.offerSummary(s, o)).").font(.callout)
             if let p { Text("\(p.personality.title): \(p.personality.blurb)").font(.caption).foregroundStyle(.secondary) }
             if let p, let e {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 8)], alignment: .leading, spacing: 6) {
-                    ForEach(StarLever.allCases.filter { Stars.fits(p, $0) && (!s.isPublicProgram || $0 != .equity) }) { l in
-                        let held = (l == .title && !p.title.isEmpty) || (l == .compute && p.computeBudget > 0) || (l == .mandate && p.mandate)
-                        Toggle(isOn: Binding(get: { levers.contains(l) && !held }, set: { on in if on { levers.insert(l) } else { levers.remove(l) } })) {
-                            VStack(alignment: .leading, spacing: 0) {
-                                Label(leverText(l, s, o, p, e), systemImage: l.symbol).font(.caption.weight(.semibold))
-                                Text(held ? "Already has it" : weightText(p.personality.weight(l))).font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }
-                        .toggleStyle(.checkbox)
-                        .disabled(held)
-                    }
-                }
-                let odds = Stars.stayOdds(s, levers) ?? 0
-                let ret = clamp(s.traits.retention, -0.5, 0.75)
-                if abs(ret) >= 0.005 {
-                    Label("Culture retention shifts staying hold by \(Fmt.signed(ret * 3, 1)) (\(ret > 0 ? "−" : "+")\(Fmt.pct(abs(ret), decimals: 0)) baseline poaching risk).",
-                          systemImage: ret > 0 ? "shield.lefthalf.filled" : "exclamationmark.shield.fill")
-                        .font(.caption)
-                        .foregroundStyle(ret > 0 ? Color.green : Color.orange)
-                }
-                HStack(spacing: 10) {
-                    Text("Chance they stay").font(.caption)
-                    Meter(value: odds, tint: odds >= 0.6 ? Color.green : (odds >= 0.35 ? Color.orange : Color.red), height: 8).frame(width: 160)
-                    Text(Fmt.pct(odds, decimals: 0)).font(.callout.weight(.bold).monospacedDigit())
-                    Spacer()
-                    Button("Let them go gracefully") { store.act("You let \(Stars.firstName(o.name)) go") { $0.starLetGo() } }
-                        .help("Part on good terms — they may ask to return later as a boomerang star.")
-                    Button(levers.isEmpty ? "Just talk to them" : "Send counter-offer") { store.act(nil) { $0.starCounter(levers) } }
-                        .buttonStyle(.borderedProminent)
-                        .help(levers.isEmpty ? "Appeal to loyalty and morale with no extra package" : "Send the selected retention package")
-                }
-                Text(s.isPublicProgram ? "If they turn you down, \(Stars.labName(s, o.lab)) may go higher for another round — or win. Public retention uses pay, titles and research resources, never equity." : "If they turn you down, \(Stars.labName(s, o.lab)) may go higher for another round — or win. Pay rises are permanent; stock, titles and clusters stay given.")
-                    .font(.caption2).foregroundStyle(.tertiary)
+                counterControls(s: s, o: o, p: p, e: e, selectedLevers: selectedLevers)
             }
         }
         .padding(12)
         .background(Color.orange.opacity(0.08), in: .rect(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.orange.opacity(0.5), lineWidth: 1))
+        .onAppear {
+            if let p { levers.formIntersection(validLevers(for: s, profile: p)) }
+        }
+        .onChange(of: offerIdentity) { _, _ in
+            if let p {
+                levers = Set([StarLever.salary]).intersection(validLevers(for: s, profile: p))
+            } else {
+                levers = []
+            }
+        }
+        .onChange(of: syncKey) { _, _ in
+            if let p {
+                levers.formIntersection(validLevers(for: s, profile: p))
+            } else {
+                levers = []
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func counterControls(s: GameState, o: StarOffer, p: StarProfile, e: Employee, selectedLevers: Set<StarLever>) -> some View {
+        let choices = StarLever.allCases.filter { Stars.fits(p, $0) && (!s.isPublicProgram || $0 != .equity) }
+        EqualColumns(minWidth: 200, spacing: 8, maxColumns: 3) {
+            ForEach(choices) { l in
+                leverToggle(l, s: s, o: o, p: p, e: e, selectedLevers: selectedLevers)
+            }
+        }
+        let odds = Stars.stayOdds(s, selectedLevers) ?? 0
+        let oddsTint: Color = odds >= 0.6 ? .green : (odds >= 0.35 ? .orange : .red)
+        let ret = clamp(s.traits.retention, -0.5, 0.75)
+        if abs(ret) >= 0.005 {
+            let retIcon = ret > 0 ? "shield.lefthalf.filled" : "exclamationmark.shield.fill"
+            let retDir = ret > 0 ? "−" : "+"
+            let retColor: Color = ret > 0 ? .green : .orange
+            Label("Culture retention shifts staying hold by \(Fmt.signed(ret * 3, 1)) (\(retDir)\(Fmt.pct(abs(ret), decimals: 0)) baseline poaching risk).", systemImage: retIcon)
+                .font(.caption)
+                .foregroundStyle(retColor)
+        }
+        HStack(spacing: 10) {
+            Text("Chance they stay").font(.caption)
+            Meter(value: odds, tint: oddsTint, height: 8).frame(width: 160)
+            Text(Fmt.pct(odds, decimals: 0)).font(.callout.weight(.bold).monospacedDigit())
+            Spacer()
+            Button("Let them go gracefully") { store.act("You let \(Stars.firstName(o.name)) go") { $0.starLetGo() } }
+                .help("Part on good terms — they may ask to return later as a boomerang star.")
+            Button(selectedLevers.isEmpty ? "Just talk to them" : "Send counter-offer") {
+                let submit = levers.intersection(validLevers(for: s, profile: p))
+                store.act(nil) { $0.starCounter(submit) }
+            }
+            .buttonStyle(.borderedProminent)
+            .help(selectedLevers.isEmpty ? "Appeal to loyalty and morale with no extra package" : "Send the selected retention package")
+        }
+        let footerText = s.isPublicProgram
+            ? "If they turn you down, \(Stars.labName(s, o.lab)) may go higher for another round — or win. Public retention uses pay, titles and research resources, never equity."
+            : "If they turn you down, \(Stars.labName(s, o.lab)) may go higher for another round — or win. Pay rises are permanent; stock, titles and clusters stay given."
+        Text(footerText)
+            .font(.caption2).foregroundStyle(.tertiary)
+    }
+
+    private func leverToggle(_ l: StarLever, s: GameState, o: StarOffer, p: StarProfile, e: Employee, selectedLevers: Set<StarLever>) -> some View {
+        let held = isHeld(l, p)
+        let titleText = leverText(l, s, o, p, e)
+        let subText = held ? "Already has it" : weightText(p.personality.weight(l))
+        let toggleBinding = Binding<Bool>(
+            get: { selectedLevers.contains(l) },
+            set: { on in
+                guard !held else { return }
+                if on { levers.insert(l) } else { levers.remove(l) }
+            }
+        )
+        return Toggle(isOn: toggleBinding) {
+            VStack(alignment: .leading, spacing: 0) {
+                Label(titleText, systemImage: l.symbol).font(.caption.weight(.semibold))
+                Text(subText).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .toggleStyle(.checkbox)
+        .disabled(held)
     }
 
     func leverText(_ l: StarLever, _ s: GameState, _ o: StarOffer, _ p: StarProfile, _ e: Employee) -> String {
@@ -450,7 +513,7 @@ private struct ChemistryStrip: View {
         VStack(alignment: .leading, spacing: 6) {
             Divider()
             Text("Chemistry").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 10)], alignment: .leading, spacing: 6) {
+            EqualColumns(minWidth: 280, spacing: 10, maxColumns: 4) {
                 ForEach(Array(pairs.enumerated()), id: \.offset) { _, x in
                     HStack(spacing: 6) {
                         Image(systemName: x.c >= 0.3 ? "link" : (x.c <= -0.3 ? "bolt.horizontal.fill" : "equal"))
@@ -551,7 +614,7 @@ private struct RivalStarsStrip: View {
                     Spacer()
                     if let why = Stars.raidBlocker(s) { Text(why).font(.caption2).foregroundStyle(.secondary) }
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 10)], alignment: .leading, spacing: 6) {
+                EqualColumns(minWidth: 300, spacing: 10, maxColumns: 4) {
                     ForEach(rivals.prefix(6)) { m in RaidRow(member: m, state: s) }
                 }
             }

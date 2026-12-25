@@ -30,7 +30,7 @@ struct UpdateBanner: View {
                 UpdatePrimaryButton()
             }
             .padding(16)
-            .background(.regularMaterial, in: .rect(cornerRadius: 18))
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.97), in: .rect(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.accentGradient, lineWidth: 1.5))
             .environment(\.colorScheme, .dark)
             .transition(.move(edge: .top).combined(with: .opacity))

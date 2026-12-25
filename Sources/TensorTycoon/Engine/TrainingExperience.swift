@@ -991,7 +991,9 @@ enum TrainingExperience {
     /// synthetic share, and the data-economy datasets it held when it started (bought, licensed, processed, synthetic).
     static func validationUniqueT(_ run: TrainingRun, _ s: GameState) -> Double {
         guard let plan = run.dataPlan else { return DataEconomy.uniqueTokensT(run.design, state: s, sources: run.dataSnapshot) }
-        return Physics.availableTokensT(run.dataSnapshot, y: s.year, bonuses: s.bonuses) + plan.syntheticUniqueT + (plan.active ? plan.extraUniqueT : 0)
+        var unique = Physics.availableTokensT(run.dataSnapshot, y: s.year, bonuses: s.bonuses) + plan.syntheticUniqueT + RLGyms.verifiableTokensT(s) + (plan.active ? plan.extraUniqueT : 0)
+        if abs(s.traits.dataTokens) > 1e-6 { unique *= max(0.1, 1 + s.traits.dataTokens) }
+        return unique
     }
 
     /// The validation series for the Training page, on the run's own unique data.

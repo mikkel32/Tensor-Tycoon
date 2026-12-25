@@ -162,6 +162,7 @@ extension SectionHeader where Trailing == EmptyView {
 /// Standard scrolling page: a header (the screen's symbol, title, subtitle and a "?" that explains the screen), then
 /// the content. Pass `screen` so the header gets its symbol and help.
 struct Page<Content: View>: View {
+    @Environment(GameStore.self) private var store
     let title: String
     var subtitle: String? = nil
     var screen: Screen? = nil
@@ -178,9 +179,20 @@ struct Page<Content: View>: View {
             .padding(Theme.pagePadding)
             .frame(maxWidth: Theme.pageMaxWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
+            .background(alignment: .top) {
+                LinearGradient(colors: [Color.indigo.opacity(0.08), .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 260)
+                    .allowsHitTesting(false)
+            }
         }
-        .scrollContentBackground(.hidden)
-        .background(PageBackground())
+        .scrollContentBackground(.visible)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onScrollPhaseChange { _, phase in
+            store.setScrollActive(phase != .idle)
+        }
+        .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { _, _ in
+            store.noteScrollMovement()
+        }
     }
 }
 
@@ -956,7 +968,7 @@ struct ToastView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
         .frame(maxWidth: 540)
-        .glassEffect(.regular, in: .capsule)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.97), in: .capsule)
         .overlay(
             Capsule()
                 .strokeBorder(toast.isError ? Color.orange.opacity(0.55) : Theme.hairline, lineWidth: 0.75)
@@ -980,7 +992,7 @@ struct QuantityPicker: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Button { value = max(range.lowerBound, value / 2) } label: { Image(systemName: "minus") }
+            Button { value = fit(fit(value) / 2) } label: { Image(systemName: "minus") }
                 .buttonStyle(.bordered)
                 .disabled(value <= range.lowerBound)
                 .help("Halve").accessibilityLabel("Halve the quantity")
@@ -990,7 +1002,7 @@ struct QuantityPicker: View {
                 .frame(width: 110)
                 .multilineTextAlignment(.center)
                 .accessibilityLabel("Quantity")
-                .onAppear { value = fit(value); text = Fmt.int(value) }
+                .onAppear { text = Fmt.int(fit(value)) }
                 .onChange(of: text) { _, new in
                     let digits = new.filter(\.isNumber)
                     guard !digits.isEmpty, let n = Int(digits.prefix(12)) else { return }
@@ -1001,12 +1013,22 @@ struct QuantityPicker: View {
                 .onSubmit { text = Fmt.int(value) }
                 .onChange(of: value) { _, new in
                     let v = fit(new)
-                    if v != new { value = v; return }
+                    if v != new {
+                        text = Fmt.int(v)
+                        DispatchQueue.main.async { if value != v { value = v } }
+                        return
+                    }
                     if Int(text.filter(\.isNumber).prefix(12)) != v { text = Fmt.int(v) }
                 }
                 // 3.9: the range shrinks when delegates take free chips: don't keep a number the action will refuse.
-                .onChange(of: range) { _, _ in value = fit(value) }
-            Button { value = min(upper, max(1, value * 2)) } label: { Image(systemName: "plus") }
+                .onChange(of: range) { _, _ in
+                    let v = fit(value)
+                    if v != value {
+                        DispatchQueue.main.async { if value != v { value = v } }
+                    }
+                    if Int(text.filter(\.isNumber).prefix(12)) != v { text = Fmt.int(v) }
+                }
+            Button { value = fit(max(1, fit(value) * 2)) } label: { Image(systemName: "plus") }
                 .buttonStyle(.bordered)
                 .disabled(value >= upper)
                 .help("Double").accessibilityLabel("Double the quantity")
@@ -1034,26 +1056,35 @@ extension View {
 
 func signedMoney(_ v: Double) -> String { Fmt.signedMoney(v) }
 
+private struct LogBarCanvas: View, Equatable {
+    let ratio: Double
+
+    var body: some View {
+        Canvas { ctx, size in
+            func pos(_ v: Double) -> CGFloat { clamp((log10(max(v, 0.001)) + 1) / 3, 0, 1) * size.width }
+            let h = size.height
+            let track = Path(roundedRect: CGRect(x: 0, y: 0, width: size.width, height: h), cornerRadius: h / 2)
+            ctx.fill(track, with: .color(Color.primary.opacity(0.10)))
+            let w = min(size.width, max(6, pos(ratio)))
+            let bar = Path(roundedRect: CGRect(x: 0, y: 0, width: w, height: h), cornerRadius: h / 2)
+            ctx.fill(bar, with: .color(ratio >= 1 ? Color.green : Color.orange))
+            let refX = pos(1)
+            ctx.fill(Path(CGRect(x: refX - 0.75, y: -2, width: 1.5, height: h + 4)), with: .color(.secondary))
+        }
+    }
+}
+
 /// Horizontal bar for a ratio vs a reference (1.0), drawn on a log scale from 1/10x to 100x.
-struct LogBarRow: View {
+struct LogBarRow: View, Equatable {
     let label: String
     let ratio: Double
 
     var body: some View {
         HStack(spacing: 10) {
             Text(label).font(.caption).lineLimit(1).frame(width: 120, alignment: .leading)
-            Canvas { ctx, size in
-                func pos(_ v: Double) -> CGFloat { clamp((log10(max(v, 0.001)) + 1) / 3, 0, 1) * size.width }
-                let h = size.height
-                let track = Path(roundedRect: CGRect(x: 0, y: 0, width: size.width, height: h), cornerRadius: h / 2)
-                ctx.fill(track, with: .color(Color.primary.opacity(0.10)))
-                let w = min(size.width, max(6, pos(ratio)))
-                let bar = Path(roundedRect: CGRect(x: 0, y: 0, width: w, height: h), cornerRadius: h / 2)
-                ctx.fill(bar, with: .color(ratio >= 1 ? Color.green : Color.orange))
-                let refX = pos(1)
-                ctx.fill(Path(CGRect(x: refX - 0.75, y: -2, width: 1.5, height: h + 4)), with: .color(.secondary))
-            }
-            .frame(height: 12)
+            LogBarCanvas(ratio: ratio)
+                .equatable()
+                .frame(height: 12)
             Text("\(Fmt.trim(ratio, ratio < 10 ? 2 : 0))×").font(.caption.monospacedDigit()).frame(width: 52, alignment: .trailing)
         }
         .help("\(label): \(Fmt.trim(ratio, ratio < 10 ? 2 : 0))× vs 1.0× reference (green ≥ 1×, orange < 1×)")
@@ -1117,15 +1148,18 @@ struct CalmDisclosure<Content: View>: View {
     let symbol: String
     let summary: String
     var accent: Color = .secondary
+    private let key: String?
     @State private var expanded: Bool
     private let content: () -> Content
 
-    init(_ title: String, symbol: String, summary: String, accent: Color = .secondary, initiallyExpanded: Bool = false, @ViewBuilder content: @escaping () -> Content) {
+    init(_ title: String, symbol: String, summary: String, accent: Color = .secondary, initiallyExpanded: Bool = false, key: String? = nil, @ViewBuilder content: @escaping () -> Content) {
         self.title = title
         self.symbol = symbol
         self.summary = summary
         self.accent = accent
-        self._expanded = State(initialValue: initiallyExpanded)
+        self.key = key
+        let initial = key.flatMap { UserDefaults.standard.object(forKey: "disclosure.\($0)") as? Bool } ?? initiallyExpanded
+        self._expanded = State(initialValue: initial)
         self.content = content
     }
 
@@ -1133,6 +1167,9 @@ struct CalmDisclosure<Content: View>: View {
         Card {
             Button {
                 expanded.toggle()
+                if let key {
+                    UserDefaults.standard.set(expanded, forKey: "disclosure.\(key)")
+                }
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: symbol)

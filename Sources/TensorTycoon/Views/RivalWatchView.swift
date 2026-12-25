@@ -121,21 +121,21 @@ private struct WatchHero: View {
 
 // MARK: - Release radar
 
-private struct LaneSpan {
-    enum Style { case pretrain, posttrain, window, unknown, yours }
+private struct LaneSpan: Equatable {
+    enum Style: Equatable { case pretrain, posttrain, window, unknown, yours }
     var from: Double
     var to: Double
     var style: Style
     var help: String
 }
 
-private struct LaneMarker {
+private struct LaneMarker: Equatable {
     var at: Double
     var symbol: String
     var help: String
 }
 
-private struct RadarTick: Identifiable {
+private struct RadarTick: Identifiable, Equatable {
     var id: Int
     var x: Double
     var label: String
@@ -156,11 +156,14 @@ private struct ReleaseRadarCard: View {
             CardHeader("Release radar", symbol: "calendar.day.timeline.left",
                        subtitle: "Training runs and rumoured launch windows over the next 12 months")
             RadarAxis(ticks: Self.ticks(start: start, end: end, frac: frac))
+                .equatable()
             RadarLane(label: "\(s.companyName) (you)", sublabel: yourSublabel(s), color: Theme.logoColor(s.logoColor),
                       spans: yourSpans(s, frac: frac), markers: yourMarkers(s, frac: frac), today: today)
+                .equatable()
             ForEach(rows) { r in
                 RadarLane(label: r.lab, sublabel: "\(r.project.name) · \(r.outlook.phase.rawValue)", color: Theme.competitorColor(r.color),
                           spans: spans(r, frac: frac), markers: markers(r, start: start, frac: frac), today: today)
+                    .equatable()
             }
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
@@ -257,7 +260,7 @@ private struct ReleaseRadarCard: View {
     }
 }
 
-private struct RadarAxis: View {
+private struct RadarAxis: View, Equatable {
     let ticks: [RadarTick]
 
     var body: some View {
@@ -277,7 +280,7 @@ private struct RadarAxis: View {
     }
 }
 
-private struct RadarLane: View {
+private struct RadarLane: View, Equatable {
     let label: String
     let sublabel: String
     let color: Color

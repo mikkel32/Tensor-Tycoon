@@ -179,6 +179,8 @@ enum Physics {
     /// MFU the daily simulation will use for this design (ops agents tune kernels too).
     static func runMFU(_ d: ModelDesign, accel: Accelerator, coverage cov: Double, state s: GameState, bonuses b: ResearchBonuses) -> Double {
         var m = mfu(accel: accel, chips: d.allChips, state: s, bonuses: b) + 0.02 * cov
+        let co = SemiWorld.coDesignBonus(s)
+        if co.mfuPts > 0 { m += co.mfuPts / 100.0 }
         if d.optimizer == .shampoo { m -= 0.02 }
         // Muon² cuts Newton–Schulz iterations by 40%, saving up to 25% of wall-clock training time.
         if d.optimizer == .muon2 && b.has(.muon2) { m += 0.035 * b.result("muon2") }
@@ -691,6 +693,8 @@ enum Physics {
         }
         if s.traits.tps != 0 { mult *= max(0.5, 1 + s.traits.tps) }
         if s.signatureAt(.fabric, 5) { mult *= 1.20 }
+        let co = SemiWorld.coDesignBonus(s)
+        if co.tpsMult > 1.0 { mult *= co.tpsMult }
         t = min(t * mult, 6_000)
         return t
     }

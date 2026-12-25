@@ -82,8 +82,8 @@ enum Board {
         ),
         BoardDirectiveDef(
             id: "dir_ship_model",
-            title: "Ship a New Frontier/Specialist Model",
-            blurb: "Release a specialist model (coding, reasoning, science, multimodal, or efficient) or one within 0.8 of the frontier.",
+            title: "Ship a New Model",
+            blurb: "Release a newly trained model within 90 days (retiring/unretiring older models does not count).",
             symbol: "sparkles",
             cpReward: 1,
             confidenceReward: 3,
@@ -95,7 +95,7 @@ enum Board {
         BoardDirectiveDef(
             id: "dir_fleet2x",
             title: "Double Compute H100e",
-            blurb: "Double your active compute fleet in H100-equivalents (owned or rented) within 90 days.",
+            blurb: "Double your durable compute fleet in H100-equivalents (owned or reserved rentals) within 90 days.",
             symbol: "cpu.fill",
             cpReward: 1,
             confidenceReward: 3,
@@ -110,14 +110,36 @@ enum Board {
 
     static func directive(id: String) -> BoardDirectiveDef? { directiveByID[id] }
 
+    static let directiveCooldownDays = 180
+
     private static func isDirectiveEligible(_ id: String, _ s: GameState) -> Bool {
         if s.isPublicProgram { return false }
+        if let until = s.frontier.boardDirectiveCooldowns[id], RivalIntel.dayIndex(s.date) < until { return false }
         switch id {
         case "dir_safety5":
-            return s.safetyScore <= 95
+            return max(0, s.safetyScore - s.frontier.redTeamBountyApplied) <= 95
         default:
             return directiveByID[id] != nil
         }
+    }
+
+    /// Durable fleet H100-equivalents (owned chips on ready sites plus 1y/3y reserved rentals), excluding transient
+    /// on-demand and spot rentals so directives cannot be cheesed with 1-day rental spikes.
+    private static func directiveFleetH100e(_ s: GameState) -> Double {
+        let h100BF16 = max(1.0, HardwareCatalog.h100.bf16)
+        let readySites = Set(s.sites.lazy.filter { $0.isReady(s.date) }.map(\.id))
+        var total = 0.0
+        for b in s.owned where readySites.contains(b.siteID) {
+            if let a = HardwareCatalog.get(b.accelID) {
+                total += Double(b.count) * a.bf16 / h100BF16
+            }
+        }
+        for r in s.rentals where r.term != .onDemand && r.term != .spot {
+            if let a = HardwareCatalog.get(r.accelID) {
+                total += Double(r.count) * a.bf16 / h100BF16
+            }
+        }
+        return max(0, total)
     }
 
     static func directiveMetric(_ id: String, _ s: GameState) -> Double {
@@ -127,15 +149,13 @@ enum Board {
         case "dir_rp_double":
             return max(0, Sim.researchRate(s, s.bonuses))
         case "dir_safety5":
-            return s.safetyScore
+            return max(0, s.safetyScore - s.frontier.redTeamBountyApplied)
         case "dir_indie_win":
             return Double(s.indieContestWins + s.challenges.wins + s.challenges.grandPrizes)
         case "dir_ship_model":
-            return Double(s.releasedModels.filter { m in
-                m.design.objective != .general || m.c >= Macro.frontier(m.releaseDate?.decimalYear ?? s.year) - 0.8
-            }.count)
+            return Double(s.frontier.modelsLaunchedEver)
         case "dir_fleet2x":
-            return max(0, Economy.h100e(s))
+            return directiveFleetH100e(s)
         default:
             return 0
         }
@@ -202,6 +222,10 @@ enum Board {
     static func acceptDirective(_ s: inout GameState, id: String) -> String? {
         if s.isPublicProgram { return "Public oversight programmes use Public Missions instead of board directives." }
         if !s.frontier.boardDirectiveID.isEmpty { return "Finish or abandon your active board directive first." }
+        if let until = s.frontier.boardDirectiveCooldowns[id], RivalIntel.dayIndex(s.date) < until {
+            let left = max(1, until - RivalIntel.dayIndex(s.date))
+            return "That board directive is on cooldown for \(left) more day\(left == 1 ? "" : "s")."
+        }
         guard let def = directiveByID[id], isDirectiveEligible(id, s) else { return "That board directive isn't available right now." }
         let baseline = directiveMetric(id, s)
         let target = computeDirectiveTarget(id, baseline: baseline)
@@ -275,12 +299,15 @@ enum Board {
         if current >= target {
             let labels = directiveProgressLabels(s)
             clearDirective(&s)
+            s.frontier.boardDirectiveCooldowns[id] = RivalIntel.dayIndex(s.date) + directiveCooldownDays
             s.frontier.boardDirectivesDone += 1
             if let def {
                 if def.cpReward > 0 { s.culturePoints += def.cpReward }
                 if def.confidenceReward > 0 { s.boardConfidence = clamp(s.boardConfidence + def.confidenceReward, 0, 100) }
                 if def.brandReward > 0 { s.brand = min(100, s.brand + def.brandReward) }
                 if def.valuationBumpPct > 0 {
+                    let prevMult = s.frontier.boardDirectiveValMult.isFinite && s.frontier.boardDirectiveValMult > 0 ? s.frontier.boardDirectiveValMult : 1.0
+                    s.frontier.boardDirectiveValMult = min(2.0, prevMult * (1 + def.valuationBumpPct))
                     if s.isPublic {
                         s.sharePrice = max(0.5, s.sharePrice * (1 + def.valuationBumpPct))
                         s.valuation = s.sharePrice * s.totalShares
@@ -304,6 +331,7 @@ enum Board {
         if s.date >= due {
             let labels = directiveProgressLabels(s)
             clearDirective(&s)
+            s.frontier.boardDirectiveCooldowns[id] = RivalIntel.dayIndex(s.date) + directiveCooldownDays
             s.boardConfidence = clamp(s.boardConfidence - 1, 0, 100)
             let progressText = labels.map { " Finished at \($0.current) of \($0.target)." } ?? ""
             Sim.news(&s, "Board directive missed: \(title)",

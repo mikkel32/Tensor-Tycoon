@@ -472,21 +472,32 @@ enum CultureCatalog {
     ]
 
     static let byID: [String: CulturePerk] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
+    static let byBranch: [CultureBranch: [CulturePerk]] = Dictionary(grouping: all, by: \.branch)
+        .mapValues { $0.sorted { $0.tier < $1.tier } }
+    static let prevPerkByID: [String: CulturePerk] = {
+        var map: [String: CulturePerk] = [:]
+        for items in byBranch.values {
+            for (idx, perk) in items.enumerated() where idx > 0 {
+                map[perk.id] = items[idx - 1]
+            }
+        }
+        return map
+    }()
 
     static let respecCost = 2
 
     /// Branches where all 5 tiers are owned, in deterministic catalog order.
     static func masteredBranches(_ perks: Set<String>) -> [CultureBranch] {
         CultureBranch.allCases.filter { branch in
-            let ids = all.filter { $0.branch == branch }.map(\.id)
-            return ids.count == 5 && ids.allSatisfy { perks.contains($0) }
+            guard let items = byBranch[branch], items.count == 5 else { return false }
+            return items.allSatisfy { perks.contains($0.id) }
         }
     }
 
     /// Only leaf perks (no higher tier owned in the same branch) can be refunded individually.
     static func canRespec(_ perk: CulturePerk, perks: Set<String>) -> Bool {
-        guard perks.contains(perk.id) else { return false }
-        return !all.contains { $0.branch == perk.branch && $0.tier > perk.tier && perks.contains($0.id) }
+        guard perks.contains(perk.id), let items = byBranch[perk.branch] else { return false }
+        return !items.contains { $0.tier > perk.tier && perks.contains($0.id) }
     }
 
     /// Refunded culture points when dropping a single leaf perk.
@@ -496,7 +507,7 @@ enum CultureCatalog {
 
     /// Total culture points invested in a branch.
     static func branchSpent(_ branch: CultureBranch, perks: Set<String>) -> Int {
-        all.filter { $0.branch == branch && perks.contains($0.id) }.reduce(0) { $0 + $1.cost }
+        (byBranch[branch] ?? []).reduce(0) { $0 + (perks.contains($1.id) ? $1.cost : 0) }
     }
 
     /// Refunded culture points when resetting an entire branch.
@@ -555,7 +566,25 @@ enum CultureCatalog {
         }
     }
 
+    private struct BonusCacheKey: Hashable {
+        let doctrine: LabDoctrine
+        let background: FounderBackground
+        let perks: Set<String>
+        let kit: [String]
+    }
+    private static let bonusCacheLock = NSLock()
+    nonisolated(unsafe) private static var bonusCache: [BonusCacheKey: TraitBonuses] = [:]
+    private static let maxBonusCacheEntries = 128
+
     static func bonuses(doctrine: LabDoctrine, background: FounderBackground, perks: Set<String>, kit: [String] = []) -> TraitBonuses {
+        let key = BonusCacheKey(doctrine: doctrine, background: background, perks: perks, kit: kit)
+        bonusCacheLock.lock()
+        if let hit = bonusCache[key] {
+            bonusCacheLock.unlock()
+            return hit
+        }
+        bonusCacheLock.unlock()
+
         var t = TraitBonuses()
         doctrine.apply(&t)
         background.apply(&t)
@@ -571,6 +600,13 @@ enum CultureCatalog {
         t.postTrainCost = min(t.postTrainCost, 0.45)
         t.rlEfficiency = min(t.rlEfficiency, 0.45)
         t.retention = min(t.retention, 0.75)
+
+        bonusCacheLock.lock()
+        if bonusCache.count >= maxBonusCacheEntries {
+            bonusCache.removeAll(keepingCapacity: true)
+        }
+        bonusCache[key] = t
+        bonusCacheLock.unlock()
         return t
     }
 }

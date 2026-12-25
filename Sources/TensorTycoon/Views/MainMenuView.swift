@@ -261,7 +261,8 @@ struct MainMenuView: View {
             }
         }
         .padding(22)
-        .background(.regularMaterial, in: .rect(cornerRadius: 22))
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.95), in: .rect(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Theme.hairline, lineWidth: 1))
         .environment(\.colorScheme, .dark)
     }
 
@@ -299,7 +300,8 @@ struct MainMenuView: View {
             }
         }
         .padding(22)
-        .background(.regularMaterial, in: .rect(cornerRadius: 22))
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.95), in: .rect(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Theme.hairline, lineWidth: 1))
         .environment(\.colorScheme, .dark)
     }
 }

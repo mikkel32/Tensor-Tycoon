@@ -418,6 +418,18 @@ enum Training {
         } else if !toy && hasRL {
             fixes.append("Research CoT Monitoring")
         }
+        if s.researched.contains("verifiers") && hasRL {
+            protections.append("Verifiable Environments (−30%)")
+        }
+        if b.has(.dapo) && hasRL {
+            protections.append("DAPO Dynamic Sampling RLVR (−25%)")
+        } else if !toy && hasRL && s.year >= 2026 {
+            fixes.append("Research DAPO Dynamic Sampling RLVR")
+        }
+        let gymFactor = RLGyms.rewardHackFactor(s)
+        if hasRL && gymFactor < 0.999 {
+            protections.append("RL Gyms (−\(Int(((1 - gymFactor) * 100).rounded()))%)")
+        }
         if s.researched.contains("mid_training") && d.mode == .scratch {
             protections.append("Mid-Training Stage (−8% σ)")
         }

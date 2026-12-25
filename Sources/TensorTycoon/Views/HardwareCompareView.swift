@@ -33,16 +33,28 @@ struct HardwareCompareView: View {
         if let s = store.state { content(s) }
     }
 
+    private struct EvaluatedRow: Identifiable {
+        let row: CompareRow
+        let values: [Double?]
+        let best: Set<Int>
+        var id: String { row.id }
+    }
+
     private func content(_ s: GameState) -> some View {
         let chips = ids.compactMap { HardwareCatalog.get($0) }
-        let rows = CompareRow.all(s)
-        let verdict = CompareVerdict.compute(chips, state: s)
+        let pricingByID = Dictionary(uniqueKeysWithValues: chips.map { a in (a.id, ChipPricing.compute(a, state: s)) })
+        let rows = CompareRow.all(s, pricing: pricingByID)
+        let evaluatedRows: [EvaluatedRow] = rows.map { row in
+            let values = chips.map { row.value($0) }
+            let best = row.bestIndices(values)
+            return EvaluatedRow(row: row, values: values, best: best)
+        }
+        let verdict = CompareVerdict.compute(chips, pricing: pricingByID)
         let keyWinCounts: [String: Int] = {
             var counts: [String: Int] = [:]
             guard chips.count >= 2 else { return counts }
-            for row in rows where row.isKey {
-                let values = chips.map { row.value($0) }
-                for idx in row.bestIndices(values) {
+            for entry in evaluatedRows where entry.row.isKey {
+                for idx in entry.best {
                     counts[chips[idx].id, default: 0] += 1
                 }
             }
@@ -75,32 +87,34 @@ struct HardwareCompareView: View {
                     if let verdict {
                         verdictBanner(verdict)
                     }
-                    Grid(alignment: .leading, horizontalSpacing: Theme.Space.m, verticalSpacing: Theme.Space.s) {
-                        GridRow(alignment: .top) {
-                            Text("").frame(width: 170, alignment: .leading)
-                            ForEach(chips) { a in
-                                header(a, menuGroups: menuGroups,
-                                       isOverallWinner: maxKeyWins > 0 && keyWinCounts[a.id] == maxKeyWins,
-                                       keyWins: keyWinCounts[a.id] ?? 0)
-                            }
-                            if chips.count < Self.maxChips { addSlot(menuGroups: menuGroups) }
-                        }
-                        ForEach(rows) { row in
-                            Divider().gridCellColumns(chips.count + 1 + (chips.count < Self.maxChips ? 1 : 0))
-                            GridRow(alignment: .firstTextBaseline) {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(row.label).font(TypeRamp.caption.weight(.semibold))
-                                    if let note = row.note { Text(note).font(TypeRamp.micro).foregroundStyle(.tertiary) }
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        Grid(alignment: .leading, horizontalSpacing: Theme.Space.m, verticalSpacing: Theme.Space.s) {
+                            GridRow(alignment: .top) {
+                                Text("").frame(width: 170, alignment: .leading)
+                                ForEach(chips) { a in
+                                    header(a, menuGroups: menuGroups,
+                                           isOverallWinner: maxKeyWins > 0 && keyWinCounts[a.id] == maxKeyWins,
+                                           keyWins: keyWinCounts[a.id] ?? 0)
                                 }
-                                .frame(width: 170, alignment: .leading)
-                                let values = chips.map { row.value($0) }
-                                let best = row.bestIndices(values)
-                                ForEach(Array(chips.enumerated()), id: \.element.id) { i, a in
-                                    cell(row, a, value: values[i], best: best.contains(i))
+                                if chips.count < Self.maxChips { addSlot(menuGroups: menuGroups) }
+                            }
+                            ForEach(evaluatedRows) { entry in
+                                let row = entry.row
+                                Divider().gridCellColumns(chips.count + 1 + (chips.count < Self.maxChips ? 1 : 0))
+                                GridRow(alignment: .firstTextBaseline) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(row.label).font(TypeRamp.caption.weight(.semibold))
+                                        if let note = row.note { Text(note).font(TypeRamp.micro).foregroundStyle(.tertiary) }
+                                    }
+                                    .frame(width: 170, alignment: .leading)
+                                    ForEach(Array(chips.enumerated()), id: \.element.id) { i, a in
+                                        cell(row, a, value: entry.values[i], best: entry.best.contains(i))
+                                    }
+                                    if chips.count < Self.maxChips { Text("") }
                                 }
-                                if chips.count < Self.maxChips { Text("") }
                             }
                         }
+                        .padding(.bottom, Theme.Space.xs)
                     }
                     if chips.isEmpty {
                         EmptyStateView(symbol: "rectangle.split.3x1",
@@ -126,7 +140,7 @@ struct HardwareCompareView: View {
                 .padding(20)
             }
         }
-        .frame(width: 1000, height: 720)
+        .frame(minWidth: 820, idealWidth: 1080, maxWidth: 1280, minHeight: 620, idealHeight: 740)
     }
 
     private func verdictBanner(_ v: CompareVerdict) -> some View {
@@ -187,7 +201,7 @@ struct HardwareCompareView: View {
             }
             .controlSize(.small)
         }
-        .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
+        .frame(minWidth: 190, maxWidth: .infinity, alignment: .leading)
     }
 
     private func addSlot(menuGroups: [(Vendor, [Accelerator])]) -> some View {
@@ -200,7 +214,7 @@ struct HardwareCompareView: View {
             chipMenu(menuGroups, title: "Add a chip", replacing: nil)
                 .accessibilityLabel("Add a chip to compare")
         }
-        .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
+        .frame(minWidth: 190, maxWidth: .infinity, alignment: .leading)
     }
 
     /// Every announced chip, one submenu per vendor.
@@ -243,10 +257,36 @@ struct HardwareCompareView: View {
         .padding(.vertical, showWinnerBadge ? 3 : 0)
         .background(showWinnerBadge ? Theme.good.opacity(0.08) : Color.clear, in: .rect(cornerRadius: Theme.Radius.chip))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.chip).strokeBorder(showWinnerBadge ? Theme.good.opacity(0.24) : Color.clear, lineWidth: showWinnerBadge ? 0.5 : 0))
-        .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
+        .frame(minWidth: 190, maxWidth: .infinity, alignment: .leading)
         .help(est ? "Estimated by the game — the vendor hasn't published this figure." : (best ? "Best value in this row." : ""))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(row.label), \(a.name): \(text)\(est ? ", estimated" : "")\(best ? ", winner" : "")")
+    }
+}
+
+// MARK: - Cached pricing
+
+struct ChipPricing {
+    let buyPrice: Double?
+    let rentQuote: Double?
+    let buyPFDay: Double?
+    let rentPFDay: Double?
+
+    static func compute(_ a: Accelerator, state s: GameState) -> ChipPricing {
+        let buyP = Economy.canBuy(a, s) ? Economy.price(a, s) : nil
+        let rentQ = Economy.canRent(a, s) ? Economy.rentQuote(a, s) : nil
+        let pf = a.best / 1000.0
+        let buyPF: Double? = {
+            guard pf > 0, let p = buyP, p.isFinite, p > 0 else { return nil }
+            let c = (p / (4.0 * 365.0)) / pf
+            return c.isFinite && c > 0 ? c : nil
+        }()
+        let rentPF: Double? = {
+            guard pf > 0, let r = rentQ, r.isFinite, r > 0 else { return nil }
+            let c = (r * 24.0) / pf
+            return c.isFinite && c > 0 ? c : nil
+        }()
+        return ChipPricing(buyPrice: buyP, rentQuote: rentQ, buyPFDay: buyPF, rentPFDay: rentPF)
     }
 }
 
@@ -260,7 +300,7 @@ private struct CompareVerdict {
     let value: String
     let valueDetail: String
 
-    static func compute(_ chips: [Accelerator], state s: GameState) -> CompareVerdict? {
+    static func compute(_ chips: [Accelerator], pricing: [String: ChipPricing]) -> CompareVerdict? {
         guard chips.count >= 2 else { return nil }
 
         func pickBest(_ items: [(Accelerator, Double)], higher: Bool) -> [Accelerator] {
@@ -303,12 +343,11 @@ private struct CompareVerdict {
             guard a.best > 0 else { return nil }
             let pf = a.best / 1000.0
             var best: (Double, String)? = nil
-            if Economy.canBuy(a, s), let p = Economy.price(a, s), p > 0 {
-                let c = (p / (4.0 * 365.0)) / pf
+            let cached = pricing[a.id]
+            if let c = cached?.buyPFDay {
                 best = (c, "\(Fmt.money(c))/PF-d buy")
             }
-            if Economy.canRent(a, s), let r = Economy.rentQuote(a, s), r > 0 {
-                let c = (r * 24.0) / pf
+            if let c = cached?.rentPFDay {
                 if best == nil || c < best!.0 { best = (c, "\(Fmt.money(c))/PF-d rent") }
             }
             if best == nil {
@@ -354,20 +393,24 @@ struct CompareRow: Identifiable {
 
     var id: String { label }
 
-    /// Best values (ties included), only when at least two chips have a number and they differ.
+    /// Best values (ties included), only when at least two chips have a finite number and they differ.
     func bestIndices(_ values: [Double?]) -> Set<Int> {
         guard better != .none else { return [] }
-        let present = values.enumerated().compactMap { i, v in v.map { (i, $0) } }
+        let present = values.enumerated().compactMap { i, v -> (Int, Double)? in
+            guard let v, v.isFinite else { return nil }
+            return (i, v)
+        }
         guard present.count >= 2 else { return [] }
         let target = better == .higher ? present.map(\.1).max()! : present.map(\.1).min()!
         guard present.contains(where: { abs($0.1 - target) > abs(target) * 1e-9 }) else { return [] }
         return Set(present.filter { abs($0.1 - target) <= abs(target) * 1e-9 }.map(\.0))
     }
 
-    static func all(_ s: GameState) -> [CompareRow] {
+    static func all(_ s: GameState, pricing: [String: ChipPricing]? = nil) -> [CompareRow] {
         func dash(_ f: @escaping (Double) -> String) -> (Accelerator, Double?) -> String { { _, v in v.map(f) ?? "—" } }
         func est(_ keys: String...) -> (Accelerator) -> Bool { { a in keys.contains { a.isEstimated($0) } } }
         func bestEst(_ a: Accelerator) -> Bool { a.isEstimated(a.bestPrecisionLabel.lowercased()) }
+        func cached(_ a: Accelerator) -> ChipPricing { pricing?[a.id] ?? ChipPricing.compute(a, state: s) }
         return [
             CompareRow(label: "Peak compute (PF)", note: "best dense precision per chip", better: .higher,
                        value: { $0.best > 0 ? $0.best / 1000.0 : nil },
@@ -394,23 +437,17 @@ struct CompareRow: Identifiable {
             CompareRow(label: "Launch price", note: "lower is better", better: .lower, value: { $0.price },
                        text: dash { Fmt.money($0) }, estimated: est("price")),
             CompareRow(label: "Price today", note: "if you can buy it now", better: .lower,
-                       value: { a in Economy.canBuy(a, s) ? Economy.price(a, s) : nil },
+                       value: { a in cached(a).buyPrice },
                        text: dash { Fmt.money($0) }, estimated: est("price")),
             CompareRow(label: "Rent today", note: "per chip-hour you'd pay, if rentable now", better: .lower,
-                       value: { a in Economy.canRent(a, s) ? Economy.rentQuote(a, s) : nil },   // 3.9: with the surcharge for what you already rent
+                       value: { a in cached(a).rentQuote },   // 3.9: with the surcharge for what you already rent
                        text: dash { "\(Fmt.price($0))/hr" }, estimated: est("rent")),
             CompareRow(label: "Buy $/PF-day", note: "4-yr amortised · peak dense · lower is better", better: .lower,
-                       value: { a in
-                           guard a.best > 0, Economy.canBuy(a, s), let p = Economy.price(a, s) else { return nil }
-                           return (p / (4 * 365)) / (a.best / 1000.0)
-                       },
+                       value: { a in cached(a).buyPFDay },
                        text: { a, v in v.map { "\(Fmt.money($0)) (\(a.bestPrecisionLabel))" } ?? "—" },
                        estimated: { a in a.isEstimated("price") || bestEst(a) }, isKey: true),
             CompareRow(label: "Rent $/PF-day", note: "today's quote · peak dense · lower is better", better: .lower,
-                       value: { a in
-                           guard a.best > 0, Economy.canRent(a, s), let r = Economy.rentQuote(a, s) else { return nil }
-                           return (r * 24) / (a.best / 1000.0)
-                       },
+                       value: { a in cached(a).rentPFDay },
                        text: { a, v in v.map { "\(Fmt.money($0)) (\(a.bestPrecisionLabel))" } ?? "—" },
                        estimated: { a in a.isEstimated("rent") || bestEst(a) }, isKey: true),
             CompareRow(label: "$ per BF16 TFLOP", note: "launch price · lower is better", better: .lower,

@@ -42,7 +42,7 @@ enum EpochEngine {
             short: "Autonomous Science",
             opensYear: 2034,
             symbol: "atom",
-            summary: "Self-improving labs automate hypothesis generation and discovery. +15% RP, +10% global compute demand, +8% power efficiency.",
+            summary: "Self-improving labs automate hypothesis generation and discovery. +15% RP, +10% market, +8% power efficiency.",
             rpBonus: 0.15,
             computeBonus: 0.10,
             marketMult: 1.10,

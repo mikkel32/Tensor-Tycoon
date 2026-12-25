@@ -141,24 +141,28 @@ enum OpenSource {
         ReleaseLicense(rawValue: s.frontier.releaseLicense) ?? .apache2
     }
 
-    /// Sets the lab's active open-weights release license with symmetric developer standing adjustment (no toggle farming).
+    /// License attached to an already-published open-weights model (defaults to Apache 2.0 for legacy saves).
+    static func license(of m: AIModel) -> ReleaseLicense {
+        ReleaseLicense(rawValue: m.license ?? "apache2") ?? .apache2
+    }
+
+    /// Sets the lab's active open-weights release license with symmetric developer standing adjustment (no toggle or retire/unretire farming).
     static func setLicense(_ s: inout GameState, _ lic: ReleaseLicense) {
-        let prev = activeLicense(s)
         guard s.frontier.releaseLicense != lic.rawValue else { return }
         s.frontier.releaseLicense = lic.rawValue
         let hasOpen = s.models.contains { $0.openWeights && $0.released && !$0.retired }
-        if hasOpen {
-            func bias(_ l: ReleaseLicense) -> Double {
-                switch l {
-                case .apache2: 1.0
-                case .noncommercial: 0.0
-                case .enterprise: -1.5
-                }
+        func bias(_ l: ReleaseLicense) -> Double {
+            switch l {
+            case .apache2: 1.0
+            case .noncommercial: 0.0
+            case .enterprise: -1.5
             }
-            let devDelta = bias(lic) - bias(prev)
-            if abs(devDelta) > 0.01 {
-                Stakeholders.move(&s, ["developers": devDelta], "Changed open-weights license to \(lic.title)")
-            }
+        }
+        let desired = hasOpen ? bias(lic) : 0.0
+        let devDelta = desired - s.frontier.licenseStandingApplied
+        s.frontier.licenseStandingApplied = desired
+        if abs(devDelta) > 0.01 {
+            Stakeholders.move(&s, ["developers": devDelta], "Changed open-weights license to \(lic.title)")
         }
         note(&s, "Open-weights license set to \(lic.title) (community ×\(Fmt.trim(lic.communityGrowth, 2)), distill ×\(Fmt.trim(lic.distillExposure, 2)), API ×\(Fmt.trim(lic.apiConversion, 2))).")
     }
@@ -225,15 +229,19 @@ enum OpenSource {
     static func potential(_ r: OpenRepo, _ s: GameState) -> Double {
         let base: Double
         var q = r.quality
+        var modelLic: ReleaseLicense? = nil
         switch r.kind {
         case .model:
             base = 90_000
-            if let m = s.models.first(where: { "model:" + $0.id.uuidString == r.id }) { q = modelQuality(m, s) }
+            if let m = s.models.first(where: { "model:" + $0.id.uuidString == r.id }) {
+                q = modelQuality(m, s)
+                modelLic = license(of: m)
+            }
         case .tool: base = tool(r)?.stars ?? 5_000
         case .challenge: base = 4_000
         }
         let care = r.maintained || r.kind == .model ? 1.0 : 0.7
-        let licenseMult = r.kind == .model ? activeLicense(s).communityGrowth : 1.0
+        let licenseMult = r.kind == .model ? (modelLic ?? .apache2).communityGrowth : 1.0
         return base * q * q * era(s.year) * care * (1 + s.challenges.goodwill / 200) * (s.challenges.grants ? 1.15 : 1) * communityMultiplier(s) * licenseMult
     }
 
@@ -265,7 +273,8 @@ enum OpenSource {
         }
         let base = fromTools * 0.5 + s.challenges.goodwill / 25
         guard s.challenges.repos.contains(where: { $0.kind == .model }) else { return min(6, base) }
-        let lic = activeLicense(s)
+        let bestOpen = s.models.filter { $0.openWeights && $0.released && !$0.retired }.max { $0.c < $1.c }
+        let lic = bestOpen.map(license(of:)) ?? activeLicense(s)
         switch who {
         case .developers:
             // Apache 2.0 lifts goodwill/standing (+20%), Non-Commercial is neutral, Enterprise trims dev sentiment modestly.
@@ -327,7 +336,13 @@ enum OpenSource {
         r.contributors = (r.stars * contributorRate(r) * (silent ? 1 : 0.3)).rounded()
         s.challenges.repos.append(r)
         if !silent {
-            let tag = kind == .model ? " (\(activeLicense(s).title))" : ""
+            let tag: String
+            if kind == .model {
+                let modelLic = s.models.first(where: { "model:" + $0.id.uuidString == id }).map(license(of:)) ?? activeLicense(s)
+                tag = " (\(modelLic.title))"
+            } else {
+                tag = ""
+            }
             note(&s, "\(name) launched\(tag): \(Fmt.count(r.stars)) stars on day one.")
         }
     }
@@ -375,7 +390,7 @@ enum OpenSource {
     }
 
     static func monthly(_ s: inout GameState) {
-        guard !s.challenges.repos.isEmpty || s.challenges.goodwill > 0 || s.challenges.scrutiny > 0 else { return }
+        guard !s.challenges.repos.isEmpty || s.challenges.goodwill > 0 || s.challenges.scrutiny > 0 || s.challenges.grants else { return }
         let before = s.challenges.stars
         for i in s.challenges.repos.indices {
             var r = s.challenges.repos[i]
@@ -394,7 +409,8 @@ enum OpenSource {
         let recent = s.releasedModels.filter { $0.openWeights && GameCalendar.daysBetween($0.releaseDate ?? $0.created, s.date) < 730 }
         let weights: Double = recent.contains { $0.c >= Macro.frontier(s.year) - 0.6 } ? 10 : (recent.isEmpty ? 0 : 4)
         let hasOpenModel = s.challenges.repos.contains { $0.kind == .model }
-        let lic = activeLicense(s)
+        let bestOpen = s.models.filter { $0.openWeights && $0.released && !$0.retired }.max { $0.c < $1.c }
+        let lic = bestOpen.map(license(of:)) ?? activeLicense(s)
         var target = 12 * log10(1 + s.challenges.contributors / 5) + 4 * Double(min(5, tools)) + weights
         target += (s.publication == .open ? 6 : s.publication == .secret ? -6 : 0) + (s.challenges.grants ? 6 : 0)
         target -= 0.15 * max(0, s.challenges.scrutiny - 40)
@@ -422,8 +438,8 @@ enum OpenSource {
     static func communityForkFlywheel(_ s: inout GameState) {
         let models = qualifyingForkModels(s)
         guard !models.isEmpty else { return }
-        let lic = activeLicense(s)
-        let totalMult = activeForkMultiplier(s)
+        let topModelLic = license(of: models[0])
+        let commMult = communityMultiplier(s)
         let grantsMult = s.challenges.grants ? 1.25 : 1.0
         let frontier = Macro.frontier(s.year)
         let dayIdx = RivalIntel.dayIndex(s.date)
@@ -440,7 +456,7 @@ enum OpenSource {
         for (idx, m) in models.prefix(3).enumerated() {
             let q = modelQuality(m, s)
             let nearBonus = m.c >= frontier - 0.3 ? 0.8 : 0.0
-            let rawForks = (q * q * 1.4 + nearBonus) * totalMult * grantsMult
+            let rawForks = (q * q * 1.4 + nearBonus) * license(of: m).communityGrowth * commMult * grantsMult
             let baseCount = Int(floor(rawForks))
             let frac = rawForks - Double(baseCount)
             let roll = RivalIntel.unit("fork|\(s.lifecycleSalt)|\(m.id.uuidString)|\(dayIdx)")
@@ -468,13 +484,13 @@ enum OpenSource {
         let targetName = creditResearchRP(&s, rpAwarded)
 
         var brandNote = ""
-        if lic == .apache2 {
-            let brandAdd = clamp(Double(totalForks) * 0.15 * lic.brandFactor, 0.05, 0.6)
+        if topModelLic == .apache2 {
+            let brandAdd = clamp(Double(totalForks) * 0.15 * topModelLic.brandFactor, 0.05, 0.6)
             s.brand = min(100, s.brand + brandAdd)
             brandNote = ", +\(Fmt.trim(brandAdd, 1)) brand"
         }
         let kindText = sampleLabels.isEmpty ? "derivatives" : sampleLabels.joined(separator: ", ")
-        note(&s, "Fork flywheel on \(topModelName): +\(totalForks) (\(kindText)) · +\(Fmt.count(rpAwarded)) RP → \(targetName)\(brandNote) [\(lic.shortTitle)].")
+        note(&s, "Fork flywheel on \(topModelName): +\(totalForks) (\(kindText)) · +\(Fmt.count(rpAwarded)) RP → \(targetName)\(brandNote) [\(topModelLic.shortTitle)].")
     }
 
     /// Credits RP into `#1` queued research (respecting `itemSpeedMultiplier` & overflowing to `researchBanked`), mirroring `ResearchLab.creditQueueRP`.
@@ -697,9 +713,18 @@ extension GameState {
     mutating func setRepoMaintained(_ id: String, _ on: Bool) -> String? { OpenSource.setMaintained(&self, id, on) }
     mutating func setReleaseLicense(_ lic: ReleaseLicense) -> String? { OpenSource.setLicense(&self, lic); return nil }
     mutating func setCommunityGrants(_ on: Bool) -> String? {
+        guard challenges.grants != on else { return nil }
         challenges.grants = on
         OpenSource.note(&self, on ? "Contributor grants and bug bounties started (\(Fmt.money(OpenSource.grantsMonth(self)))/month)." : "Contributor grants stopped.")
-        if on { Stakeholders.move(&self, ["developers": 1], "Started contributor grants and bug bounties") }
+        if on {
+            if !frontier.grantsStandingApplied {
+                frontier.grantsStandingApplied = true
+                Stakeholders.move(&self, ["developers": 1], "Started contributor grants and bug bounties")
+            }
+        } else if frontier.grantsStandingApplied {
+            frontier.grantsStandingApplied = false
+            Stakeholders.move(&self, ["developers": -1], "Stopped contributor grants and bug bounties")
+        }
         return nil
     }
 }

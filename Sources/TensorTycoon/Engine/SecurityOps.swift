@@ -67,7 +67,7 @@ enum SecurityOps {
     /// Clean breakdown of the current safety score into base score and the red-team bounty bonus.
     static func safetyBreakdown(_ s: GameState) -> (base: Double, bounty: Double, total: Double) {
         let total = clamp(s.safetyScore, 0, 100)
-        let bounty = s.frontier.redTeamBounty ? redTeamSafetyBonus : 0
+        let bounty = s.frontier.redTeamBounty ? max(0, s.frontier.redTeamBountyApplied) : 0
         return (base: max(0, total - bounty), bounty: bounty, total: total)
     }
 
@@ -91,19 +91,30 @@ enum SecurityOps {
     static func setRedTeamBounty(_ s: inout GameState, _ on: Bool) {
         guard s.frontier.redTeamBounty != on else { return }
         s.frontier.redTeamBounty = on
-        let delta = on ? redTeamSafetyBonus : -redTeamSafetyBonus
-        s.safetyScore = clamp(s.safetyScore + delta, 0, 100)
+        let delta: Double
+        if on {
+            let next = min(100, s.safetyScore + redTeamSafetyBonus)
+            delta = max(0, next - s.safetyScore)
+            s.safetyScore = next
+            s.frontier.redTeamBountyApplied = delta
+        } else {
+            let applied = max(0, s.frontier.redTeamBountyApplied)
+            let next = clamp(s.safetyScore - applied, 0, 100)
+            delta = next - s.safetyScore
+            s.safetyScore = next
+            s.frontier.redTeamBountyApplied = 0
+        }
         if s.safetyLastClose == 0 {
             s.safetyAdjust = clamp(s.safetyAdjust + delta, -30, 30)
         }
         let cost = redTeamBountyUpkeep(s)
         if on {
             Sim.news(&s, "Public red-team bounty launched",
-                     "External researchers now probe your weights and RL graders (\(Fmt.money(cost))/mo). Safety +3, attack success −20%, reward-hack risk −25%, brand +0.15/mo.",
+                     "External researchers now probe your weights and RL graders (\(Fmt.money(cost))/mo). Safety +\(Fmt.trim(delta, 1)), attack success −20%, reward-hack risk −25%, brand +0.15/mo.",
                      .company, image: "network", good: true)
         } else {
             Sim.news(&s, "Public red-team bounty paused",
-                     "External bug bounty ended. Safety −3 and monthly upkeep drops by \(Fmt.money(cost)).",
+                     "External bug bounty ended. Safety \(Fmt.trim(delta, 1)) and monthly upkeep drops by \(Fmt.money(cost)).",
                      .company)
         }
     }

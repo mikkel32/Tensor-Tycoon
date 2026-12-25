@@ -44,6 +44,7 @@ enum Sim {
         Capabilities.daily(&s)   // 3.4: domain scores, milestones, product lines
         RivalIntel.daily(&s)
         Finance.daily(&s)
+        Board.checkDirective(&s)
         PublicProgram.daily(&s)
         Events.daily(&s)
         Drama.daily(&s)   // 3.9: dramatic events with choices

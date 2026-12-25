@@ -43,7 +43,8 @@ enum Finance {
     static func privateValue(_ s: GameState) -> Double {
         var t = s
         t.isPublic = false
-        return Economy.valuation(t)
+        let mult = s.frontier.boardDirectiveValMult.isFinite && s.frontier.boardDirectiveValMult > 0 ? s.frontier.boardDirectiveValMult : 1.0
+        return Economy.valuation(t) * mult
     }
 
     static func makeOffer(_ s: inout GameState) {
@@ -283,7 +284,8 @@ enum Monthly {
 
         // Valuation and records. A private company's mark moves halfway (in log terms) toward its new level each
         // month, so one launch or one bad month doesn't swing it 40× or wipe out two thirds of it overnight.
-        let mark = Economy.valuation(s)
+        let valMult = s.frontier.boardDirectiveValMult.isFinite && s.frontier.boardDirectiveValMult > 0 ? s.frontier.boardDirectiveValMult : 1.0
+        let mark = Economy.valuation(s) * valMult
         if !s.isPublic && s.valuation > 0 && mark > 0 {
             s.valuation = Economy.smoothedMark(old: s.valuation, new: mark, floor: Economy.roundFloor(s))   // 3.8: at most +60% / −30% a month
         } else {
@@ -329,7 +331,7 @@ enum Business {
                                        : ["customer-support agents", "coding assistant rollout", "document intelligence", "internal copilot",
                                           "research assistant", "claims automation", "contract review", "voice agents"]
             let title = s.rng.pick(titles)
-            let size = Macro.marketSize(s.year) * Macro.segmentSplit(s.year, chatMoment: s.chatMoment != nil).enterprise
+            let size = Macro.marketSize(s.year) * EpochEngine.marketMultiplier(s) * Macro.segmentSplit(s.year, chatMoment: s.chatMoment != nil).enterprise
             // A typical deal is a tiny slice of the enterprise market, sized by how well your best model does this
             // kind of work against the frontier (3.8: its domain mix, not one capability number).
             var monthly = size / 12 * s.rng.range(0.00002, 0.0004) * Capabilities.dealFit(s, title: title) * (1 + sales * 0.05)

@@ -10,7 +10,7 @@ extension Semis {
         // Close the month's books.
         SemiWorld.syncWafersTotal(&s)
         var m = s.semi.month
-        SemiWorld.applyMonthlyYieldMaturity(&s, &m)
+        // Wafer yield maturity is now applied directly per wafer in Semis.produce via SemiWorld.effectiveYield.
         if m.month == nil { m.month = GameCalendar.addMonths(s.date, -1) }
         s.semi.history.insert(m, at: 0)
         if s.semi.history.count > 24 { s.semi.history.removeLast(s.semi.history.count - 24) }
@@ -1167,8 +1167,8 @@ enum SemiWorld {
         return out
     }
 
-    /// Applies this month's wafer yield maturity delta to active production dies without compounding
-    /// against historical bank stock (clamped so early greenfield scrap never empties the die bank).
+    /// Legacy monthly yield maturity adjustment, superseded by applying `effectiveYield` directly per wafer in
+    /// `Semis.produce`. Retained for reference/compatibility; no longer called during monthly close.
     static func applyMonthlyYieldMaturity(_ s: inout GameState, _ m: inout SemiMonth) {
         guard m.wafers.isFinite, m.wafers > 0, m.goodDies.isFinite, m.goodDies > 0 else { return }
         let mat = yieldMaturity(s)

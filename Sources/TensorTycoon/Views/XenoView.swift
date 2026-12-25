@@ -385,7 +385,7 @@ private struct AlienArchCard: View {
             let adv = AlienFab.orderAdvice(chip.id, s)
             let n = adv.count
             HStack(alignment: .center, spacing: 12) {
-                Photo(key: chip.image, illustrative: true).frame(width: 64, height: 44).clipShape(.rect(cornerRadius: 8))
+                Photo(key: chip.image, size: .icon, illustrative: true).frame(width: 64, height: 44).clipShape(.rect(cornerRadius: 8))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(chip.name).font(.headline)
                     Text("\(Fmt.tflops(chip.best)) \(chip.bestPrecisionLabel) · \(Fmt.memory(chip.memoryGB)) · \(Int(chip.tdpW)) W · \(Fmt.money(chip.price ?? 0)) to make")

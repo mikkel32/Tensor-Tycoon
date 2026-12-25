@@ -128,7 +128,7 @@ enum Market {
         let frontier = Macro.frontier(y)
         let chatOn = s.chatMoment != nil
         var snap = MarketSnapshot()
-        let size = max(0, Macro.marketSize(y) * max(0, s.market.hype) * max(0, s.difficulty.demandMultiplier) * max(0, Nations.demandFactor(s)))   // 3.4 overhaul: regional recessions
+        let size = max(0, Macro.marketSize(y) * EpochEngine.marketMultiplier(s) * max(0, s.market.hype) * max(0, s.difficulty.demandMultiplier) * max(0, Nations.demandFactor(s)))   // 3.4 overhaul: regional recessions; 4.3: epoch demand scaling
         let split = Macro.segmentSplit(y, chatMoment: chatOn)
         snap.marketSize = size
         snap.apiRevenuePool = size * split.api / 365

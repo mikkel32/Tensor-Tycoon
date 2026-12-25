@@ -616,6 +616,7 @@ struct ArchitectureDiagram: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Router → top-\(a.activeExperts) of \(a.experts) experts").font(.caption2.weight(.semibold))
                     ExpertGrid(experts: a.experts, active: a.activeExperts)
+                        .equatable()
                         .frame(height: a.experts > 64 ? 34 : 22)
                 }
                 .padding(7)
@@ -641,7 +642,7 @@ struct ArchitectureDiagram: View {
 }
 
 /// The expert pool as a grid of cells, the routed ones lit (up to 128 cells; bigger pools are drawn in groups).
-struct ExpertGrid: View {
+struct ExpertGrid: View, Equatable {
     let experts: Int
     let active: Int
 

@@ -165,10 +165,44 @@ private struct NewRSIRun: View {
                                 .help(locked ? "Research Recursive Self-Improvement to unlock capability runs." : t.blurb)
                             }
                         }
-                        Picker("Autonomy", selection: $autonomy) {
-                            ForEach(0..<3) { i in Text(RSIRun.autonomyNames[i]).tag(i).disabled(i == 2 && !b.has(.rsi)) }
+                        let fullAutoOK = b.has(.rsi)
+                        LabeledContent("Autonomy") {
+                            HStack(spacing: 4) {
+                                ForEach(0..<3) { i in
+                                    let locked = i == 2 && !fullAutoOK
+                                    let selected = autonomy == i
+                                    Button {
+                                        guard !locked else { return }
+                                        autonomy = i
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            if locked { Image(systemName: "lock.fill").font(.caption2) }
+                                            Text(RSIRun.autonomyNames[i]).lineLimit(1)
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .foregroundStyle(selected ? Color.white : (locked ? Color.secondary : Color.primary))
+                                        .background(selected ? Color.accentColor : Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.chip))
+                                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.chip).strokeBorder(selected ? Color.accentColor : Theme.hairline, lineWidth: 0.7))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(locked)
+                                    .opacity(locked ? 0.5 : 1)
+                                    .accessibilityAddTraits(selected ? .isSelected : [])
+                                    .help(locked ? "Research Recursive Self-Improvement to unlock full autonomy." : RSIRun.autonomyNames[i])
+                                }
+                            }
                         }
-                        .pickerStyle(.segmented)
+                        .onAppear {
+                            if !fullAutoOK && autonomy == 2 { autonomy = 1 }
+                        }
+                        .onChange(of: autonomy) { _, newValue in
+                            if !fullAutoOK && newValue == 2 { autonomy = 1 }
+                        }
+                        .onChange(of: fullAutoOK) { _, ok in
+                            if !ok && autonomy == 2 { autonomy = 1 }
+                        }
                         HStack {
                             Text("Oversight")
                             Slider(value: $oversight, in: 0...0.5, step: 0.05)

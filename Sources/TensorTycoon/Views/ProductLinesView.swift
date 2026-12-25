@@ -193,7 +193,7 @@ private struct ProductCard: View {
         let canAfford = s.cash >= launchCost
         let launchDisabledReason: String? = !st.ok
             ? "Missing prerequisites: \(st.missing.joined(separator: "; "))."
-            : (!canAfford ? "Needs \(Fmt.money(launchCost)) cash (you have \(Fmt.money(s.cash)))." : nil)
+            : (!canAfford ? "Needs \(Fmt.money(launchCost)) cash (you have \(Fmt.money(max(0, s.cash))))." : nil)
         let verdictDelta: String = edgeBonus > 0
             ? "+\(edgePct)% pull"
             : (market > 0 ? "\(Fmt.money(market))/yr" : "Early market")
@@ -204,7 +204,7 @@ private struct ProductCard: View {
             }
             return bestRival.map { "Quality \(Int(mine.rounded())) vs \(Int($0.rounded()))" } ?? "No rival product yet"
         }()
-        let verdictPositive: Bool = bestRival.map { mine >= $0 || edgeBonus > 0 } ?? true
+        let verdictPositive: Bool = bestRival.map { mine >= $0 } ?? (market > 0 || edgeBonus > 0)
         Card {
             HStack(alignment: .top) {
                 Image(systemName: p.symbol).font(.title2).foregroundStyle(Color.accentColor).frame(width: 30)
@@ -306,7 +306,7 @@ private struct ProductCard: View {
                         }
                     }
                 } else if !canAfford {
-                    Label("Needs \(Fmt.money(launchCost)) cash to launch (you have \(Fmt.money(s.cash))).", systemImage: "banknote")
+                    Label("Needs \(Fmt.money(launchCost)) cash to launch (you have \(Fmt.money(max(0, s.cash)))).", systemImage: "banknote")
                         .font(.caption).foregroundStyle(.orange)
                 }
                 VStack(alignment: .leading, spacing: 4) {

@@ -49,7 +49,7 @@ enum Commercial {
         var limit: Limit { ramp <= max(team, held) ? .ramp : .team }
     }
 
-    static func monthlyMarket(_ s: GameState) -> Double { Macro.marketSize(s.year) / 12 }
+    static func monthlyMarket(_ s: GameState) -> Double { Macro.marketSize(s.year) * EpochEngine.marketMultiplier(s) / 12 }
 
     /// Monthly growth the go-to-market can sustain at a share of the AI market: 60% at ≤0.1% (viral word-of-mouth for a
     /// hit indie launch), tapering smoothly to 50% at 1%, 35% at 10%, and 20% at 100%.

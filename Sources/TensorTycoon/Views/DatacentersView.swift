@@ -2,6 +2,43 @@ import SwiftUI
 
 /// Datacenters & Power (3.5): a company-wide gigawatt view, your sites, the market for campuses and leased space,
 /// and power deals — every action with a quote.
+/// Precomputed per-site loads, owned batches, and incoming order counts once per render.
+private struct SiteIndex {
+    let loadByID: [UUID: Double]
+    let batchesBySite: [UUID: [OwnedBatch]]
+    let orderCountBySite: [UUID: Int]
+
+    init(_ s: GameState) {
+        var loads: [UUID: Double] = [:]
+        var batches: [UUID: [OwnedBatch]] = [:]
+        var orderCounts: [UUID: Int] = [:]
+        for site in s.sites {
+            loads[site.id, default: 0] += site.subleasedKW
+        }
+        for b in s.owned {
+            batches[b.siteID, default: []].append(b)
+            loads[b.siteID, default: 0] += (HardwareCatalog.get(b.accelID).map(Economy.chipKW) ?? 0) * Double(b.count)
+        }
+        for o in s.orders {
+            orderCounts[o.siteID, default: 0] += o.count
+            loads[o.siteID, default: 0] += (HardwareCatalog.get(o.accelID).map(Economy.chipKW) ?? 0) * Double(o.count)
+        }
+        if !s.advanced.facilities.isEmpty {
+            let siteByID = Dictionary(uniqueKeysWithValues: s.sites.map { ($0.id, $0) })
+            for f in s.advanced.facilities {
+                guard let sid = f.siteID, let st = siteByID[sid] else { continue }
+                let dc = st.kind == .datacenter || st.kind == .colo
+                if f.kind.isCompute || dc {
+                    loads[sid, default: 0] += AdvancedProjects.facilityKW(f)
+                }
+            }
+        }
+        self.loadByID = loads
+        self.batchesBySite = batches
+        self.orderCountBySite = orderCounts
+    }
+}
+
 struct DatacentersView: View {
     @Environment(GameStore.self) private var store
     @State private var tab: DCTab = .overview
@@ -15,6 +52,7 @@ struct DatacentersView: View {
     var body: some View {
         let s = store.game
         let p = Power.summary(s)
+        let siteIndex = SiteIndex(s)
         Page(title: "Datacenters & Power", subtitle: "Every chip you own needs power, cooling and space. Build campuses, buy them from neoclouds, miners and labs in trouble, lease space by the megawatt, and sign the power deals behind it all.", screen: .datacenters) {
             PowerDashboard(state: s, p: p)
             HStack {
@@ -25,12 +63,20 @@ struct DatacentersView: View {
             switch tab {
             case .overview:
                 AddCapacityCard(state: s)
-                SiteOverviewCard(state: s)
-                SitesTable(state: s) { tab = .sites }
+                SiteOverviewCard(state: s, siteLoadByID: siteIndex.loadByID)
+                SitesTable(state: s, siteLoadByID: siteIndex.loadByID) { tab = .sites }
                 DatacenterDiagramSection(state: s)
             case .sites:
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 440), spacing: 14)], spacing: 14) {
-                    ForEach(s.sites) { site in SiteCard(site: site, state: s) }
+                    ForEach(s.sites) { site in
+                        SiteCard(
+                            site: site,
+                            state: s,
+                            loadKW: siteIndex.loadByID[site.id] ?? 0,
+                            batches: siteIndex.batchesBySite[site.id] ?? [],
+                            orderCount: siteIndex.orderCountBySite[site.id] ?? 0
+                        )
+                    }
                 }
             case .market:
                 ListingsCard(state: s)
@@ -81,9 +127,15 @@ private struct PowerDashboard: View {
                 CardHeader("Company power", symbol: "bolt.horizontal.fill",
                            subtitle: "IT capacity at open sites: chips you own (at full load), room held for orders on their way, what you sublet, what's free, and what's coming. Facility draw today ≈ \(Fmt.watts(p.facilityMW * 1e6)) with cooling, at how busy your chips actually are.\(Power.gridMultiplier(s) > 1.005 ? " Strained grids: grid power costs \(Fmt.trim(Power.gridMultiplier(s), 2))× — power deals are the hedge." : "")")
                 GWBar(segments: [
-                    (p.chipKW, Color.blue, "Your chips"), (p.reservedKW, Color.teal, "Reserved for orders"), (p.subleasedKW, Color.purple, "Sublet"), (p.freeKW, Color.green, "Free"),
-                    (p.buildingKW, Color.orange, "Building"), (p.leasePendingKW, Color.yellow, "Leased, not handed over"), (p.plannedKW, Color.gray, "Later phases"),
+                    .init(value: p.chipKW, color: Color.blue, label: "Your chips"),
+                    .init(value: p.reservedKW, color: Color.teal, label: "Reserved for orders"),
+                    .init(value: p.subleasedKW, color: Color.purple, label: "Sublet"),
+                    .init(value: p.freeKW, color: Color.green, label: "Free"),
+                    .init(value: p.buildingKW, color: Color.orange, label: "Building"),
+                    .init(value: p.leasePendingKW, color: Color.yellow, label: "Leased, not handed over"),
+                    .init(value: p.plannedKW, color: Color.gray, label: "Later phases"),
                 ])
+                .equatable()
                 HStack(spacing: 8) {
                     Image(systemName: spotSymbol).foregroundStyle(spotTint).accessibilityHidden(true)
                     Text(spotRegime == .surge
@@ -107,32 +159,37 @@ private struct PowerDashboard: View {
     }
 }
 
-private struct GWBar: View {
-    let segments: [(Double, Color, String)]
+private struct GWBar: View, Equatable {
+    struct Segment: Equatable {
+        let value: Double
+        let color: Color
+        let label: String
+    }
+
+    let segments: [Segment]
 
     var body: some View {
-        let total = max(1, segments.reduce(0) { $0 + $1.0 })
+        let visible = segments.filter { $0.value > 0 }
+        let total = max(1, visible.reduce(0) { $0 + $1.value })
         VStack(alignment: .leading, spacing: 8) {
             Canvas { ctx, size in
                 let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
                 ctx.clip(to: track)
                 ctx.fill(track, with: .color(Color.primary.opacity(0.08)))
                 var x: CGFloat = 0
-                for seg in segments where seg.0 > 0 {
-                    let w = max(2, size.width * CGFloat(seg.0 / total))
-                    ctx.fill(Path(CGRect(x: x, y: 0, width: max(1, w - 1), height: size.height)), with: .color(seg.1))
+                for seg in visible {
+                    let w = max(2, size.width * CGFloat(seg.value / total))
+                    ctx.fill(Path(CGRect(x: x, y: 0, width: max(1, w - 1), height: size.height)), with: .color(seg.color))
                     x += w
                 }
             }
             .frame(height: 14)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Company power breakdown: " + segments.filter { $0.0 > 0 }.map { "\($0.2) \(Fmt.watts($0.0 * 1000))" }.joined(separator: ", "))
+            .accessibilityLabel("Company power breakdown: " + visible.map { "\($0.label) \(Fmt.watts($0.value * 1000))" }.joined(separator: ", "))
             // The legend wraps on narrow windows instead of running off the card.
-            LazyVGrid(columns: Theme.columns(min: 200, spacing: 10), alignment: .leading, spacing: 4) {
-                ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
-                    if seg.0 > 0 {
-                        LegendItem(color: seg.1, label: seg.2, value: Fmt.watts(seg.0 * 1000))
-                    }
+            EqualColumns(minWidth: 200, spacing: 10, maxColumns: 6) {
+                ForEach(visible, id: \.label) { seg in
+                    LegendItem(color: seg.color, label: seg.label, value: Fmt.watts(seg.value * 1000))
                 }
             }
         }
@@ -172,7 +229,7 @@ private struct AddCapacityCard: View {
                 Text("Nobody can deliver \(Fmt.watts(mw * 1e6)) yet. Try a smaller block or come back as grids and power sources grow.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 12)], spacing: 12) {
+            EqualColumns(minWidth: 300, spacing: 12, maxColumns: 3) {
                 ForEach(quotes) { q in QuoteTile(quote: q, state: s, isBestRate: q.id == bestRateQuoteID) }
             }
         }
@@ -224,6 +281,7 @@ private struct QuoteTile: View {
 
 private struct SitesTable: View {
     let state: GameState
+    let siteLoadByID: [UUID: Double]
     var open: () -> Void
 
     var body: some View {
@@ -246,7 +304,7 @@ private struct SitesTable: View {
                     }
                     .foregroundStyle(.secondary)
                     ForEach(s.sites) { site in
-                        let load = Economy.siteLoadKW(s, site.id)
+                        let load = siteLoadByID[site.id] ?? 0
                         let capKW = Economy.siteCapacityKW(site, s)
                         GridRow {
                             Text(site.name).font(.callout).lineLimit(1)
@@ -287,17 +345,20 @@ private struct SiteCard: View {
     @Environment(GameStore.self) private var store
     let site: Site
     let state: GameState
+    let loadKW: Double
+    let batches: [OwnedBatch]
+    let orderCount: Int
     @State private var expandKW = 1000.0
     @State private var confirmSell = false
     @State private var moving: OwnedBatch?
 
     var body: some View {
         let s = state
-        let load = Economy.siteLoadKW(s, site.id)
+        let load = loadKW
         let capKW = Economy.siteCapacityKW(site, s)
         let canUpgradeGarage = site.kind == .garage && capKW < 16 && s.garagePowerKW < 16
         let ready = site.isReady(s.date)
-        let batches = s.owned.filter { $0.siteID == site.id }
+        let housedOrOrderedCount = batches.reduce(0) { $0 + $1.count } + orderCount
         VStack(alignment: .leading, spacing: 0) {
             Photo(key: ready ? (site.kind == .datacenter ? ImagePicker.sitePhoto(location: site.location.image, seed: site.name) : site.kind.image)
                              : ImagePicker.pick(.construction, seed: site.name))
@@ -330,7 +391,14 @@ private struct SiteCard: View {
                         .accessibilityValue("\(Fmt.watts(load * 1000)) of \(Fmt.watts(capKW * 1000))")
                 }
                 if site.kind == .datacenter && (site.expanding > 0 || site.plannedKW > 0 || !ready) {
-                    PhaseRow(site: site, state: s)
+                    let total = Campus.plannedTotalKW(site)
+                    let online = ready ? capKW : 0
+                    let buildingKW = site.expanding + (ready ? 0 : capKW)
+                    let steps = Campus.schedule(site, s).map {
+                        PhaseStep(kw: $0.kw, cost: $0.cost, start: $0.start, ready: $0.ready, building: $0.building)
+                    }
+                    PhaseRow(site: site, online: online, building: buildingKW, total: total, phases: steps)
+                        .equatable()
                 }
                 if site.isTermLease { LeaseInfo(site: site, state: s) }
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
@@ -394,7 +462,7 @@ private struct SiteCard: View {
                     }
                     if !site.isTermLease { ExpandRow(site: site, state: s, expandKW: $expandKW) }
                     if site.kind == .datacenter && ready { UpgradeRow(site: site, state: s) }
-                    SubleaseRow(site: site, state: s)
+                    SubleaseRow(site: site, state: s, loadKW: load, housedOrOrderedCount: housedOrOrderedCount)
                     HStack {
                         if site.plannedKW > 0 {
                             Button("Cancel later phases") { store.act("Later phases cancelled") { $0.cancelPlannedPhases(site.id) } }
@@ -505,16 +573,51 @@ private struct LeaseInfo: View {
     }
 }
 
-/// Online, building and planned capacity of a phased campus, with each phase's date and cost.
-private struct PhaseRow: View {
-    let site: Site
-    let state: GameState
+private struct PhaseStep: Equatable {
+    let kw: Double
+    let cost: Double
+    let start: Date
+    let ready: Date
+    let building: Bool
+}
+
+private struct PhaseBarCanvas: View, Equatable {
+    let online: Double
+    let building: Double
+    let total: Double
 
     var body: some View {
-        let total = Campus.plannedTotalKW(site)
-        let capKW = Economy.siteCapacityKW(site, state)
-        let online = site.isReady(state.date) ? capKW : 0
-        let phases = Campus.schedule(site, state)
+        Canvas { ctx, size in
+            let denom = max(total, 1)
+            let a = CGFloat(clamp(online / denom, 0, 1))
+            let b = CGFloat(clamp(building / denom, 0, 1))
+            let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
+            ctx.clip(to: track)
+            ctx.fill(track, with: .color(Color.primary.opacity(0.08)))
+            if a + b > 0 {
+                let bw = min(size.width, max(0, (a + b) * size.width))
+                ctx.fill(Path(roundedRect: CGRect(x: 0, y: 0, width: bw, height: size.height), cornerRadius: size.height / 2),
+                         with: .color(Color.orange.opacity(0.5)))
+            }
+            if a > 0 {
+                let aw = min(size.width, max(0, a * size.width))
+                ctx.fill(Path(roundedRect: CGRect(x: 0, y: 0, width: aw, height: size.height), cornerRadius: size.height / 2),
+                         with: .color(Color.green))
+            }
+        }
+        .frame(height: 8)
+    }
+}
+
+/// Online, building and planned capacity of a phased campus, with each phase's date and cost.
+private struct PhaseRow: View, Equatable {
+    let site: Site
+    let online: Double
+    let building: Double
+    let total: Double
+    let phases: [PhaseStep]
+
+    var body: some View {
         let remaining = phases.reduce(0) { $0 + $1.cost }
         VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -522,25 +625,8 @@ private struct PhaseRow: View {
                 Spacer()
                 Text("\(Fmt.watts(online * 1000)) of \(Fmt.watts(total * 1000)) online").font(.caption.monospacedDigit())
             }
-            Canvas { ctx, size in
-                let denom = max(total, 1)
-                let a = CGFloat(clamp(online / denom, 0, 1))
-                let b = CGFloat(clamp((site.expanding + (site.isReady(state.date) ? 0 : capKW)) / denom, 0, 1))
-                let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
-                ctx.clip(to: track)
-                ctx.fill(track, with: .color(Color.primary.opacity(0.08)))
-                if a + b > 0 {
-                    let bw = min(size.width, max(0, (a + b) * size.width))
-                    ctx.fill(Path(roundedRect: CGRect(x: 0, y: 0, width: bw, height: size.height), cornerRadius: size.height / 2),
-                             with: .color(Color.orange.opacity(0.5)))
-                }
-                if a > 0 {
-                    let aw = min(size.width, max(0, a * size.width))
-                    ctx.fill(Path(roundedRect: CGRect(x: 0, y: 0, width: aw, height: size.height), cornerRadius: size.height / 2),
-                             with: .color(Color.green))
-                }
-            }
-            .frame(height: 8)
+            PhaseBarCanvas(online: online, building: building, total: total)
+                .equatable()
             ForEach(Array(phases.prefix(4).enumerated()), id: \.offset) { _, ph in
                 HStack {
                     Image(systemName: ph.building ? "hammer.fill" : "calendar").foregroundStyle(ph.building ? Color.orange : Color.secondary)
@@ -578,6 +664,7 @@ private struct ExpandRow: View {
         let capKW = site.kind == .colo ? Campus.coloCapMW * 1000 : Campus.siteLimitMW(site, nil, s) * 1000
         let headroom = max(0, capKW - Campus.plannedTotalKW(site))
         let options = Self.steps.filter { $0.1 <= headroom + 0.01 }
+        let selectedKW = options.contains(where: { $0.1 == expandKW }) ? expandKW : (options.last?.1 ?? expandKW)
         VStack(alignment: .leading, spacing: 4) {
             if options.isEmpty {
                 Text("At the limit for \(site.powerDeal.rawValue.lowercased()) here (\(Fmt.watts(capKW * 1000))). Join the grid queue, build on-site power, or add another site.")
@@ -585,31 +672,34 @@ private struct ExpandRow: View {
             } else {
                 HStack {
                     Text("Expand by").font(.caption)
-                    Picker("", selection: $expandKW) {
+                    Picker("", selection: Binding(get: { selectedKW }, set: { expandKW = $0 })) {
                         ForEach(options, id: \.1) { o in Text(o.0).tag(o.1) }
                     }
                     .labelsHidden()
                     .frame(width: 110)
-                    Button("Expand") { store.act(site.kind == .colo ? "Lease extended" : "Expansion queued") { $0.expandSite(site.id, addKW: expandKW) } }
-                        .disabled(expandKW > headroom + 0.01)
-                        .help(expandKW > headroom + 0.01 ? "Exceeds remaining headroom (\(Fmt.watts(headroom * 1000)))." : (site.kind == .colo ? "Extend this colocation lease by \(Fmt.watts(expandKW * 1000))." : "Queue \(Fmt.watts(expandKW * 1000)) of new campus capacity."))
+                    Button("Expand") { store.act(site.kind == .colo ? "Lease extended" : "Expansion queued") { $0.expandSite(site.id, addKW: selectedKW) } }
+                        .disabled(selectedKW > headroom + 0.01)
+                        .help(selectedKW > headroom + 0.01 ? "Exceeds remaining headroom (\(Fmt.watts(headroom * 1000)))." : (site.kind == .colo ? "Extend this colocation lease by \(Fmt.watts(selectedKW * 1000))." : "Queue \(Fmt.watts(selectedKW * 1000)) of new campus capacity."))
                     Spacer()
-                    Text(cost(s)).font(.caption).foregroundStyle(.secondary)
+                    Text(cost(s, kw: selectedKW)).font(.caption).foregroundStyle(.secondary)
                 }
-                Text("Room for \(Fmt.watts(headroom * 1000)) more\(site.kind == .datacenter && Campus.phases(mw: expandKW / 1000) > 1 ? " · built in \(Campus.phases(mw: expandKW / 1000)) phases" : "")\(site.kind == .datacenter && (site.expanding > 0 || site.plannedKW > 0 || !site.isReady(s.date)) ? " · queued after the phases already planned, each paid as it starts" : "")")
+                Text("Room for \(Fmt.watts(headroom * 1000)) more\(site.kind == .datacenter && Campus.phases(mw: selectedKW / 1000) > 1 ? " · built in \(Campus.phases(mw: selectedKW / 1000)) phases" : "")\(site.kind == .datacenter && (site.expanding > 0 || site.plannedKW > 0 || !site.isReady(s.date)) ? " · queued after the phases already planned, each paid as it starts" : "")")
                     .font(.caption2).foregroundStyle(.tertiary)
             }
         }
-        // 3.9: the picker could sit on a size bigger than the room left (a blank picker and a dead button).
+        // 3.9: keep the picker clamped when headroom drops below the current selection (never blank or dead).
         .onAppear { if !options.contains(where: { $0.1 == expandKW }), let o = options.last { expandKW = o.1 } }
+        .onChange(of: headroom) { _, _ in
+            if !options.contains(where: { $0.1 == expandKW }), let o = options.last { expandKW = o.1 }
+        }
     }
 
-    private func cost(_ s: GameState) -> String {
+    private func cost(_ s: GameState, kw: Double) -> String {
         switch site.kind {
-        case .colo: return "+\(Fmt.money(site.location.coloFee * expandKW * (site.cooling == .air ? 1 : 1.35)))/mo"
+        case .colo: return "+\(Fmt.money(site.location.coloFee * kw * (site.cooling == .air ? 1 : 1.35)))/mo"
         case .datacenter:
-            let months = s.buildMonths(mw: expandKW / 1000 / Double(Campus.phases(mw: expandKW / 1000)), loc: site.location, power: site.powerDeal) * 0.6
-            return "\(Fmt.money(expandKW / 1000 * Campus.capexPerMW(site.cooling, s, location: site.locationID))) · first power ~\(Fmt.trim(months, 0)) mo"
+            let months = s.buildMonths(mw: kw / 1000 / Double(Campus.phases(mw: kw / 1000)), loc: site.location, power: site.powerDeal) * 0.6
+            return "\(Fmt.money(kw / 1000 * Campus.capexPerMW(site.cooling, s, location: site.locationID))) · first power ~\(Fmt.trim(months, 0)) mo"
         default: return ""
         }
     }
@@ -648,13 +738,15 @@ private struct SubleaseRow: View {
     @Environment(GameStore.self) private var store
     let site: Site
     let state: GameState
+    let loadKW: Double
+    let housedOrOrderedCount: Int
     @State private var share = 0.5
     @State private var years = 3
 
     var body: some View {
         let s = state
         let capKW = Economy.siteCapacityKW(site, s)
-        let free = max(0, capKW - Economy.siteLoadKW(s, site.id))
+        let free = max(0, capKW - loadKW)
         if site.subleasedKW > 0 {
             HStack {
                 Label("\(site.subleaseTenant) rents \(Fmt.watts(site.subleasedKW * 1000)) at \(Fmt.money(site.subleaseRate))/kW-mo (+\(Fmt.money(site.subleasedKW * site.subleaseRate))/mo) until \(site.subleaseEnd?.gameShort ?? "—")",
@@ -691,17 +783,13 @@ private struct SubleaseRow: View {
                 Text("Your lease runs to \(end.gameShort), so a tenant signs for \(Fmt.plural(maxYears, "year")) at most. While they're here you can't end the lease\(GameCalendar.daysBetween(s.date, end) < 365 ? ", and it rolls over a year at a time" : "").")
                     .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if site.kind == .datacenter && site.stake == 0 && load(s) == 0 {
+            if site.kind == .datacenter && site.stake == 0 && housedOrOrderedCount == 0 {
                 Button("Lease the whole campus to a hyperscaler (10 yrs, +\(Fmt.money(DCMarket.subleaseRate(site, kw: capKW, years: 10, s) * 1.05 * capKW))/mo)") {
                     store.act("Campus leased out") { $0.leaseOutCampus(site.id, years: 10) }
                 }
                 .font(.caption).buttonStyle(.borderless)
             }
         }
-    }
-
-    private func load(_ s: GameState) -> Int {
-        s.owned.filter { $0.siteID == site.id }.reduce(0) { $0 + $1.count } + s.orders.filter { $0.siteID == site.id }.reduce(0) { $0 + $1.count }
     }
 }
 
@@ -718,8 +806,9 @@ private struct MoveChipsPanel: View {
         let s = state
         let a = HardwareCatalog.get(batch.accelID)
         let targets = s.sites.filter { $0.id != batch.siteID && $0.kind != .garage }
+        let siteIndex = SiteIndex(s)
         let targetInfos = targets.map { t in
-            let load = Economy.siteLoadKW(s, t.id)
+            let load = siteIndex.loadByID[t.id] ?? 0
             let capKW = Economy.siteCapacityKW(t, s)
             return (site: t, free: max(0, capKW - load), fit: fit(to: t, s, siteLoad: load))
         }
@@ -804,7 +893,7 @@ private struct ListingsCard: View {
             if s.dcListings.isEmpty {
                 Text("Nothing listed right now. Check back next month.").font(.callout).foregroundStyle(.secondary)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], spacing: 12) {
+            EqualColumns(minWidth: 320, spacing: 12, maxColumns: 4) {
                 ForEach(s.dcListings) { l in ListingTile(listing: l, state: s) }
             }
         }
@@ -931,7 +1020,7 @@ private struct LeaseCard: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(mw > maxMW || (toOwn && years < 5) || rate * mw * 1000 > s.cash)
                     if toOwn && years < 5 { Text("Lease-to-own needs a term of at least 5 years.").font(.caption).foregroundStyle(.orange) }
-                    if rate * mw * 1000 > s.cash { Text("The deposit is more than your cash (\(Fmt.money(s.cash))).").font(.caption).foregroundStyle(.orange) }
+                    if rate * mw * 1000 > s.cash { Text("The deposit is more than your cash (\(Fmt.money(max(0, s.cash)))).").font(.caption).foregroundStyle(.orange) }
                 }
                 .frame(width: 320)
             }
@@ -997,10 +1086,11 @@ private struct PowerDealCard: View {
 
     var body: some View {
         let s = state
+        let activeKind = kind.available(s) ? kind : (PowerKind.allCases.first { $0.available(s) } ?? .solar)
         let campuses = s.sites.filter { $0.kind == .datacenter }
         let site = campuses.first { $0.id == siteID }
-        let loc = kind.onSite ? (site?.locationID ?? locationID) : locationID
-        let q = Power.quote(kind, locationID: loc, siteID: kind.onSite ? site?.id : nil, mw: mw, s)
+        let loc = activeKind.onSite ? (site?.locationID ?? locationID) : locationID
+        let q = Power.quote(activeKind, locationID: loc, siteID: activeKind.onSite ? site?.id : nil, mw: mw, s)
         let openEnergyKinds = PowerKind.allCases.filter { $0.available(s) && $0.suppliesEnergy }
         let bestRateKind: PowerKind? = openEnergyKinds.min { a, b in
             let la = (a.locations?.contains(loc) == true) ? loc : (a.locations?.first ?? loc)
@@ -1017,17 +1107,27 @@ private struct PowerDealCard: View {
                        subtitle: "Purchase agreements lock in cheap, clean power for your sites in a region. On-site generation and grid upgrades raise how big a campus can grow.")
             HStack(alignment: .top, spacing: 20) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Picker("Kind", selection: $kind) {
+                    Picker("Kind", selection: Binding(
+                        get: { activeKind },
+                        set: { k in
+                            guard k.available(s) else { return }
+                            kind = k
+                        }
+                    )) {
                         ForEach(PowerKind.allCases) { k in
-                            Text(k.available(s) ? k.rawValue : "\(k.rawValue) (from \(Int(k.availableFrom)))").tag(k)
+                            let open = k.available(s)
+                            Text(open ? k.rawValue : "\(k.rawValue) (from \(Int(k.availableFrom)))")
+                                .tag(k)
+                                .disabled(!open)
+                                .selectionDisabled(!open)
                         }
                     }
-                    .onChange(of: kind) { _, k in
+                    .onChange(of: activeKind) { _, k in
                         if let l = k.locations, !l.contains(locationID), let first = l.first { locationID = first }
                     }
-                    IllustrativeBanner(key: kind.image, height: 90)
-                    Text(kind.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if kind.onSite {
+                    IllustrativeBanner(key: activeKind.image, height: 90)
+                    Text(activeKind.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if activeKind.onSite {
                         Picker("Campus", selection: $siteID) {
                             Text("Choose…").tag(UUID?.none)
                             ForEach(campuses) { c in Text("\(c.name) · \(c.location.name)").tag(UUID?.some(c.id)) }
@@ -1035,13 +1135,13 @@ private struct PowerDealCard: View {
                         if campuses.isEmpty { Text("You need a campus you own first.").font(.caption).foregroundStyle(.orange) }
                     } else {
                         Picker("Region", selection: $locationID) {
-                            ForEach(LocationCatalog.all.filter { kind.locations?.contains($0.id) ?? true }) { l in Text(l.name).tag(l.id) }
+                            ForEach(LocationCatalog.all.filter { activeKind.locations?.contains($0.id) ?? true }) { l in Text(l.name).tag(l.id) }
                         }
                     }
-                    Picker(kind == .battery ? "Storage (4-hour)" : "Size (average MW)", selection: $mw) {
+                    Picker(activeKind == .battery ? "Storage (4-hour)" : "Size (average MW)", selection: $mw) {
                         ForEach(Self.amounts, id: \.self) { a in Text(Fmt.watts(a * 1e6)).tag(a) }
                     }
-                    if !kind.onSite {
+                    if !activeKind.onSite {
                         Picker("Term", selection: $years) {
                             ForEach([5, 10, 15, 20], id: \.self) { y in Text("\(y) years").tag(y) }
                         }
@@ -1049,22 +1149,22 @@ private struct PowerDealCard: View {
                 }
                 .frame(maxWidth: .infinity)
                 VStack(alignment: .leading, spacing: 6) {
-                    if kind == bestRateKind || kind == greenestKind {
+                    if activeKind == bestRateKind || activeKind == greenestKind {
                         HStack(spacing: 6) {
-                            if kind == bestRateKind {
+                            if activeKind == bestRateKind {
                                 BestBadge(text: "Best rate", color: Color.green, symbol: "star.fill")
                             }
-                            if kind == greenestKind {
+                            if activeKind == greenestKind {
                                 BestBadge(text: "Greenest", color: Color.teal, symbol: "leaf.fill")
                             }
                             Spacer(minLength: 0)
                         }
                     }
-                    if kind.suppliesEnergy { SpecRow(label: "Energy price", value: "\(Fmt.money(q.priceMWh))/MWh") }
-                    if kind.suppliesEnergy && kind.capacityFactor < 0.8 { SpecRow(label: "Nameplate", value: Fmt.watts(mw / kind.capacityFactor * 1e6)) }
+                    if activeKind.suppliesEnergy { SpecRow(label: "Energy price", value: "\(Fmt.money(q.priceMWh))/MWh") }
+                    if activeKind.suppliesEnergy && activeKind.capacityFactor < 0.8 { SpecRow(label: "Nameplate", value: Fmt.watts(mw / activeKind.capacityFactor * 1e6)) }
                     SpecRow(label: "Up front", value: Fmt.money(q.upfront))
-                    SpecRow(label: kind == .interconnect ? "Queue wait" : "First power", value: "\(Fmt.trim(q.months, 0)) months · \(GameCalendar.addDays(s.date, Int(q.months * 30.4)).gameShort)")
-                    if kind.suppliesEnergy, let l = LocationCatalog.byID[loc] {
+                    SpecRow(label: activeKind == .interconnect ? "Queue wait" : "First power", value: "\(Fmt.trim(q.months, 0)) months · \(GameCalendar.addDays(s.date, Int(q.months * 30.4)).gameShort)")
+                    if activeKind.suppliesEnergy, let l = LocationCatalog.byID[loc] {
                         let gridMWh = l.powerPrice * 1000
                         SpecRow(label: "Local grid", value: "\(Fmt.money(gridMWh))/MWh")
                         if gridMWh > 0 {
@@ -1077,7 +1177,7 @@ private struct PowerDealCard: View {
                     }
                     if let e = q.error { Text(e).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
                     Button {
-                        store.act("Power deal signed") { $0.signPower(kind, locationID: loc, siteID: kind.onSite ? site?.id : nil, mw: mw, years: years) }
+                        store.act("Power deal signed") { $0.signPower(activeKind, locationID: loc, siteID: activeKind.onSite ? site?.id : nil, mw: mw, years: years) }
                     } label: {
                         Label("Sign", systemImage: "signature").frame(maxWidth: .infinity)
                     }
@@ -1102,7 +1202,7 @@ private struct ContractsCard: View {
         Card {
             CardHeader("Power contracts", symbol: "list.bullet.rectangle.fill", subtitle: "Energy from contracts replaces grid power at the contract price; anything your sites don't use is sold back at a discount.")
             if list.isEmpty { Text("No power deals yet. Your sites buy from the grid at the local rate.").font(.callout).foregroundStyle(.secondary) }
-            LazyVStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(list) { c in
                     HStack {
                         Image(systemName: c.kind.symbol).foregroundStyle(c.kind.green ? Color.green : Color.secondary).frame(width: 20)
@@ -1147,7 +1247,7 @@ private struct QueueCard: View {
                        accent: queued.isEmpty ? Color.secondary : Color.orange) {
             Text("How long the utilities make you wait for a bigger connection this year (for 500 MW). Join from the power-deal form with a campus picked.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 10)], spacing: 10) {
+            EqualColumns(minWidth: 170, spacing: 10, maxColumns: 6) {
                 ForEach(LocationCatalog.all) { l in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(l.name).font(.caption.weight(.semibold)).lineLimit(1)
@@ -1162,7 +1262,7 @@ private struct QueueCard: View {
             if queued.isEmpty {
                 Text("No campuses are in the interconnection queue right now.").font(.callout).foregroundStyle(.secondary)
             }
-            LazyVStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
                 ForEach(queued) { c in
                     HStack {
                         Text("\(Fmt.watts(c.mw * 1e6)) for \(c.siteID.flatMap { siteNames[$0] } ?? c.location.name)").font(.callout)
@@ -1205,7 +1305,7 @@ private struct CancelPowerButton: View {
     private func message(_ c: PowerContract, _ cost: (fee: Double, lost: Double, refund: Double)) -> String {
         let size = Fmt.watts(c.mw * 1e6)
         if cost.fee > 0 {
-            return "Breaking a running \(size) agreement costs a quarter of a year's contract value: \(Fmt.money(cost.fee)), paid now\(cost.fee > state.cash ? " (you have \(Fmt.money(state.cash)))" : ""). Your sites go back to grid prices."
+            return "Breaking a running \(size) agreement costs a quarter of a year's contract value: \(Fmt.money(cost.fee)), paid now\(cost.fee > state.cash ? " (you have \(Fmt.money(max(0, state.cash))))" : ""). Your sites go back to grid prices."
         }
         if c.kind == .interconnect {
             return "Your \(Fmt.money(cost.lost)) queue deposit for \(size) is forfeit, and rejoining later starts the wait again."
@@ -1235,7 +1335,7 @@ private struct PowerOptionsCard: View {
         Card {
             CardHeader("How big can one new campus get?", symbol: "bolt.horizontal.fill",
                        subtitle: "Largest new site on each kind of power this year (best location). The grid queue and on-site generation push a site past these.")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 185), spacing: 10)], spacing: 10) {
+            EqualColumns(minWidth: 185, spacing: 10, maxColumns: 6) {
                 ForEach(PowerDeal.allCases) { deal in
                     let cap = LocationCatalog.all.map { Campus.siteCapMW($0, deal, s) }.max() ?? 0
                     let open = deal.available(s)
@@ -1283,7 +1383,7 @@ struct BuildSiteSheet: View {
 
     var body: some View {
         let s = store.game
-        let loc = LocationCatalog.byID[locationID]!
+        let loc = LocationCatalog.byID[locationID] ?? LocationCatalog.all[0]
         let capMW = kind == .colo ? Campus.coloCapMW : Campus.siteCapMW(loc, power, s)
         let mw = min(capacityMW, capMW)
         let kw = mw * 1000
@@ -1330,7 +1430,7 @@ struct BuildSiteSheet: View {
             }
 
             Text("Location").font(.headline)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 10)], spacing: 10) {
+            EqualColumns(minWidth: 200, spacing: 10, maxColumns: 6) {
                 ForEach(LocationCatalog.all) { l in
                     Button { locationID = l.id } label: {
                         VStack(alignment: .leading, spacing: 0) {
@@ -1471,6 +1571,7 @@ struct BuildSiteSheet: View {
 private struct SiteOverviewCard: View {
     @Environment(GameStore.self) private var store
     let state: GameState
+    let siteLoadByID: [UUID: Double]
     @State private var plan: (moved: Int, cost: Double, why: String?, to: [String: Int], kept: [Site])?
 
     var body: some View {
@@ -1513,7 +1614,7 @@ private struct SiteOverviewCard: View {
                     }.foregroundStyle(.secondary)
                     ForEach(rows) { r in
                         let capKW = Economy.siteCapacityKW(r.site, s)
-                        let freeKW = max(0, capKW - Economy.siteLoadKW(s, r.site.id))
+                        let freeKW = max(0, capKW - (siteLoadByID[r.site.id] ?? 0))
                         GridRow(alignment: .top) {
                             Text(r.site.name + (r.ready ? "" : " (opens \(r.site.ready.gameShort))")).font(.callout)
                             Text("\(Fmt.watts(freeKW * 1000)) / \(Fmt.watts(capKW * 1000))").font(.caption.monospacedDigit())

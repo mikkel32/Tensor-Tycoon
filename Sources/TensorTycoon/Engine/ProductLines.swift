@@ -178,7 +178,7 @@ enum ProductLines {
     /// Annual spend on a product line worldwide today (it follows market hype and difficulty like the core market).
     static func marketSize(_ p: ProductDef, _ s: GameState) -> Double {
         guard let first = p.market.first, s.year >= first.0 - 0.25 else { return 0 }
-        return interpolateLog(p.market, at: s.year, extrapolate: true) * s.market.hype * s.difficulty.demandMultiplier
+        return interpolateLog(p.market, at: s.year, extrapolate: true) * s.market.hype * s.difficulty.demandMultiplier * EpochEngine.marketMultiplier(s)
     }
 
     /// Team and compliance cost of a line per month (grows with salaries).

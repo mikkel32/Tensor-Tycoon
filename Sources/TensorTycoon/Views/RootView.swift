@@ -56,6 +56,7 @@ private struct ToastHost: View {
 /// The one sheet the shell shows, most important first: a decision that can't wait, an inbox offer you opened,
 /// a finished run's report, a briefing. Stores only IDs so `GameShell` never observes `store.state` on normal ticks.
 enum ShellSheet: Identifiable, Equatable {
+    case gameOver
     case decision(UUID)
     case palette
     case era
@@ -65,6 +66,7 @@ enum ShellSheet: Identifiable, Equatable {
 
     var id: String {
         switch self {
+        case .gameOver: "gameOver"
         case .decision(let id): "decision-\(id)"
         case .palette: "palette"
         case .era: "era"
@@ -77,8 +79,11 @@ enum ShellSheet: Identifiable, Equatable {
 
 struct GameShell: View {
     @Environment(GameStore.self) private var store
+    /// Tracks the sheet actually presented so dismissing it never clears a higher-priority flag that flipped true meanwhile.
+    @State private var activeSheet: ShellSheet?
 
     var body: some View {
+        let currentSheet = sheet
         NavigationSplitView {
             Sidebar()
                 .navigationSplitViewColumnWidth(min: 210, ideal: 230, max: 280)
@@ -93,28 +98,41 @@ struct GameShell: View {
         }
         .toolbar { GameToolbar() }
         .toolbar(removing: .title)
-        .sheet(item: Binding(get: { sheet }, set: { new in if new == nil { dismissed() } })) { item in
-            switch item {
-            case .decision(let id):
-                if let d = store.state?.decisions.first(where: { $0.id == id }) {
-                    DecisionSheet(decision: d)
-                        .interactiveDismissDisabled(Alerts.isUrgent(d))
+        .sheet(item: Binding(
+            get: { currentSheet },
+            set: { new in
+                if new == nil, let shown = activeSheet ?? currentSheet {
+                    dismissed(shown)
                 }
-            case .palette:
-                CommandPalette()
-            case .era:
-                EraIntroSheet()
-            case .report(let id):
-                RunReportSheet(runID: id)
-            case .briefing(let id):
-                BriefingSheet(id: id)
-            case .launchReport(let id):
-                LaunchReportSheet(recordID: id)   // 3.7
             }
-        }
-        .sheet(isPresented: Binding(get: { store.isGameOver }, set: { _ in })) {
-            EpilogueSheet()   // 3.9: the epilogue replaces the plain game-over card
-                .interactiveDismissDisabled()
+        )) { item in
+            Group {
+                switch item {
+                case .gameOver:
+                    EpilogueSheet()   // 3.9: the epilogue replaces the plain game-over card
+                        .interactiveDismissDisabled()
+                case .decision(let id):
+                    if let d = store.state?.decisions.first(where: { $0.id == id }) {
+                        DecisionSheet(decision: d)
+                            .interactiveDismissDisabled(Alerts.isUrgent(d))
+                    } else {
+                        MissingDecisionFallback(decisionID: id)
+                    }
+                case .palette:
+                    CommandPalette()
+                case .era:
+                    EraIntroSheet()
+                case .report(let id):
+                    RunReportSheet(runID: id)
+                case .briefing(let id):
+                    BriefingSheet(id: id)
+                case .launchReport(let id):
+                    LaunchReportSheet(recordID: id)   // 3.7
+                }
+            }
+            .onAppear { activeSheet = item }
+            .onChange(of: item) { _, new in activeSheet = new }
+            .onDisappear { if activeSheet == item { activeSheet = nil } }
         }
         .overlay {
             // 3.4: a landmark first's moment, oldest first.
@@ -126,7 +144,8 @@ struct GameShell: View {
     }
 
     private var sheet: ShellSheet? {
-        guard store.hasGame, !store.isGameOver else { return nil }
+        guard store.hasGame else { return nil }
+        if store.isGameOver { return .gameOver }
         if let urgentID = store.urgentDecisionID { return .decision(urgentID) }
         if store.showPalette { return .palette }
         if let id = store.openDecisionID { return .decision(id) }
@@ -137,18 +156,56 @@ struct GameShell: View {
         return nil
     }
 
-    /// The player closed the sheet (Escape or a Close button): forget what it showed.
-    private func dismissed() {
-        switch sheet {
+    /// The player closed the sheet (Escape or a Close button): forget only what that specific sheet showed.
+    private func dismissed(_ shown: ShellSheet) {
+        switch shown {
+        case .gameOver:
+            break
         case .decision(let id):
-            if store.urgentDecisionID != id { store.openDecisionID = nil }
-        case .palette: store.showPalette = false
-        case .era: store.showEraIntro = false
-        case .report: store.reportRunID = nil
-        case .briefing: store.briefingID = nil
-        case .launchReport: store.launchReportID = nil
-        case nil: break
+            if store.urgentDecisionID != id, store.openDecisionID == id {
+                store.openDecisionID = nil
+            }
+        case .palette:
+            store.showPalette = false
+        case .era:
+            store.showEraIntro = false
+        case .report(let id):
+            if store.reportRunID == id { store.reportRunID = nil }
+        case .briefing(let id):
+            if store.briefingID == id { store.briefingID = nil }
+        case .launchReport(let id):
+            if store.launchReportID == id { store.launchReportID = nil }
         }
+        if activeSheet == shown { activeSheet = nil }
+    }
+}
+
+private struct MissingDecisionFallback: View {
+    @Environment(GameStore.self) private var store
+    let decisionID: UUID
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "checkmark.circle")
+                .font(.title2)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("This decision is no longer pending.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Button("Close") { dismiss() }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.cancelAction)
+        }
+        .padding(24)
+        .frame(minWidth: 280)
+        .task(id: decisionID) {
+            dismiss()
+        }
+    }
+
+    private func dismiss() {
+        if store.openDecisionID == decisionID { store.openDecisionID = nil }
     }
 }
 
@@ -215,11 +272,58 @@ struct ScreenRouter: View {
     }
 }
 
+/// Equality key for the sidebar list excluding `activeRunPct`, so training progress ticks only redraw the pill.
+private struct SidebarListKey: Equatable {
+    var companyName: String
+    var founderName: String
+    var logoSymbol: String
+    var logoColor: Int
+    var isPublicProgram: Bool
+    var badges: [Screen: Int]
+    var activeRunName: String?
+    var activeDesignName: String?
+    var activeDesignPhase: String?
+    var readyChipsToDeploy: Int
+    var inboxCount: Int
+
+    init(_ sb: SidebarSnapshot) {
+        companyName = sb.companyName
+        founderName = sb.founderName
+        logoSymbol = sb.logoSymbol
+        logoColor = sb.logoColor
+        isPublicProgram = sb.isPublicProgram
+        badges = sb.badges
+        activeRunName = sb.activeRunName
+        activeDesignName = sb.activeDesignName
+        activeDesignPhase = sb.activeDesignPhase
+        readyChipsToDeploy = sb.readyChipsToDeploy
+        inboxCount = sb.inboxCount
+    }
+}
+
 struct Sidebar: View {
     @Environment(GameStore.self) private var store
+
+    var body: some View {
+        if store.hasGame {
+            SidebarList(key: SidebarListKey(store.sidebar), screen: store.screen)
+                .equatable()
+        }
+    }
+}
+
+private struct SidebarList: View, Equatable {
+    @Environment(GameStore.self) private var store
+    let key: SidebarListKey
+    let screen: Screen
+
     @State private var filter = ""
     @AppStorage("sidebar.expandedSections") private var expandedSectionsRaw = ""
-    @State private var manuallyCollapsed: Set<String> = []
+    @AppStorage("sidebar.collapsedSections") private var manuallyCollapsedRaw = ""
+
+    static func == (a: SidebarList, b: SidebarList) -> Bool {
+        a.key == b.key && a.screen == b.screen
+    }
 
     private struct SearchSection {
         let name: String
@@ -256,77 +360,72 @@ struct Sidebar: View {
         return map
     }()
 
-    private var expandedSections: Set<String> {
-        Set(expandedSectionsRaw.split(separator: ",").map(String.init))
+    private static func decodeSet(_ raw: String) -> Set<String> {
+        Set(raw.split(separator: ",").map(String.init))
     }
 
-    private func isSectionExpanded(_ name: String, autoExpand: Bool, forceOpen: Bool) -> Bool {
-        if forceOpen { return true }
-        if expandedSections.contains(name) { return true }
-        if autoExpand && !manuallyCollapsed.contains(name) { return true }
+    private static func encodeSet(_ set: Set<String>) -> String {
+        set.sorted().joined(separator: ",")
+    }
+
+    private func isSectionExpanded(_ name: String, autoExpand: Bool, expandedSet: Set<String>, collapsedSet: Set<String>) -> Bool {
+        if expandedSet.contains(name) { return true }
+        if autoExpand && !collapsedSet.contains(name) { return true }
         return false
     }
 
     private func setSectionExpanded(_ name: String, _ expanded: Bool) {
-        var set = expandedSections
+        var expandedSet = Self.decodeSet(expandedSectionsRaw)
+        var collapsedSet = Self.decodeSet(manuallyCollapsedRaw)
         if expanded {
-            manuallyCollapsed.remove(name)
-            set.insert(name)
+            collapsedSet.remove(name)
+            expandedSet.insert(name)
         } else {
-            manuallyCollapsed.insert(name)
-            set.remove(name)
+            collapsedSet.insert(name)
+            expandedSet.remove(name)
         }
-        expandedSectionsRaw = set.sorted().joined(separator: ",")
+        let nextExpanded = Self.encodeSet(expandedSet)
+        let nextCollapsed = Self.encodeSet(collapsedSet)
+        if expandedSectionsRaw != nextExpanded { expandedSectionsRaw = nextExpanded }
+        if manuallyCollapsedRaw != nextCollapsed { manuallyCollapsedRaw = nextCollapsed }
     }
 
-    private func expandedBinding(_ name: String, autoExpand: Bool, forceOpen: Bool) -> Binding<Bool> {
+    private func expandedBinding(_ name: String, autoExpand: Bool, expandedSet: Set<String>, collapsedSet: Set<String>) -> Binding<Bool> {
         Binding(
-            get: { isSectionExpanded(name, autoExpand: autoExpand, forceOpen: forceOpen) },
-            set: { newValue in
-                guard !forceOpen else { return }
-                setSectionExpanded(name, newValue)
-            }
+            get: { isSectionExpanded(name, autoExpand: autoExpand, expandedSet: expandedSet, collapsedSet: collapsedSet) },
+            set: { newValue in setSectionExpanded(name, newValue) }
         )
     }
 
     var body: some View {
-        if store.hasGame {
-            list(store.sidebar)
-                .onChange(of: store.screen) { _, newScreen in
-                    if let name = Self.screenToSection[newScreen] {
-                        manuallyCollapsed.remove(name)
-                    }
-                }
-        }
-    }
-
-    private func list(_ sb: SidebarSnapshot) -> some View {
-        let selection = Binding(get: { store.screen }, set: { store.open($0) })
+        let selection = Binding(get: { screen }, set: { store.open($0) })
         let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
         let isFiltering = !q.isEmpty
-        let hasActiveStrip = sb.activeRunName != nil || sb.activeDesignName != nil || sb.readyChipsToDeploy >= 64 || sb.inboxCount > 0
+        let expandedSet = Self.decodeSet(expandedSectionsRaw)
+        let collapsedSet = Self.decodeSet(manuallyCollapsedRaw)
+        let hasActiveStrip = key.activeRunName != nil || key.activeDesignName != nil || key.readyChipsToDeploy >= 64 || key.inboxCount > 0
         let coreMatchesSection = isFiltering && "core".contains(q)
         let visibleCore: [Screen] = Self.coreSearchItems.compactMap { item in
-            guard shown(item.screen, isPublic: sb.isPublicProgram) else { return nil }
+            guard shown(item.screen, isPublic: key.isPublicProgram) else { return nil }
             if !isFiltering || coreMatchesSection || item.lowerTitle.contains(q) { return item.screen }
             return nil
         }
         let visibleSpecialists: [(name: String, items: [Screen])] = Self.specialistSections.compactMap { section in
             let sectionMatches = isFiltering && section.lowerName.contains(q)
             let visible: [Screen] = section.items.compactMap { item in
-                guard shown(item.screen, isPublic: sb.isPublicProgram) else { return nil }
+                guard shown(item.screen, isPublic: key.isPublicProgram) else { return nil }
                 if !isFiltering || sectionMatches || item.lowerTitle.contains(q) { return item.screen }
                 return nil
             }
             return visible.isEmpty ? nil : (section.name, visible)
         }
-        return List(selection: selection) {
+        List(selection: selection) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
-                    CompanyLogo(symbol: sb.logoSymbol, color: Theme.logoColor(sb.logoColor), size: 34)
+                    CompanyLogo(symbol: key.logoSymbol, color: Theme.logoColor(key.logoColor), size: 34)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(sb.companyName).font(.headline).lineLimit(1)
-                        Text("CEO \(sb.founderName)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(key.companyName).font(.headline).lineLimit(1)
+                        Text("CEO \(key.founderName)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 HStack(spacing: 5) {
@@ -351,28 +450,25 @@ struct Sidebar: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.hairline, lineWidth: 0.5))
                 if hasActiveStrip && !isFiltering {
                     VStack(alignment: .leading, spacing: 4) {
-                        if let run = sb.activeRunName {
-                            SidebarActivePill(symbol: "chart.line.downtrend.xyaxis", text: "\(run) · \(sb.activeRunPct)%", tint: .purple,
-                                              help: "Open Training Runs — \(run) is \(sb.activeRunPct)% complete") {
-                                store.open(.training)
-                            }
+                        if let run = key.activeRunName {
+                            SidebarActiveRunPill(runName: run)
                         }
-                        if let chip = sb.activeDesignName {
-                            let phase = sb.activeDesignPhase ?? "Design"
+                        if let chip = key.activeDesignName {
+                            let phase = key.activeDesignPhase ?? "Design"
                             SidebarActivePill(symbol: "pencil.and.ruler.fill", text: "\(chip) · \(phase)", tint: .indigo,
                                               help: "Open Semiconductors Design — \(chip) (\(phase))") {
                                 store.openSemiconductors(.design)
                             }
                         }
-                        if sb.readyChipsToDeploy >= 64 {
-                            SidebarActivePill(symbol: "shippingbox.fill", text: "\(Fmt.int(sb.readyChipsToDeploy)) chips ready", tint: .green,
-                                              help: "Open Semiconductors Sales — \(Fmt.int(sb.readyChipsToDeploy)) custom chips ready to deploy") {
+                        if key.readyChipsToDeploy >= 64 {
+                            SidebarActivePill(symbol: "shippingbox.fill", text: "\(Fmt.int(key.readyChipsToDeploy)) chips ready", tint: .green,
+                                              help: "Open Semiconductors Sales — \(Fmt.int(key.readyChipsToDeploy)) custom chips ready to deploy") {
                                 store.openSemiconductors(.sales)
                             }
                         }
-                        if sb.inboxCount > 0 {
-                            SidebarActivePill(symbol: "tray.full.fill", text: "\(sb.inboxCount) in inbox", tint: .blue,
-                                              help: "Open Dashboard — \(Fmt.plural(sb.inboxCount, "offer")) waiting in your inbox") {
+                        if key.inboxCount > 0 {
+                            SidebarActivePill(symbol: "tray.full.fill", text: "\(key.inboxCount) in inbox", tint: .blue,
+                                              help: "Open Dashboard — \(Fmt.plural(key.inboxCount, "offer")) waiting in your inbox") {
                                 store.open(.dashboard)
                             }
                         }
@@ -396,8 +492,8 @@ struct Sidebar: View {
             } else {
                 if !visibleCore.isEmpty {
                     Section {
-                        ForEach(visibleCore) { screen in
-                            sidebarRow(screen, sb: sb)
+                        ForEach(visibleCore) { s in
+                            sidebarRow(s)
                         }
                     } header: {
                         Text("Core")
@@ -406,26 +502,39 @@ struct Sidebar: View {
                     }
                 }
                 ForEach(visibleSpecialists, id: \.name) { section in
-                    let badgeTotal = section.items.reduce(0) { $0 + (sb.badges[$1] ?? 0) }
-                    let autoExpand = badgeTotal > 0 || section.items.contains(store.screen)
-                    let expanded = isSectionExpanded(section.name, autoExpand: autoExpand, forceOpen: isFiltering)
-                    Section(isExpanded: expandedBinding(section.name, autoExpand: autoExpand, forceOpen: isFiltering)) {
-                        ForEach(section.items) { screen in
-                            sidebarRow(screen, sb: sb)
-                        }
-                    } header: {
-                        HStack(spacing: 6) {
+                    let badgeTotal = section.items.reduce(0) { $0 + (key.badges[$1] ?? 0) }
+                    if isFiltering {
+                        // Use a plain expanded section while filtering so matching groups never jitter open/closed while typing.
+                        Section {
+                            ForEach(section.items) { s in
+                                sidebarRow(s)
+                            }
+                        } header: {
                             Text(section.name)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Color.secondary)
-                            if !expanded && badgeTotal > 0 {
-                                Text("\(badgeTotal)")
-                                    .font(.system(size: 9, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(Color.white)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Color.accentColor, in: .capsule)
-                                    .accessibilityLabel("\(badgeTotal) active or unread")
+                        }
+                    } else {
+                        let autoExpand = badgeTotal > 0 || section.items.contains(screen)
+                        let expanded = isSectionExpanded(section.name, autoExpand: autoExpand, expandedSet: expandedSet, collapsedSet: collapsedSet)
+                        Section(isExpanded: expandedBinding(section.name, autoExpand: autoExpand, expandedSet: expandedSet, collapsedSet: collapsedSet)) {
+                            ForEach(section.items) { s in
+                                sidebarRow(s)
+                            }
+                        } header: {
+                            HStack(spacing: 6) {
+                                Text(section.name)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.secondary)
+                                if !expanded && badgeTotal > 0 {
+                                    Text("\(badgeTotal)")
+                                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                                        .foregroundStyle(Color.white)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.accentColor, in: .capsule)
+                                        .accessibilityLabel("\(badgeTotal) active or unread")
+                                }
                             }
                         }
                     }
@@ -433,11 +542,19 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .onChange(of: screen) { _, newScreen in
+            if let name = Self.screenToSection[newScreen] {
+                var collapsed = Self.decodeSet(manuallyCollapsedRaw)
+                if collapsed.remove(name) != nil {
+                    manuallyCollapsedRaw = Self.encodeSet(collapsed)
+                }
+            }
+        }
     }
 
     @ViewBuilder
-    private func sidebarRow(_ screen: Screen, sb: SidebarSnapshot) -> some View {
-        let count = sb.badges[screen] ?? 0
+    private func sidebarRow(_ screen: Screen) -> some View {
+        let count = key.badges[screen] ?? 0
         if screen == .publicFunding {
             // 3.10: the government's money tab is lit in purple.
             Label(screen.title, systemImage: screen.symbol)
@@ -497,6 +614,20 @@ struct Sidebar: View {
         case .publicProgram, .publicFunding: isPublic
         case .funding: !isPublic
         default: true
+        }
+    }
+}
+
+/// Isolated progress pill reading `store.sidebar.activeRunPct` so ticks never invalidate the surrounding `List`.
+private struct SidebarActiveRunPill: View {
+    @Environment(GameStore.self) private var store
+    let runName: String
+
+    var body: some View {
+        let pct = store.sidebar.activeRunPct
+        SidebarActivePill(symbol: "chart.line.downtrend.xyaxis", text: "\(runName) · \(pct)%", tint: .purple,
+                          help: "Open Training Runs — \(runName) is \(pct)% complete") {
+            store.open(.training)
         }
     }
 }

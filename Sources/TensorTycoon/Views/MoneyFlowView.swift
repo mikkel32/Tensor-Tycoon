@@ -126,20 +126,10 @@ struct MoneyFlowCard: View {
                             Text(Fmt.money(l.amount)).font(.callout.monospacedDigit())
                             Text(Fmt.pct(l.amount / denom, decimals: 0)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
                         }
-                        Canvas { ctx, size in
-                            let r = size.height / 2
-                            let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: r)
-                            ctx.fill(track, with: .color(Color.primary.opacity(0.08)))
-                            let w = min(size.width, max(2, size.width * CGFloat(share)))
-                            let bar = Path(roundedRect: CGRect(x: 0, y: 0, width: w, height: size.height), cornerRadius: r)
-                            ctx.fill(bar, with: .linearGradient(
-                                Gradient(colors: [tint.opacity(0.45), tint.opacity(0.75)]),
-                                startPoint: .zero,
-                                endPoint: CGPoint(x: w, y: 0)
-                            ))
-                        }
-                        .frame(height: 5)
-                        .accessibilityHidden(true)
+                        MoneyFlowBar(share: share, tint: tint)
+                            .equatable()
+                            .frame(height: 5)
+                            .accessibilityHidden(true)
                     }
                     .help(l.note)
                     .accessibilityElement(children: .combine)
@@ -149,5 +139,25 @@ struct MoneyFlowCard: View {
             if sortedLines.isEmpty { Text("Nothing yet.").font(.caption).foregroundStyle(.secondary) }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+}
+
+private struct MoneyFlowBar: View, Equatable {
+    let share: Double
+    let tint: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            let r = size.height / 2
+            let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: r)
+            ctx.fill(track, with: .color(Color.primary.opacity(0.08)))
+            let w = min(size.width, max(2, size.width * CGFloat(share)))
+            let bar = Path(roundedRect: CGRect(x: 0, y: 0, width: w, height: size.height), cornerRadius: r)
+            ctx.fill(bar, with: .linearGradient(
+                Gradient(colors: [tint.opacity(0.45), tint.opacity(0.75)]),
+                startPoint: .zero,
+                endPoint: CGPoint(x: w, y: 0)
+            ))
+        }
     }
 }
