@@ -28,7 +28,7 @@ struct AdvancedProjectsView: View {
             HeroBanner(image: "supercomputer", height: 150) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Advanced Projects division").font(.title2.weight(.bold))
-                    Text("\(active.count) active programme\(active.count == 1 ? "" : "s") · \(a.solicitations.filter { $0.bid == nil }.count) open solicitations · home: \(HQ.country(s).name) (\(AdvancedProjects.homeRegion(s).title))")
+                    Text("\(Fmt.plural(active.count, "active programme")) · \(Fmt.plural(a.solicitations.filter { $0.bid == nil }.count, "open solicitation")) · home: \(HQ.country(s).name) (\(AdvancedProjects.homeRegion(s).title))")
                         .font(.callout)
                     PhotoPill(text: "Illustrative photo: Sierra supercomputer, LLNL", symbol: "photo")
                 }
@@ -62,7 +62,7 @@ struct AdvancedProjectsView: View {
     }
 
     private func clearedDetail(_ a: AdvancedState) -> String {
-        var t = "\(a.clearances.filter { $0.ready != nil }.count) investigations under way"
+        var t = "\(Fmt.plural(a.clearances.filter { $0.ready != nil }.count, "investigation")) under way"
         if a.lastPremium > 0 { t += " · " + Fmt.money(a.lastPremium) + "/mo premium" }
         return t
     }
@@ -133,7 +133,7 @@ private struct RequirementsList: View {
             if sol.level > .unclassified {
                 let free = AdvancedProjects.freeCompute(s, sol.level)
                 RequirementLine(ok: free >= sol.computeH100e, text: "\(Fmt.int(Int(sol.computeH100e))) H100e in a facility accredited \(AdvancedProjects.facilityLevelName(sol.classification)) or higher (free: \(Fmt.int(Int(free))))")
-                RequirementLine(ok: AdvancedProjects.freeSeats(s, sol.level) >= Double(sol.staffTotal), text: "\(sol.staffTotal) desks in an accredited secure lab")
+                RequirementLine(ok: AdvancedProjects.freeSeats(s, sol.level) >= Double(sol.staffTotal), text: "\(Fmt.plural(sol.staffTotal, "desk")) in an accredited secure lab")
                 RequirementLine(ok: s.security.rawValue >= sol.level.requiredSL, text: "Weight security SL\(sol.level.requiredSL) (you: SL\(s.security.rawValue))")
             } else {
                 RequirementLine(ok: true, text: "\(Fmt.int(Int(sol.computeH100e))) H100e of cloud compute, billed to the contract")
@@ -272,7 +272,7 @@ private struct MarketplaceSection: View {
                     CardHeader("Recent decisions", symbol: "clock.arrow.circlepath")
                     ForEach(Array(s.advanced.bids.prefix(8).enumerated()), id: \.offset) { _, b in
                         HStack {
-                            Image(systemName: b.won ? "checkmark.seal.fill" : "xmark.seal").foregroundStyle(b.won ? Theme.good : .secondary)
+                            Image(systemName: b.won ? "checkmark.seal.fill" : "xmark.seal").foregroundStyle(b.won ? Theme.good : Color.secondary)
                                 .accessibilityLabel(b.won ? "Won" : "Lost")
                             Text(b.title).font(.callout)
                             Text(AgencyCatalog.byID[b.agency]?.short ?? b.agency).font(.caption).foregroundStyle(.secondary)
@@ -310,7 +310,7 @@ private struct SolicitationCard: View {
                 Spacer()
                 VStack(alignment: .trailing, spacing: 3) {
                     Text(Fmt.money(sol.ceiling)).font(.title3.weight(.semibold).monospacedDigit())
-                    Text("\(sol.months) months").font(.caption).foregroundStyle(.secondary)
+                    Text(Fmt.plural(sol.months, "month")).font(.caption).foregroundStyle(.secondary)
                 }
             }
             HStack(spacing: 6) {
@@ -326,7 +326,7 @@ private struct SolicitationCard: View {
             RequirementsList(sol: sol, state: s)
             if sol.level > .unclassified || !o.plan.feasible { MobilisationPlanView(plan: o.plan, compact: true) }
             HStack {
-                Text("\(o.rivals.count) rival bid\(o.rivals.count == 1 ? "" : "s") expected · \(sol.basis.label.lowercased()) · closes \(sol.closes.gameShort)")
+                Text("\(Fmt.plural(o.rivals.count, "rival bid")) expected · \(sol.basis.label.lowercased()) · closes \(sol.closes.gameShort)")
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
             }
@@ -351,7 +351,10 @@ private struct SolicitationCard: View {
                         ToneLabel(text: o.blockers.first ?? "Not eligible", tone: .warning, font: .caption).lineLimit(2)
                     }
                     Spacer()
-                    Button("Prepare proposal…", action: onPropose).buttonStyle(.borderedProminent).disabled(!o.acceptable)
+                    Button("Prepare proposal…", action: onPropose)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!o.acceptable)
+                        .help(o.acceptable ? "Review costs, odds, schedule and terms before bidding." : (o.blockers.first ?? "You are not currently eligible to bid on this solicitation."))
                 }
             }
         }
@@ -515,6 +518,7 @@ private struct ProposalSheet: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .disabled(!o.acceptable)
+                .help(o.acceptable ? "Submit your bid and pay the proposal cost." : (o.blockers.first ?? "Resolve the listed blockers before submitting."))
             }
             .padding(22)
         }
@@ -647,7 +651,7 @@ private struct ProgrammeCard: View {
                     ForEach(Array(AdvancedProjects.milestones(sol.type).enumerated()), id: \.offset) { _, m in
                         let paid = p.paid.contains(m.0.rawValue)
                         HStack {
-                            Image(systemName: paid ? "checkmark.circle.fill" : "circle").foregroundStyle(paid ? Theme.good : .secondary)
+                            Image(systemName: paid ? "checkmark.circle.fill" : "circle").foregroundStyle(paid ? Theme.good : Color.secondary)
                                 .accessibilityLabel(paid ? "Paid" : "Not yet paid")
                             Text(m.0.title).font(.caption)
                             Spacer()
@@ -666,9 +670,13 @@ private struct ProgrammeCard: View {
                     HStack {
                         Text("Team (\(team.count) of \(sol.staffTotal))").font(.caption.weight(.semibold))
                         Spacer()
-                        Button("Auto-staff") { store.act("Team assigned") { $0.autoStaffProgramme(p.id) } }.buttonStyle(.link).font(.caption)
+                        Button("Auto-staff") { store.act("Team assigned") { $0.autoStaffProgramme(p.id) } }
+                            .buttonStyle(.link).font(.caption)
+                            .help("Assign your strongest eligible free staff to this programme.")
                         if sol.level > .unclassified {
-                            Button("Start clearances") { store.act("Investigations started") { $0.clearTeamFor(p.id) } }.buttonStyle(.link).font(.caption)
+                            Button("Start clearances") { store.act("Investigations started") { $0.clearTeamFor(p.id) } }
+                                .buttonStyle(.link).font(.caption)
+                                .help("Begin background investigations for staff who need clearance.")
                         }
                         AddStaffMenu(programme: p, state: s)
                     }
@@ -725,7 +733,7 @@ private struct ProgrammeCard: View {
                     ForEach(Array(p.history.reversed().enumerated()), id: \.offset) { _, e in
                         HStack(alignment: .top) {
                             Text(e.date.gameShort).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary).frame(width: 80, alignment: .leading)
-                            Text(e.text).font(.caption).foregroundStyle(e.tone < 0 ? .orange : (e.tone > 0 ? .primary : .secondary))
+                            Text(e.text).font(.caption).foregroundStyle(e.tone < 0 ? Color.orange : (e.tone > 0 ? Color.primary : Color.secondary))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -756,8 +764,7 @@ private struct ProgrammeCard: View {
     }
 
     private func auditText(_ p: Programme) -> String {
-        let findings = p.findings == 1 ? "1 finding" : "\(p.findings) findings"
-        return "\(p.audits), \(findings)"
+        return "\(p.audits), \(Fmt.plural(p.findings, "finding"))"
     }
 
     /// What walking away costs under the contract's terms, and what (if anything) you keep.
@@ -783,6 +790,9 @@ private struct AddStaffMenu: View {
         let roles = Set(p.sol.staff.keys)
         let pool = s.employees.filter { roles.contains($0.role.rawValue) && !s.advanced.seconded.contains($0.id) }.sorted { $0.skill > $1.skill }
         Menu("Add…") {
+            if pool.isEmpty {
+                Text("No matching free staff").foregroundStyle(.secondary)
+            }
             ForEach(pool.prefix(30)) { e in
                 let ok = AdvancedProjects.clearanceLevel(s, e.id) >= p.sol.classification
                 Button("\(e.name) — \(e.role.title), skill \(Int(e.skill))\(ok ? "" : " (needs clearance)")") {
@@ -794,6 +804,7 @@ private struct AddStaffMenu: View {
         .menuStyle(.borderlessButton)
         .fixedSize()
         .font(.caption)
+        .help(pool.isEmpty ? "No free employees match this programme's required roles." : "Assign a free employee to this programme.")
     }
 }
 
@@ -828,7 +839,7 @@ private struct FinishedProgrammeRow: View {
                     .accessibilityLabel(p.status.title)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(p.sol.title).font(.callout.weight(.semibold))
-                    Text("\(p.sol.agencyDef?.short ?? "") · \(p.status.title) \(p.ended?.gameShort ?? "") · \(p.months) months · \(p.reworks) reworks\(p.secrecy == .none ? "" : " · \(p.secrecy.title)")")
+                    Text("\(p.sol.agencyDef?.short ?? "") · \(p.status.title) \(p.ended?.gameShort ?? "") · \(Fmt.plural(p.months, "month")) · \(Fmt.plural(p.reworks, "rework"))\(p.secrecy == .none ? "" : " · \(p.secrecy.title)")")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -867,7 +878,7 @@ private struct FacilitiesSection: View {
         let lab = labs.first { $0.id == siteID } ?? labs.first
         let target: UUID? = annex ? lab?.id : site?.id
         let insideSite = site.map { kind.isCompute || $0.kind == .datacenter || $0.kind == .colo } ?? false
-        let freeKW = site.map { $0.capacityKW - Economy.siteLoadKW(s, $0.id) } ?? 0
+        let freeKW = site.map { Economy.siteCapacityKW($0, s) - Economy.siteLoadKW(s, $0.id) } ?? 0
         let powerMonth: Double = {
             guard q.kw > 0 else { return 0 }
             if annex, let lab { return q.kw * 0.6 * 1.3 * 24 * 30.4 * CountryCatalog.get(Science.site(lab.site).country).power }
@@ -969,12 +980,23 @@ private struct FacilitiesSection: View {
                     SpecRow(label: "Accreditation in", value: "\(Fmt.trim(q.months, 1)) months")
                     Text(buildNote(insideSite: insideSite)).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     let blockers = AdvancedProjects.facilityBlockers(kind, level: level, s)
+                    let buildReason: String? = target == nil
+                        ? (annex ? "No suitable science lab available." : "No suitable site available.")
+                        : (!blockers.isEmpty
+                            ? blockers.first
+                            : (insideSite && q.kw > freeKW
+                                ? "Needs \(Fmt.watts(q.kw * 1000)) free power at \(site?.name ?? "this site") (\(Fmt.watts(max(0, freeKW) * 1000)) free)."
+                                : (s.cash < q.capex ? "Needs \(Fmt.money(q.capex)) cash; you have \(Fmt.money(s.cash))." : nil)))
                     ForEach(blockers, id: \.self) { b in RequirementLine(ok: false, text: b) }
+                    if blockers.isEmpty, let buildReason {
+                        RequirementLine(ok: false, text: buildReason)
+                    }
                     Button("Build for \(Fmt.money(q.capex))") {
                         if let id = target { store.act("Construction started") { $0.buildFacility(kind, level: level, capacity: capacity, site: id) } }
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(target == nil || s.cash < q.capex || !blockers.isEmpty || (insideSite && q.kw > freeKW))
+                    .disabled(buildReason != nil)
+                    .help(buildReason ?? "Begin building and accrediting this facility.")
                 }
             }
             ClearancesCard(state: s, roleFilter: $roleFilter)
@@ -990,8 +1012,7 @@ private struct FacilitiesSection: View {
     private func accreditedLine(_ f: SecureFacility) -> String {
         var t = "Accredited · \(Fmt.money(f.opex))/mo upkeep plus power"
         if f.kind == .certified {
-            t += " · \(f.audits) audit" + (f.audits == 1 ? "" : "s")
-            t += ", \(f.auditFindings) finding" + (f.auditFindings == 1 ? "" : "s")
+            t += " · \(Fmt.plural(f.audits, "audit")), \(Fmt.plural(f.auditFindings, "finding"))"
         }
         return t
     }
@@ -1006,7 +1027,7 @@ private struct FacilitiesSection: View {
         let clearance = Classification(rawValue: level)?.clearance ?? ""
         var t = "Power is billed with your datacenter power at the site's price"
         if insideSite { t += " and comes out of the site's capacity (no GPUs in that space)" }
-        t += ". Once accredited it needs \(officers) staff cleared \(clearance) as security officer" + (officers == 1 ? "" : "s") + ", or it's suspended."
+        t += ". Once accredited it needs \(officers) staff cleared \(clearance) \(officers == 1 ? "as a security officer" : "as security officers"), or it's suspended."
         if kind.isProgrammeSpace {
             t += " Upkeep includes the \(AdvancedProjects.facilityLevelName(level)) premium (×\(Fmt.trim(AdvancedProjects.levelPremium[level - 1], 1)))."
         }
@@ -1055,11 +1076,12 @@ private struct ClearancesCard: View {
                     if c?.ready == nil {
                         ForEach(1...3, id: \.self) { l in
                             if level < l && (c?.deniedAt ?? 0 == 0 || (c?.deniedAt ?? 0) > l) {
+                                let cCost = AdvancedProjects.clearanceCost(l, s.year)
                                 Button(Classification(rawValue: l)?.short ?? "") {
                                     store.act("Investigation started") { $0.requestClearance(e.id, level: l) }
                                 }
                                 .buttonStyle(.bordered).controlSize(.small)
-                                .help("\(Fmt.money(AdvancedProjects.clearanceCost(l, s.year))), about \(Int(AdvancedProjects.clearanceMonths(l))) months")
+                                .help("\(Fmt.money(cCost)), about \(Int(AdvancedProjects.clearanceMonths(l))) months\(s.cash < cCost ? " (insufficient cash)" : "")")
                             }
                         }
                     }
@@ -1193,7 +1215,7 @@ private struct DiscoveriesSection: View {
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) {
-                            Text(d.secrecyOrder ? "Patent under secrecy order" : "\(d.licensees) licensee\(d.licensees == 1 ? "" : "s") · \(Fmt.money(d.lastMonth))/mo").font(.caption)
+                            Text(d.secrecyOrder ? "Patent under secrecy order" : "\(Fmt.plural(d.licensees, "licensee")) · \(Fmt.money(d.lastMonth))/mo").font(.caption)
                             Text("Lifetime \(Fmt.money(d.lifetime))").font(.caption2).foregroundStyle(.secondary)
                         }
                     }
@@ -1234,7 +1256,7 @@ struct AdvancedProjectsCard: View {
                 Button("Advanced Projects") { store.open(.advancedProjects) }.buttonStyle(.link)
             }
             if active.isEmpty && pending.isEmpty {
-                Text(open.isEmpty ? "No government work you can bid on right now." : "\(open.count) solicitation\(open.count == 1 ? "" : "s") you could bid on, up to \(Fmt.money(open.map(\.ceiling).max() ?? 0)).")
+                Text(open.isEmpty ? "No government work you can bid on right now." : "\(Fmt.plural(open.count, "solicitation")) you could bid on, up to \(Fmt.money(open.map(\.ceiling).max() ?? 0)).")
                     .font(.callout).foregroundStyle(.secondary)
             }
             ForEach(active.prefix(3)) { p in
@@ -1255,7 +1277,7 @@ struct AdvancedProjectsCard: View {
                 }
             }
             if !pending.isEmpty {
-                Text("\(pending.count) bid\(pending.count == 1 ? "" : "s") waiting: " + pending.map { "\($0.title) (\($0.closes.gameShort))" }.joined(separator: ", "))
+                Text("\(Fmt.plural(pending.count, "bid")) waiting: " + pending.map { "\($0.title) (\($0.closes.gameShort))" }.joined(separator: ", "))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

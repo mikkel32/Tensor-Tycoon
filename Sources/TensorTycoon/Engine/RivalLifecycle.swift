@@ -87,7 +87,7 @@ enum RivalLifecycle {
     static func monthIndex(_ s: GameState) -> Int { s.date.ym.year * 12 + s.date.ym.month }
 
     static func pick<T>(_ s: GameState, _ key: String, _ items: [T]) -> T {
-        items[min(items.count - 1, Int(roll(s, key) * Double(items.count)))]
+        items[min(items.count - 1, max(0, Int(roll(s, key) * Double(items.count))))]
     }
 
     // MARK: Reading a lab
@@ -538,7 +538,8 @@ enum RivalLifecycle {
         let privateWeak = weakOnes.filter { !s.competitors[$0].isPublic && !acquihire(s, $0) }
         for a in privateWeak {
             for b in privateWeak where b > a {
-                let va = max(1, s.competitors[a].valuation), vb = max(1, s.competitors[b].valuation)
+                let va = max(1, s.competitors[a].valuation.isFinite ? s.competitors[a].valuation : 1)
+                let vb = max(1, s.competitors[b].valuation.isFinite ? s.competitors[b].valuation : 1)
                 guard max(va, vb) / min(va, vb) < 2.5, roll(s, "merge|\(s.competitors[a].id)|\(s.competitors[b].id)|\(m)") < 0.004 * crowd else { continue }
                 merge(&s, va >= vb ? a : b, va >= vb ? b : a)
                 return true
@@ -600,7 +601,7 @@ enum RivalLifecycle {
         var best: (index: Int, score: Double)? = nil
         for (j, c) in s.competitors.enumerated() where j != t && c.alive && !c.models.isEmpty && c.distressMonths == 0 {
             if (age(c, s) ?? 9) < 3 || RivalEconomy.isStateLab(c) || walledOff(c) { continue }
-            guard c.valuation >= max(price, target.valuation) * 3 else { continue }
+            guard c.valuation.isFinite, target.valuation.isFinite, c.valuation >= max(price, target.valuation) * 3 else { continue }
             guard RivalEconomy.parent(c, s) != nil || c.isPublic || c.cash >= price * 0.5 else { continue }
             if s.rivalEvents.contains(where: { $0.otherID == c.id && ($0.kind == "acquired" || $0.kind == "merged") && GameCalendar.daysBetween($0.date, s.date) < 540 }) { continue }
             if c.apiShare + target.apiShare > 0.33 || c.consumerShare + target.consumerShare > 0.33 { continue }
@@ -621,7 +622,7 @@ enum RivalLifecycle {
     static func propose(_ s: inout GameState, buyer b: Int, target t: Int, price: Double) {
         let target = s.competitors[t]
         let buyer = s.competitors[b]
-        let bid = price * 1.05
+        let bid = max(0, price * 1.05)
         guard canBid(s, t, price: bid) else {
             takeover(&s, buyer: b, target: t, price: price, distressed: false)
             return
@@ -690,9 +691,11 @@ enum RivalLifecycle {
         let target = s.competitors[t]
         let buyerID = s.competitors[b].id
         let compute = (target.computePlan > 0 ? target.computePlan : target.computeH100e) * 0.8
-        s.competitors[b].computePlan = max(s.competitors[b].computePlan, s.competitors[b].computeH100e) + compute
-        s.competitors[b].computeH100e += compute
-        s.competitors[b].headcount += Int(Double(target.headcount) * 0.6)
+        if compute.isFinite && compute >= 0 {
+            s.competitors[b].computePlan = max(s.competitors[b].computePlan, s.competitors[b].computeH100e) + compute
+            s.competitors[b].computeH100e += compute
+        }
+        s.competitors[b].headcount += max(0, Int(Double(target.headcount) * 0.6))
         s.competitors[b].brand = min(100, s.competitors[b].brand + target.brand * 0.15)
         s.competitors[b].turmoil += 0.1
         // A technique comes along only if the people who know it stay (about three in five do).
@@ -704,17 +707,17 @@ enum RivalLifecycle {
         if RivalEconomy.parent(s.competitors[b], s) == nil {
             // Half a takeover (all of a merger) is paid in new shares: the buyer is worth more, and anyone holding a
             // stake in it, you included, owns a smaller slice of it.
-            let stock = paid ? price * 0.5 : target.valuation * 0.8
+            let stock = max(0, paid ? price * 0.5 : target.valuation * 0.8)
             s.competitors[b].cash += max(0, target.cash) - (paid ? price * 0.5 : 0)
-            s.competitors[b].valuation += stock
+            s.competitors[b].valuation = max(1e7, (s.competitors[b].valuation.isFinite ? s.competitors[b].valuation : 1e7) + stock)
             RivalEconomy.dilute(&s, b, amount: stock, post: s.competitors[b].valuation)
         } else {
             // 3.8: a parent-funded buyer pays in cash, out of its parent's budget for the year.
             s.competitors[b].cash += max(0, target.cash)
             if paid {
                 var book = s.rivalBooks[buyerID] ?? RivalBook()
-                book.parentBudget -= price
-                book.parentPaid += price
+                book.parentBudget = max(0, book.parentBudget - price)
+                book.parentPaid += max(0, price)
                 s.rivalBooks[buyerID] = book
             }
         }
@@ -733,7 +736,7 @@ enum RivalLifecycle {
         // in the partner becomes a stake in the survivor, not cash from nowhere.
         let paid = exchange(&s, from: b, into: a, value: other.valuation * 0.8, cashShare: RivalEconomy.parent(s.competitors[a], s) == nil ? 0 : 1)
         close(&s, b, by: survivor.id, note: "Merged into \(survivor.def.name)")
-        s.competitors[a].headcount = Int(Double(s.competitors[a].headcount) * 0.9)
+        s.competitors[a].headcount = max(5, Int(Double(s.competitors[a].headcount) * 0.9))
         let body = "Neither could keep up alone. The combined lab keeps the \(survivor.def.name) name, \(Fmt.money(max(0, s.competitors[a].cash))) in cash and "
             + "\(Fmt.count(s.competitors[a].computeH100e)) H100e of compute; about one in ten jobs goes.\(paid > 0 ? " Your stake in \(other.def.name) is bought out for \(Fmt.money(paid))." : "")"
         Voices.labStory(&s, "merge", lab: other.id, other: survivor.id, title: "\(survivor.def.name) and \(other.def.name) merge", body: body, .competitor,
@@ -760,13 +763,13 @@ enum RivalLifecycle {
         let buyer = s.competitors[b].id
         guard let stake = s.rivalStakes[id], stake > 0 else { return 0 }
         let cost = s.rivalStakeCost[id] ?? 0
-        let worth = stake * max(0, value)
+        let worth = stake * max(0, value.isFinite ? value : 0)
         let cash = worth * cashShare
         let shares = worth - cash
         s.rivalStakes[id] = nil
         s.rivalStakeCost[id] = nil
         s.cash += cash
-        if shares > 0, s.competitors[b].valuation > 0 {
+        if shares.isFinite, shares > 0, s.competitors[b].valuation.isFinite, s.competitors[b].valuation > 0 {
             s.rivalStakes[buyer, default: 0] += shares / s.competitors[b].valuation
             let keptCost = cost * (worth > 0 ? shares / worth : 0)
             s.rivalStakeCost[buyer, default: 0] += keptCost
@@ -786,7 +789,7 @@ enum RivalLifecycle {
         let id = s.competitors[t].id
         guard let stake = s.rivalStakes[id], stake > 0 else { return 0 }
         let cost = s.rivalStakeCost[id] ?? 0
-        let paid = stake * max(0, value)
+        let paid = max(0, stake * max(0, value.isFinite ? value : 0))
         s.cash += paid
         Books.disposed(&s, proceeds: paid, book: cost)
         s.rivalStakes[id] = nil
@@ -895,7 +898,7 @@ extension RivalLifecycle {
             flagship: mine?.model ?? "—", index: mine?.index ?? 0, momentum: mine.flatMap { cur in mineThen.map { cur.index - $0 } },
             monthsBehind: mine.map { max(0, topC - $0.c) / perMonth } ?? 99, valuation: s.valuation, revenue: revenue, compute: compute,
             play: nil, status: s.isPublic ? "Public" : "You"))
-        return out.sorted { $0.index > $1.index }
+        return out.sorted { $0.index != $1.index ? $0.index > $1.index : $0.id < $1.id }
     }
 
     /// What the labs did lately, newest first: foundings, takeovers and failures, releases, rounds of $1B or more (any
@@ -942,7 +945,7 @@ extension RivalLifecycle {
                                          detail: c.playReason, tone: play.threat >= 2 ? .bad : .neutral))
             }
         }
-        return Array(out.sorted { $0.date > $1.date }.prefix(limit))
+        return Array(out.sorted { $0.date != $1.date ? $0.date > $1.date : $0.id < $1.id }.prefix(limit))
     }
 
     /// Each lab's best Intelligence Index over time (step series from its releases), for the momentum chart.

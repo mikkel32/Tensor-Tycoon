@@ -63,7 +63,7 @@ enum AlienPath {
         var search = Stage(id: "search", title: n == 0 ? "Find an alien architecture" : "Keep searching", symbol: "scope",
                            status: n == 0 ? .active : .done,
                            detail: "\(Fmt.count(s.xenoInsight)) of \(Fmt.count(needed)) insight for discovery #\(n + 1) (\(XenoScience.nextKind(s).title.lowercased()))\(rate > 0 ? " · \(Fmt.trim(rate, 1))/day" : "")",
-                           progress: s.xenoInsight / max(1, needed))
+                           progress: clamp(s.xenoInsight / max(1, needed), 0, 1))
         if rate > 0 { search.eta = eta(s, days: left / rate) }
         if let why = searchBlocker(s) {
             if n == 0 { search.status = .blocked }
@@ -80,7 +80,7 @@ enum AlienPath {
         var tape = Stage(id: "tapeout", title: "Alien chip in production", symbol: "cpu", status: .locked, detail: "Comes with the first architecture.")
         if let a = s.alienArchs.first(where: { $0.chipID == nil }) {
             tape.status = .active
-            tape.detail = "\(a.name) v1 goes into production with the next day."
+            tape.detail = "\(a.name) v1 goes into production tomorrow."
         } else if haveChip {
             tape.status = .done
             let chips = s.customChips.filter(\.alien)
@@ -113,7 +113,7 @@ enum AlienPath {
         var deploy = Stage(id: "deploy", title: "Install alien chips", symbol: "server.rack", status: .locked, detail: "Waiting for a chip.")
         if let chip = best, let a = HardwareCatalog.get(chip.id) {
             let (site, fits) = s.bestSite(for: a, count: 1)
-            deploy.detail = "\(Fmt.int(ownedAlien)) installed\(onOrder.isEmpty ? "" : " · \(Fmt.int(onOrder.reduce(0) { $0 + $1.count })) on order, all in by \(onOrder.map(\.arrives).max()!.gameShort)") · \(Fmt.watts(Economy.chipKW(a) * 1000)) each, air-cooled"
+            deploy.detail = "\(Fmt.int(ownedAlien)) installed\(onOrder.isEmpty ? "" : " · \(Fmt.int(onOrder.reduce(0) { $0 + $1.count })) on order, all in by \(onOrder.map(\.arrives).max()!.gameShort)") · \(Fmt.watts(Economy.chipKW(a) * 1000)) each, \(a.liquid ? "liquid-cooled" : "air-cooled")"
             if let next = onOrder.map({ AlienFab.nextShipment($0, s) }).min() { deploy.eta = next }
             // 3.9: a full fab queue is what stops orders: a cage wouldn't help, so say so instead of offering one.
             let advice = AlienFab.orderAdvice(chip.id, s)
@@ -124,13 +124,16 @@ enum AlienPath {
                 deploy.actionTitle = "Order"
             } else if site == nil || fits < 1 {
                 deploy.status = ownedAlien > 0 ? .done : .blocked
-                deploy.blocker = site == nil ? "None of your sites can take \(Int(a.tdpW)) W parts (a garage or office can't). Lease a colocation cage — ready in 30 days."
-                                             : "No free power at your sites for more alien chips. Lease a cage or add capacity on Datacenters & Power."
+                deploy.blocker = site == nil
+                    ? (s.sites.isEmpty ? "You have no sites yet. Lease a colocation cage — ready in 30 days."
+                                       : "None of your sites can take \(Int(a.tdpW)) W parts (a garage or office can't). Lease a colocation cage — ready in 30 days.")
+                    : "No free power at your sites for more alien chips. Lease a cage or add capacity on Datacenters & Power."
                 deploy.action = .leaseCage(chip.id)
                 deploy.actionTitle = "Lease a cage"
             } else {
                 deploy.status = ownedAlien > 0 ? .done : (onOrder.isEmpty ? .ready : .active)
                 deploy.detail += " · room for \(Fmt.int(fits)) more at \(site!.name)"
+                if ownedAlien == 0, s.cash < (a.price ?? 0), let reason = advice.reason { deploy.detail += " · \(reason)" }
                 deploy.action = .order(chip.id)
                 deploy.actionTitle = "Order"
             }
@@ -161,7 +164,11 @@ enum AlienPath {
             train.actionTitle = "Model Lab"
         } else if ownedAlien > 0 {
             train.status = .ready
-            train.detail = "Pick your alien chip as hardware and \"Alien (xeno)\" as the architecture in the Model Lab: ×\(Fmt.trim(Xeno.best(s)?.multiplier ?? 1, 1)) effective compute on chips that cost a few percent of a GPU."
+            if let arch = Xeno.best(s) {
+                train.detail = "Pick your alien chip as hardware and \"Alien (xeno)\" as the architecture in the Model Lab: ×\(Fmt.trim(arch.multiplier, 1)) effective compute on chips that cost a few percent of a GPU."
+            } else {
+                train.detail = "Pick your alien chip as hardware in the Model Lab to put your installed fleet to work."
+            }
             train.action = .modelLab
             train.actionTitle = "Model Lab"
         } else if !onOrder.isEmpty {
@@ -186,7 +193,7 @@ enum AlienPath {
             sell.status = shipped > 0 || !licenses.isEmpty ? .done : .active
             if lines.contains(where: \.active) && perDay < 0.01 && s.alienFab.capacityMonth <= 0 {
                 sell.blocker = "Your fab line has no capacity for customers. Expand it."
-            } else if lines.contains(where: \.active) && perDay < 0.01 && AlienFab.busy(s) && lines.allSatisfy({ $0.demandToday < 0.01 }) {
+            } else if lines.contains(where: \.active) && perDay < 0.01 && lines.allSatisfy({ $0.demandToday < 0.01 }) {
                 sell.blocker = "Buyers aren't biting at this price. Lower it in Chip & Cloud Sales."
             }
             if offers > 0 { sell.detail += " — accept or decline them on the architecture's card below" }
@@ -211,13 +218,16 @@ enum AlienPath {
         } else if let a = s.alienArchs.filter({ $0.chipVersion >= 1 && $0.chipVersion < AlienFab.maxVersion }).max(by: { $0.chipPerf < $1.chipPerf }) {
             let why = AlienFab.revisionBlocker(a, s)
             next.status = why == nil ? .ready : .blocked
-            next.detail = "\(a.name) v\(a.chipVersion + 1): \(Fmt.trim(AlienFab.perfLeap[a.chipVersion + 1] / AlienFab.perfLeap[a.chipVersion], 1))× v\(a.chipVersion), \(Fmt.money(AlienFab.revisionCost(a, s))), about \(Int(AlienFab.revisionDays(a, s, b) / 30) + 1) months · respin risk \(Int(AlienFab.respinChance(a, s) * 100))% (legibility \(Int(Xeno.legibility(a, s) * 100))%)"
+            next.detail = "\(a.name) v\(a.chipVersion + 1): \(Fmt.trim(AlienFab.perfLeap[a.chipVersion + 1] / max(0.01, AlienFab.perfLeap[a.chipVersion]), 1))× v\(a.chipVersion), \(Fmt.money(AlienFab.revisionCost(a, s))), about \(Int(AlienFab.revisionDays(a, s, b) / 30) + 1) months · respin risk \(Int((AlienFab.respinChance(a, s) * 100).rounded()))% (legibility \(Int((Xeno.legibility(a, s) * 100).rounded()))%)"
             next.blocker = why
             next.action = .revise(a.id)
             next.actionTitle = "Design v\(a.chipVersion + 1)"
-        } else if s.alienArchs.contains(where: { $0.chipVersion >= AlienFab.maxVersion }) {
+        } else if !s.alienArchs.isEmpty && s.alienArchs.allSatisfy({ $0.chipVersion >= AlienFab.maxVersion }) {
             next.status = .done
             next.detail = "Every chip is at v\(AlienFab.maxVersion). The next leap is a new architecture."
+        } else if s.alienArchs.contains(where: { $0.chipVersion >= AlienFab.maxVersion }) {
+            next.status = .active
+            next.detail = "Existing chips are at v\(AlienFab.maxVersion); a newer architecture goes into production tomorrow."
         }
         out.append(next)
         return out

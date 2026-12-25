@@ -22,6 +22,7 @@ struct RSIView: View {
             } else {
                 let activeRuns = s.rsiRuns.filter { $0.status != .halted }
                 let halted = s.rsiRuns.filter { $0.status == .halted }
+                RSITraitStrip(state: s)
                 NewRSIRun(state: s)
                 if !activeRuns.isEmpty {
                     LazyVStack(alignment: .leading, spacing: 18) {
@@ -34,6 +35,40 @@ struct RSIView: View {
                         ForEach(halted) { run in RSIRunCard(run: run) }
                     }
                 }
+            }
+        }
+    }
+}
+
+private struct RSITraitStrip: View {
+    let state: GameState
+
+    var body: some View {
+        let s = state
+        let rsiRaw = s.traits.rsi.isFinite ? s.traits.rsi : 0
+        let driftRaw = s.traits.drift.isFinite ? s.traits.drift : 0
+        let insightRaw = s.traits.insight.isFinite ? s.traits.insight : 0
+        let showRSI = abs(rsiRaw) > 0.005
+        let showDrift = abs(driftRaw) > 0.005
+        let showInsight = abs(insightRaw) > 0.005
+        if showRSI || showDrift || showInsight {
+            HStack(spacing: 8) {
+                if showRSI {
+                    let mult = max(0.3, 1 + rsiRaw)
+                    Pill(text: "RSI gain ×\(Fmt.trim(mult, 2))", color: rsiRaw >= 0 ? Color.purple : Color.orange, symbol: "arrow.triangle.2.circlepath")
+                        .help("From your doctrine, founder background and culture perks: scales per-generation capability gains (floor 0.3×).")
+                }
+                if showDrift {
+                    let keep = s.traits.driftKeep
+                    Pill(text: "Alignment drift ×\(Fmt.trim(keep, 2))", color: keep <= 1 ? Color.green : Color.orange, symbol: "shield.lefthalf.filled")
+                        .help("From your lab's drift traits: multiplies alignment drift every generation (clamped to 0.3×–1.6×).")
+                }
+                if showInsight {
+                    Pill(text: "Alien insight \(insightRaw >= 0 ? "+" : "−")\(Fmt.pct(abs(insightRaw), decimals: 0))",
+                         color: insightRaw >= 0 ? Color.indigo : Color.orange, symbol: "atom")
+                        .help("Scales daily alien-architecture insight on architecture-search runs.")
+                }
+                Spacer(minLength: 0)
             }
         }
     }
@@ -53,7 +88,7 @@ private struct LockedRSI: View {
                     let cost = Sim.researchCost(item, year: state.year)
                     let progress = state.researchProgress[id] ?? 0
                     HStack {
-                        Image(systemName: done ? "checkmark.circle.fill" : "circle").foregroundStyle(done ? .green : .secondary)
+                        Image(systemName: done ? "checkmark.circle.fill" : "circle").foregroundStyle(done ? Color.green : Color.secondary)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.name).font(.callout.weight(.semibold))
                             Text(item.effectSummary.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
@@ -112,7 +147,7 @@ private struct NewRSIRun: View {
                                 Button { target = t } label: {
                                     VStack(alignment: .leading, spacing: 4) {
                                         HStack {
-                                            Image(systemName: t.symbol).foregroundStyle(target == t ? Color.accentColor : .secondary)
+                                            Image(systemName: t.symbol).foregroundStyle(target == t ? Color.accentColor : Color.secondary)
                                             if locked { Image(systemName: "lock.fill").font(.caption2) }
                                         }
                                         Text(t.rawValue).font(.callout.weight(.semibold))
@@ -127,6 +162,7 @@ private struct NewRSIRun: View {
                                 .buttonStyle(.plain)
                                 .disabled(locked)
                                 .opacity(locked ? 0.5 : 1)
+                                .help(locked ? "Research Recursive Self-Improvement to unlock capability runs." : t.blurb)
                             }
                         }
                         Picker("Autonomy", selection: $autonomy) {
@@ -136,6 +172,8 @@ private struct NewRSIRun: View {
                         HStack {
                             Text("Oversight")
                             Slider(value: $oversight, in: 0...0.5, step: 0.05)
+                                .help("Compute dedicated to monitoring. At 25% or more, each generation actively recovers +0.4 alignment.")
+                                .accessibilityLabel("Oversight share")
                             Text("\(Int(oversight * 100))% of compute").font(.callout.monospacedDigit()).frame(width: 120, alignment: .trailing)
                         }
                         Picker("Checkpoint every", selection: $checkpointEvery) {
@@ -187,11 +225,28 @@ private struct NewRSIRun: View {
                 SpecRow(label: "First-generation gain", value: "+\(Fmt.trim(f.firstGain, 3)) capability")
                 SpecRow(label: "Gain ceiling (this compute)", value: "+\(Fmt.trim(f.maxGain, 2))")
             }
+            if target == .architecture, s.traits.insight.isFinite, abs(s.traits.insight) > 0.005 {
+                SpecRow(label: "Insight trait", value: "\(s.traits.insight >= 0 ? "+" : "−")\(Fmt.pct(abs(s.traits.insight), decimals: 0))")
+            }
             SpecRow(label: "Alignment drift / gen", value: "−\(Fmt.trim(f.driftPerGeneration, 2))")
             SpecRow(label: "Monitor detection", value: Fmt.pct(f.detection, decimals: 0))
+            if s.traits.drift.isFinite, abs(s.traits.drift) > 0.005 {
+                Text("Lab traits scale drift by ×\(Fmt.trim(s.traits.driftKeep, 2)).\(oversight >= 0.25 ? " ≥25% oversight recovers +0.4 alignment/gen." : "")")
+                    .font(.caption2).foregroundStyle(s.traits.driftKeep <= 1 ? Color.secondary : Color.orange)
+            } else if oversight >= 0.25 {
+                Text("≥25% oversight actively recovers +0.4 alignment each generation.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
             if autonomy == 2 && oversight < 0.15 {
-                Label("Full autonomy with little oversight is how containment incidents happen.", systemImage: "exclamationmark.triangle.fill")
+                Label("Full autonomy with under 15% oversight risks containment incidents.", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.red)
+            } else if f.driftPerGeneration >= 1.5 {
+                Label("High drift (−\(Fmt.trim(f.driftPerGeneration, 2))/gen): raise oversight, lower autonomy, or research AI Control.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            if f.detection < 0.45 {
+                Label("Low monitor detection (\(Fmt.pct(f.detection, decimals: 0))): reward hacking can inflate evals undetected.", systemImage: "eye.slash.fill")
+                    .font(.caption).foregroundStyle(.orange)
             }
             Button {
                 guard let id = baseID else { store.show("Pick a base model", error: true); return }
@@ -230,18 +285,28 @@ private struct RSIRunCard: View {
         let idxNow = BenchmarkCatalog.index(pNow, set: indexSet)
         let align = run.alignmentMeasured
         let alignColor: Color = align >= 70 ? .green : (align >= 45 ? .yellow : .red)
+        let autoIdx = clamp(run.autonomy, 0, RSIRun.autonomyNames.count - 1)
         Card {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Image(systemName: run.target.symbol).font(.title2).foregroundStyle(Color.accentColor)
                         Text(run.name).font(.title2.weight(.bold))
-                        Pill(text: run.status.rawValue, color: run.status == .running ? .green : (run.status == .paused ? .orange : .secondary))
+                        Pill(text: run.status.rawValue, color: run.status == .running ? Color.green : (run.status == .paused ? Color.orange : Color.secondary))
                         Pill(text: run.target.rawValue, color: .purple)
-                        Pill(text: RSIRun.autonomyNames[run.autonomy], color: run.autonomy == 2 ? .red : .secondary)
+                        Pill(text: RSIRun.autonomyNames[autoIdx], color: autoIdx == 2 ? Color.red : Color.secondary)
+                        if run.hackedGenerations > 0 {
+                            Pill(text: Fmt.plural(run.hackedGenerations, "hacked gen"), color: .orange, symbol: "exclamationmark.triangle.fill")
+                                .help("Generations where low alignment caused eval gaming instead of genuine gain.")
+                        }
                     }
                     Text("Generation \(run.generation) · \(Fmt.int(run.chips))× \(accelName) · oversight \(Int(run.oversight * 100))% · started \(run.started.gameShort)")
                         .font(.callout).foregroundStyle(.secondary)
+                    if align < 60 && run.status != .halted {
+                        Label("Alignment below 60 risks reward hacking that inflates measured gains — raise oversight or run a deep audit.", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(align < 45 ? Color.red : Color.orange)
+                    }
                 }
                 Spacer()
                 HStack {
@@ -281,6 +346,7 @@ private struct RSIRunCard: View {
                     Text(Fmt.pct(run.genProgress, decimals: 0)).font(.caption.monospacedDigit())
                 }
                 Meter(value: run.genProgress, tint: .purple, height: 8)
+                    .accessibilityLabel("Generation \(run.generation + 1) progress")
             }
 
             HStack(alignment: .top, spacing: 16) {
@@ -289,19 +355,21 @@ private struct RSIRunCard: View {
                     RSIChart(points: run.checkpoints.map { RSIChart.P(gen: $0.generation, value: $0.cMeasured - run.cStart) }, color: .blue, domain: nil)
                         .equatable()
                         .frame(height: 150)
+                        .accessibilityLabel("Measured capability gain across checkpoints")
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Alignment evals by checkpoint").font(.caption.weight(.semibold))
                     RSIChart(points: run.checkpoints.map { RSIChart.P(gen: $0.generation, value: $0.alignmentMeasured) }, color: .green, domain: 0...100)
                         .equatable()
                         .frame(height: 150)
+                        .accessibilityLabel("Alignment evaluation scores across checkpoints")
                 }
             }
 
             VStack(alignment: .leading, spacing: 6) {
                 Label("Checkpoints", systemImage: "externaldrive.badge.checkmark").font(.headline)
                 if run.checkpoints.isEmpty {
-                    Text("The first checkpoint saves after \(run.checkpointEvery) generation\(run.checkpointEvery == 1 ? "" : "s").").font(.callout).foregroundStyle(.secondary)
+                    Text("The first checkpoint saves after \(Fmt.plural(run.checkpointEvery, "generation")).").font(.callout).foregroundStyle(.secondary)
                 } else {
                     ScrollView(.horizontal) {
                         LazyHStack(spacing: 10) {
@@ -338,7 +406,8 @@ private struct RSIRunCard: View {
             DisclosureGroup("Run log", isExpanded: $showLog) {
                 LazyVStack(alignment: .leading, spacing: 3) {
                     ForEach(Array(run.log.prefix(12).enumerated()), id: \.offset) { _, line in
-                        Text(line).font(.caption.monospaced()).foregroundStyle(line.contains("Incident") || line.contains("hacking") ? .orange : .secondary)
+                        Text(line).font(.caption.monospaced())
+                            .foregroundStyle(line.localizedCaseInsensitiveContains("incident") || line.localizedCaseInsensitiveContains("hacking") ? Color.orange : Color.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

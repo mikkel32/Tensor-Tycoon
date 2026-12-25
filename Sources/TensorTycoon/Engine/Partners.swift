@@ -115,11 +115,13 @@ enum PartnerCatalog {
     }
 
     static func terms(_ def: PartnerDef, exclusive: Bool, years: Int, state s: GameState) -> PartnerTerms {
-        let v = max(s.isPublicProgram ? PublicProgram.authorisedBudget(s) * 4 : s.valuation, def.minValuation)
-        let investment = (exclusive ? 0.10 : 0.03) * v * (1 + 0.05 * Double(years - 2))
-        let equity = s.isPublicProgram ? 0 : investment / (v + investment) / (exclusive ? 1.6 : 1.3)
+        let rawScale = s.isPublicProgram ? PublicProgram.authorisedBudget(s) * 4 : s.valuation
+        let v = max(rawScale.isFinite ? rawScale : 0, def.minValuation)
+        let clampedYears = max(1, years)
+        let investment = (exclusive ? 0.10 : 0.03) * v * (1 + 0.05 * Double(clampedYears - 2))
+        let equity = s.isPublicProgram ? 0 : investment / max(1, v + investment) / (exclusive ? 1.6 : 1.3)
         let credits = investment * (s.isPublicProgram ? max(0.5, def.creditsShare) : def.creditsShare)
-        return PartnerTerms(exclusive: exclusive, years: years, investment: investment, equity: equity, credits: credits,
+        return PartnerTerms(exclusive: exclusive, years: clampedYears, investment: investment, equity: equity, credits: credits,
                             cash: s.isPublicProgram ? 0 : investment - credits,
                             discount: exclusive ? def.exclusiveDiscount : 0.10,
                             earlyMonths: def.earlyVendors.isEmpty ? 0 : (exclusive ? 6 : 2),
@@ -164,6 +166,7 @@ enum Partners {
     /// The rebate is a discount on the hardware (capex), not revenue: it never enters the run-rate or valuation.
     @discardableResult
     static func recordSpend(_ s: inout GameState, accel a: Accelerator, amount: Double, purchase: Bool) -> Double {
+        guard amount.isFinite, amount > 0 else { return 0 }
         guard let i = s.partnerships.firstIndex(where: { $0.end > s.date && $0.def.vendors.contains(a.vendor) }) else { return 0 }
         s.partnerships[i].spentThisYear += amount
         let rebate = s.partnerships[i].def.rebate
@@ -234,6 +237,7 @@ enum Partners {
 
 extension GameState {
     mutating func signPartnership(_ id: PartnerID, exclusive: Bool, years: Int) -> String? {
+        guard years >= 1 && years <= 10 else { return "Pick a term between 1 and 10 years." }
         guard let def = PartnerCatalog.byID[id] else { return "Unknown partner." }
         if let why = PartnerCatalog.blocker(def, exclusive: exclusive, state: self) { return why }
         let t = PartnerCatalog.terms(def, exclusive: exclusive, years: years, state: self)
@@ -244,7 +248,7 @@ extension GameState {
         cash += t.cash
         if t.cash != 0 { Books.post(&self, .equity, t.cash) }   // private investment only; public frameworks have no cash/equity leg
         cloudCredits += t.credits
-        if !isPublicProgram { valuation += t.investment }
+        if !isPublicProgram && t.investment.isFinite { valuation += t.investment }
         partnerships.append(Partnership(partner: id, exclusive: exclusive, start: date, end: GameCalendar.addMonths(date, years * 12),
                                         invested: isPublicProgram ? 0 : t.investment, equity: t.equity, credits: t.credits, discount: t.discount,
                                         earlyMonths: t.earlyMonths, mfuBonus: t.mfuBonus, allocationMult: t.allocationMult,
@@ -262,7 +266,7 @@ extension GameState {
     mutating func terminatePartnership(_ id: UUID) -> String? {
         guard let i = partnerships.firstIndex(where: { $0.id == id }) else { return "Not found." }
         let p = partnerships[i]
-        let penalty = p.invested * 0.25 + max(0, p.annualCommit - p.spentThisYear) * 0.5
+        let penalty = max(0, p.invested * 0.25 + max(0, p.annualCommit - p.spentThisYear) * 0.5)
         if penalty > cash { return "Breaking the deal costs \(Fmt.money(penalty)) — you have \(Fmt.money(cash))." }
         cash -= penalty
         month.costOther += penalty

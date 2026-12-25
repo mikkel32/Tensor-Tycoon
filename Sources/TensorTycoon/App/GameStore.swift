@@ -131,7 +131,7 @@ struct SidebarSnapshot: Equatable {
             if k.hasPrefix(GovRelations.prefix) { govRCount += 1 }
         }
 
-        let dash = inbox + s.briefings.prefix(1).filter { !$0.seen }.count
+        let dash = inbox + (s.briefings.first.map { $0.seen ? 0 : 1 } ?? 0)
         if dash > 0 { b[.dashboard] = dash }
         if s.isPublicProgram {
             let pp = s.publicProgram.probation ? 1 : publicReviews
@@ -193,7 +193,7 @@ struct SidebarSnapshot: Equatable {
 
         let runPct = liveRun.map { r -> Int in
             let frac = r.status == .postTraining ? r.postTrainDone / max(r.postTrainFlops, 1) : r.progress
-            return max(0, min(100, Int((frac * 100).rounded())))
+            return frac.isFinite ? max(0, min(100, Int((frac * 100).rounded()))) : 0
         } ?? 0
         var activeDesignName: String? = nil
         var activeDesignPhase: String? = nil
@@ -207,7 +207,7 @@ struct SidebarSnapshot: Equatable {
                 for n in d.stockMine { rawReadyDouble += n }
             }
         }
-        let roundedReady = (Int(rawReadyDouble) / 64) * 64
+        let roundedReady = rawReadyDouble.isFinite ? (Int(max(0, rawReadyDouble)) / 64) * 64 : 0
         return SidebarSnapshot(companyName: s.companyName, founderName: s.founderName,
                                logoSymbol: s.logoSymbol, logoColor: s.logoColor,
                                isPublicProgram: s.isPublicProgram, badges: b,
@@ -242,16 +242,20 @@ struct ToolbarSnapshot: Equatable {
             }
             return nil
         }()
-        let netText = netFlow.map { ($0 >= 0 ? "+" : "−") + Fmt.money(abs($0), decimals: 1) + "/mo" }
+        let netText = netFlow.map { v -> String in
+            guard v.isFinite else { return (v.isNaN ? "—" : (v < 0 ? "−$∞" : "+$∞")) + "/mo" }
+            if abs(v) < 0.005 { return "$0.00/mo" }
+            return (v > 0 ? "+" : "−") + Fmt.money(abs(v), decimals: 1) + "/mo"
+        }
         let rank: String = {
             let r = Agenda.race(derived.labs).rank
             return r.map { "#\($0)" } ?? "—"
         }()
         return ToolbarSnapshot(dateText: s.date.gameLong,
                                cashText: Fmt.money(s.cash),
-                               cashNegative: s.cash < 0,
+                               cashNegative: s.cash < -0.005,
                                netFlowText: netText,
-                               netFlowPositive: (netFlow ?? 0) >= 0,
+                               netFlowPositive: (netFlow ?? 0) > -0.005,
                                rankText: rank,
                                creditsText: s.cloudCredits > 0 ? Fmt.money(s.cloudCredits) : nil,
                                runRateText: Fmt.money(derived.runRate),
@@ -467,10 +471,28 @@ final class GameStore {
 
     // MARK: Lifecycle
 
+    private func clearTransientUI() {
+        openDecisionID = nil
+        briefingID = nil
+        reportRunID = nil
+        launchReportID = nil
+        pauseReason = nil
+        showPalette = false
+        launchRunID = nil
+        focusRunID = nil
+        focusModelID = nil
+        focusAccelID = nil
+        focusTechID = nil
+        rivalsTab = nil
+        rivalsLab = nil
+    }
+
     func newGame(_ settings: NewGameSettings) {
         pendingTickState = nil
         pendingTickStartMonth = nil
         lastCustomChipCount = -1
+        lastAutosave = ""
+        clearTransientUI()
         state = NewGame.create(settings)
         refreshDerived()
         navBack.removeAll()
@@ -486,6 +508,8 @@ final class GameStore {
         flushPendingTick()
         save(force: true)
         setSpeed(0)
+        clearTransientUI()
+        showEraIntro = false
         navBack.removeAll()
         navForward.removeAll()
         state = nil
@@ -493,6 +517,7 @@ final class GameStore {
     }
 
     func setSpeed(_ s: Int) {
+        let s = max(0, min(Self.speeds.count - 1, s))
         if s == 0 { flushPendingTick() }
         speed = s
         if s > 0 { pauseReason = nil }
@@ -525,11 +550,11 @@ final class GameStore {
         }
         let startMonth = pendingTickStartMonth ?? s.date.ym
         pendingTickStartMonth = nil
-        let training: Set<UUID>
-        if showRunReports && s.runs.contains(where: { $0.status != .done && $0.status != .cancelled }) {
-            training = Set(s.runs.lazy.filter { $0.status != .done && $0.status != .cancelled }.map(\.id))
-        } else {
-            training = []
+        var training = Set<UUID>()
+        if showRunReports {
+            for r in s.runs where r.status != .done && r.status != .cancelled {
+                training.insert(r.id)
+            }
         }
         var finished: UUID? = nil
         for _ in 0..<days {
@@ -545,7 +570,7 @@ final class GameStore {
         var reason: String? = nil
         if s.pauseRequested {
             s.pauseRequested = false
-            reason = s.alerts.first(where: { !$0.seen && s.pauseKinds.contains($0.kind) })?.title ?? "Something needs you"
+            reason = s.alerts.first(where: { !$0.seen && s.pauseKinds.contains($0.kind) })?.title ?? "Something needs your attention"
         }
         let urgent = s.decisions.contains(where: Alerts.isUrgent)
         let stop = s.gameOver != nil || urgent || reason != nil || finished != nil
@@ -604,7 +629,7 @@ final class GameStore {
 
     func snooze(_ item: AdvisorItem, days: Int) {
         mutate { $0.snoozeAdvice(item.id, days: days) }
-        show("Hidden for \(days) days")
+        show("Hidden for \(Fmt.plural(days, "day"))")
     }
 
     /// Follow an alert's link.
@@ -655,6 +680,7 @@ final class GameStore {
     }
 
     func show(_ message: String, error: Bool = false) {
+        guard !message.isEmpty else { return }
         let t = Toast(message: message, isError: error)
         toast = t
         Task { @MainActor in
@@ -760,15 +786,18 @@ final class GameStore {
     var currentSaveURL: URL? { state.map { Self.saveDirectory.appendingPathComponent(Self.fileName(for: $0)) } }
 
     /// Encodes and writes on a background queue so saving never stalls the UI.
-    func save(force: Bool = false) {
+    func save(force: Bool = false, announce: Bool = false) {
         flushPendingTick()
         guard var s = state, let url = currentSaveURL else { return }
         s.idStream = StableID.current
         if !force && Date().timeIntervalSince(lastSave) < 12 { return }
         lastSave = Date()
         Self.saveQueue.async { [weak self] in
-            if let err = Self.write(s, to: url) {
+            let err = Self.write(s, to: url)
+            if let err {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.show("Couldn't save the game: \(err)", error: true) } }
+            } else if announce {
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.show("Game saved") } }
             }
         }
         if let broke = HallOfFame.record(s) { show(broke) }   // 3.5: records across games
@@ -839,7 +868,7 @@ final class GameStore {
         let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         return files.compactMap { url -> AutosaveInfo? in
             let parts = url.deletingPathExtension().lastPathComponent.split(separator: "-").compactMap { Int($0) }
-            guard url.pathExtension == "json", parts.count == 2 else { return nil }
+            guard url.pathExtension == "json", parts.count == 2, (1...12).contains(parts[1]) else { return nil }
             return AutosaveInfo(url: url, year: parts[0], month: parts[1])
         }
         .filter { GameCalendar.date($0.year, $0.month, 1) < s.date }
@@ -848,7 +877,7 @@ final class GameStore {
 
     /// Go back to an autosave. The game in progress is replaced.
     func rewind(_ a: AutosaveInfo) {
-        load(a.url)
+        guard load(a.url) else { return }
         save(force: true)
         show("Rewound to \(a.label)")
     }
@@ -881,22 +910,21 @@ final class GameStore {
         }.sorted { $0.modified > $1.modified }
     }
 
-    func load(_ url: URL) {
-        pendingTickState = nil
-        pendingTickStartMonth = nil
-        openDecisionID = nil
-        briefingID = nil
-        pauseReason = nil
-        launchRunID = nil
-        focusRunID = nil
-        navBack.removeAll()
-        navForward.removeAll()
+    @discardableResult
+    func load(_ url: URL) -> Bool {
         let dec = SaveCoding.decoder()
         do {
             let data = try Data(contentsOf: url)
             SaveRepairs.reset()
             var s = try dec.decode(GameState.self, from: data)
             let repaired = SaveRepairs.taken()
+            pendingTickState = nil
+            pendingTickStartMonth = nil
+            clearTransientUI()
+            showEraIntro = false
+            navBack.removeAll()
+            navForward.removeAll()
+            lastAutosave = ""
             StableID.resume(s)   // 3.7: a loaded game keeps drawing IDs where it left off
             Self.migrate(&s)
             BenchmarkCatalog.resetCache()
@@ -910,8 +938,10 @@ final class GameStore {
                 // A part of the save this version couldn't read was reset rather than refusing the whole file.
                 show("Some of this save couldn't be read and was reset: \(repaired.prefix(3).joined(separator: ", "))\(repaired.count > 3 ? " and \(repaired.count - 3) more" : "").", error: true)
             }
+            return true
         } catch {
             show("Couldn't load save: \(error.localizedDescription)", error: true)
+            return false
         }
     }
 

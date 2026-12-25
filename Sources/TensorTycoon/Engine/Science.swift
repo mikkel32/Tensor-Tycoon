@@ -406,8 +406,15 @@ enum Science {
             }
         }
         if !p.scooped.isEmpty && st.rawValue > SciStage.reproduction.rawValue { parts.append(("Published by a rival: methods known", 0.03)) }
+        let sciTrait = scienceTraitBonus(s)
+        if abs(sciTrait) > 1e-6 { parts.append(("Science doctrine & talent", clamp(sciTrait * 0.08, -0.05, 0.08))) }
         let total = clamp(parts.reduce(0) { $0 + $1.1 }, 0.08, 0.93)
         return Odds(p: total, parts: parts)
+    }
+
+    /// Science doctrine, founder background and synergy bonus (clamped for balance and NaN safety).
+    static func scienceTraitBonus(_ s: GameState) -> Double {
+        s.traits.science.isFinite ? clamp(s.traits.science, -0.5, 1.0) : 0
     }
 
     /// Days a stage takes at today's speed.
@@ -415,7 +422,8 @@ enum Science {
         guard let d = p.projectDef, let lab = s.science.labs.first(where: { $0.id == p.lab }) else { return 30 }
         let f = ScienceCatalog.field(d.field)
         let kind = stageKind(st, f)
-        var speed = staffFactor(lab, active: active(lab, s).count) * automationSpeed(s) * AgentOrgs.scienceBoost(s)   // discovery organisations speed the labs
+        var speed = staffFactor(lab, active: active(lab, s).count) * automationSpeed(s) * AgentOrgs.scienceBoost(s)
+            * max(0.5, 1 + scienceTraitBonus(s))   // discovery organisations and science traits speed the labs
         let q = quality ?? modelQuality(f, s)
         if kind == .computational {
             speed *= 1 + 2 * modelBoost(q) + 0.08 * Double(p.compute) + 0.25 * (1 - exp(-Double(p.agents) / 10))
@@ -423,7 +431,8 @@ enum Science {
             speed *= 1 + 0.06 * Double(lab.equipment - 1)
             if lab.kind == .autolab { speed *= 1.3 }
         }
-        return max(5, ScienceCatalog.stage(st).days * (1 + d.difficulty) / speed)
+        let days = ScienceCatalog.stage(st).days * (1 + d.difficulty) / max(0.1, speed)
+        return days.isFinite ? max(5, days) : 30
     }
 
     /// Chance of making it from the current stage to commercialisation (reruns allowed, dead ends not).
@@ -474,16 +483,18 @@ enum Science {
             let lab = s.science.labs[i]
             cost += (facilityMonth(lab, s) + staffMonth(lab, s)) / 30.4
             if GameCalendar.daysBetween(lab.ready, s.date) == 0 {
-                Sim.news(&s, "\(lab.name) opens", "\(lab.def.blurb) \(lab.staff) \(lab.def.staffTitle) on staff; room for \(capacity(lab)) projects at once.",
+                let cap = capacity(lab)
+                Sim.news(&s, "\(lab.name) opens", "\(lab.def.blurb) \(lab.staff) \(lab.def.staffTitle) on staff; capacity for \(cap) project\(cap == 1 ? "" : "s") at once.",
                          .research, image: lab.def.image, good: true)
                 Alerts.raise(&s, .milestone, key: "sci|open|\(lab.id)", title: "\(lab.name) is open", body: "Start a research project on the Science page.",
                              screen: .science, cooldown: 0)
             }
             if let up = lab.upgradeReady, up <= s.date {
+                let nextEq = min(maxEquipment, lab.equipment + 1)
                 s.science.labs[i].upgradeReady = nil
-                s.science.labs[i].equipment = min(maxEquipment, lab.equipment + 1)
-                Sim.news(&s, "\(lab.name): equipment upgraded to level \(lab.equipment + 1)",
-                         "New instruments are calibrated and running. Bench work is faster and more reliable\(lab.equipment + 1 == 3 || lab.equipment + 1 == 5 ? ", and the lab can run one more project at once" : "").",
+                s.science.labs[i].equipment = nextEq
+                Sim.news(&s, "\(lab.name): equipment upgraded to level \(nextEq)",
+                         "New instruments are calibrated and online. Bench work runs faster and more reliably\(nextEq == 3 || nextEq == 5 ? ", unlocking one more project slot" : "").",
                          .research, image: lab.def.image, good: true)
             }
         }
@@ -873,7 +884,7 @@ enum Science {
             s.science.discoveries[k].rivalDate = GameCalendar.addMonths(s.date, 36 + Int(roll(s, "around|\(key)") * 24))
             s.science.discoveries[k].rivalLab = rival
             let each = royaltyPerLicensee(d, level: s.science.discoveries[k].level, s, scooped: scooped)
-            Sim.news(&s, "Patent filed: \(d.headline)", "\(n) companies take licences at about \(Fmt.money(each))/month each (\(Fmt.money(each * Double(n)))/month); more if it's commercialised.",
+            Sim.news(&s, "Patent filed: \(d.headline)", "\(n) compan\(n == 1 ? "y takes a licence" : "ies take licences") at about \(Fmt.money(each))/month each (\(Fmt.money(each * Double(n)))/month total); more join once it's commercialised.",
                      .research, good: true)
         case .secret:
             s.science.discoveries[k].rivalDate = GameCalendar.addMonths(s.date, scooped ? 3 : 18 + Int(roll(s, "catchup|\(key)") * 24))
@@ -954,8 +965,11 @@ enum Science {
         s.science.costMonth = 0
         s.science.lastIncome = s.science.incomeMonth
         s.science.incomeMonth = 0
-        for (k, v) in s.science.momentum { s.science.momentum[k] = max(0, v - 0.005) }
-        for (k, v) in s.science.rivalMomentum { s.science.rivalMomentum[k] = v < 0.02 ? nil : v * 0.85 }
+        for k in s.science.momentum.keys.sorted() { s.science.momentum[k] = max(0, (s.science.momentum[k] ?? 0) - 0.005) }
+        for k in s.science.rivalMomentum.keys.sorted() {
+            let v = s.science.rivalMomentum[k] ?? 0
+            s.science.rivalMomentum[k] = v < 0.02 ? nil : v * 0.85
+        }
         // Experience: staff get better at what they do.
         for i in s.science.labs.indices where !active(s.science.labs[i], s).isEmpty {
             s.science.labs[i].skill = min(92, s.science.labs[i].skill + 0.35)
@@ -1366,8 +1380,8 @@ enum Science {
         r.significance = "\(item.name) (\(rarity.title.lowercased())): \(item.blurb) Your implementation came in at \(Fmt.trim(result, 2))× the idea\(result >= 1.3 ? " — an exceptional result" : (result < 0.8 ? ", below what it could be" : ""))."
         let buyers = ResearchLab.licenseBuyers(s, tech: item.id)
         let effects = item.effectSummary(result: result * Breakthroughs.masteryMultiplier(1)).prefix(3).joined(separator: "; ")
-        r.commercial = "For your models: \(effects). \(buyers.isEmpty ? "Nobody is in a position to license it yet." : "\(buyers.count) labs and companies would license it; the best offer is \(Fmt.money(buyers[0].upfront)) up front and \(Fmt.money(buyers[0].royalty))/month for three years.")"
-        var impact = ["Every model you train from now on uses it.", "Your team can refine it to mastery II and III on the Research page."]
+        r.commercial = "For your models: \(effects). \(buyers.isEmpty ? "Nobody is in a position to license it yet." : "\(buyers.count) \(buyers.count == 1 ? "lab or company would" : "labs and companies would") license it; the best offer is \(Fmt.money(buyers[0].upfront)) up front and \(Fmt.money(buyers[0].royalty))/month for three years.")"
+        var impact = ["Every model you train from now on uses it.", "Refine it to mastery II and III on the Research page."]
         if let partner = Breakthroughs.partner(of: item.id), let other = ResearchCatalog.byID[partner] {
             impact.append(s.researched.contains(partner) ? "With \(other.name) it completes a fusion." : "It's half of a fusion: \(other.name) would complete it.")
         }
@@ -1418,7 +1432,7 @@ enum Science {
             s.brand = min(100, s.brand + 1.5)
             Stakeholders.move(&s, ["researchers": 2], "Published a unique breakthrough: \(b.title)")
             s.science.breakthroughs[k].choice = "publish"
-            Sim.news(&s, "Your \(b.title) paper goes viral", "Open science wins you fans — and every rival lab will have reproduced it within about six months.", .research, good: true)
+            Sim.news(&s, "Your \(b.title) paper draws wide acclaim", "Open science wins researchers' respect — expect rival labs to reproduce it within about six months at half the effect.", .research, good: true)
         default:
             guard code.hasPrefix("license:") else { return "Unknown choice." }
             let buyer = String(code.dropFirst("license:".count))
@@ -1671,7 +1685,10 @@ extension GameState {
         guard let lab = science.labs.first(where: { $0.id == id }) else { return "No such lab." }
         guard lab.isReady(date) else { return "\(lab.name) opens \(lab.ready.gameMonth)." }
         guard lab.def.runs(d.field) else { return "The \(lab.def.name) can't do \(ScienceCatalog.field(d.field).name.lowercased())." }
-        guard d.year <= year || Science.openedEarly(defID, self) else { return "\(d.name) isn't possible before \(Int(d.year))." }
+        guard d.year <= year || Science.openedEarly(defID, self) else {
+            let when = GameCalendar.date(Int(d.year), Int((d.year - floor(d.year)) * 12) + 1, 1)
+            return "\(d.name) isn't possible before \(when.gameMonth)."
+        }
         guard !science.projects.contains(where: { $0.def == defID && ($0.status == .running || $0.status == .done || $0.status == .stalled) }) else { return "You've already done or are doing \(d.name)." }
         if let when = Science.retryBlocker(defID, self) { return "\(d.name) hit a dead end; the team needs new ideas before \(when.gameShort)." }
         guard Science.active(lab, self).count < Science.capacity(lab) else { return "\(lab.name) is running \(Science.capacity(lab)) projects already; upgrade its equipment for more room." }
@@ -1681,7 +1698,7 @@ extension GameState {
         p.spent = c
         Science.book(&self, c)
         science.projects.append(p)
-        Sim.news(&self, "Project started: \(d.name)", "\(d.pitch) In the \(lab.name). \(d.speculative ? "Speculative: expect dead ends." : "")", .research, image: lab.def.image)
+        Sim.news(&self, "Project started: \(d.name)", "\(d.pitch) Running at \(lab.name).\(d.speculative ? " Speculative: expect dead ends." : "")", .research, image: lab.def.image)
         return nil
     }
 

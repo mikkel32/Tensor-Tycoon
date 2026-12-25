@@ -21,8 +21,23 @@ enum FoundingUI {
     static func when(_ m: FCMilestone, _ today: Date) -> (String, Tone) {
         if let met = m.met { return ("Met \(met.gameShort)\(met > m.due ? " (late)" : "")", met > m.due ? .warning : .good) }
         let d = GameCalendar.daysBetween(today, m.due)
-        if d < 0 { return ("Overdue \(-d) days", .bad) }
-        return (d == 0 ? "Due today" : "Due in \(d) days · \(m.due.gameShort)", d < 30 ? .warning : .neutral)
+        if d < 0 { return ("Overdue \(Fmt.plural(-d, "day"))", .bad) }
+        return (d == 0 ? "Due today" : "Due in \(Fmt.plural(d, "day")) · \(m.due.gameShort)", d < 30 ? .warning : .neutral)
+    }
+
+    static func deadlineCountdown(_ target: Date, today: Date) -> String {
+        let d = GameCalendar.daysBetween(today, target)
+        if d < 0 { return "\(Fmt.plural(-d, "day")) past deadline" }
+        return d == 0 ? "today" : "in \(Fmt.plural(d, "day"))"
+    }
+
+    static func cureNoticeText(_ cure: Date, today: Date, short: Bool = false) -> String {
+        let tail = short ? "" : ", or a stop-work order begins"
+        return "Cure notice: deliver overdue work by \(cure.gameShort) (\(deadlineCountdown(cure, today: today)))\(tail)"
+    }
+
+    static func stopWorkText(_ stopUntil: Date, today: Date) -> String {
+        "Stop-work order: payments held — terminated for default on \(stopUntil.gameShort) (\(deadlineCountdown(stopUntil, today: today))) unless overdue work is delivered"
     }
 
     /// Where the player stands on a milestone, in the game's own numbers.
@@ -50,7 +65,7 @@ enum FoundingUI {
             return m.target > 0 ? "Safety score \(Int(s.safetyScore)) of \(Int(m.target))." : (FoundingContracts.newModels(s, c).contains { $0.evalDue != nil } ? "Evaluation commissioned; the report is due." : "No evaluated model since the award.")
         case .final:
             let left = c.milestones.filter { $0.kind != .final && $0.met == nil }.count
-            return left > 0 ? "Waits for the other \(left) milestone\(left == 1 ? "" : "s")." : "Being written: three weeks after the last milestone."
+            return left > 0 ? "Waits for the other \(Fmt.plural(left, "milestone"))." : "Being written: three weeks after the last milestone."
         default:
             return nil
         }
@@ -90,12 +105,28 @@ struct FoundingContractDashboardCard: View {
                     Pill(c.status.title, tone: FoundingUI.tone(c.status))
                 }
                 if c.status == .offered {
-                    Text("\(Fmt.money(c.budget)) over \(c.months) months, \(c.terms.short.lowercased()). Sign it to start the clock; if you don't answer by \(c.offerExpires?.gameShort ?? "the deadline"), the standard scope is signed for you.")
+                    let expiry = c.offerExpires.map { "\($0.gameShort) (\(FoundingUI.deadlineCountdown($0, today: s.date)))" } ?? "the deadline"
+                    Text("\(Fmt.money(c.budget)) over \(Fmt.plural(c.months, "month")), \(c.terms.short.lowercased()). Sign it to start the clock; if you don't answer by \(expiry), the standard scope is signed for you.")
                         .font(.caption).foregroundStyle(.secondary)
                     if let d = s.decisions.first(where: { $0.ref == c.id }) {
                         Button("Review the offer") { store.openDecisionID = d.id }.buttonStyle(.borderedProminent).controlSize(.small)
+                            .help("Open the founding-contract offer and choose your scope.")
                     }
                 } else if c.status.live {
+                    if let cure = c.cureUntil {
+                        ToneLabel(text: FoundingUI.cureNoticeText(cure, today: s.date, short: true), tone: .warning, font: .caption.weight(.semibold))
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.orange.opacity(0.12), in: .rect(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.35), lineWidth: 1))
+                    }
+                    if c.status == .stopWork, let u = c.stopUntil {
+                        ToneLabel(text: FoundingUI.stopWorkText(u, today: s.date), tone: .bad, font: .caption.weight(.semibold))
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.red.opacity(0.12), in: .rect(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.red.opacity(0.35), lineWidth: 1))
+                    }
                     StageStrip(steps: FoundingUI.steps(s, c), tint: .indigo)
                     if let m = c.next(s.date) {
                         let w = FoundingUI.when(m, s.date)
@@ -108,8 +139,6 @@ struct FoundingContractDashboardCard: View {
                         MetricTile(label: c.terms == .fixedPrice ? "Your cost" : "Charged", value: Fmt.money(c.charged), style: .plain)
                         MetricTile(label: "Ends", value: c.end.gameShort, style: .plain)
                     }
-                    if let cure = c.cureUntil { ToneLabel(text: "Cure notice: deliver the overdue work by \(cure.gameShort)", tone: .warning, font: .caption.weight(.semibold)) }
-                    if c.status == .stopWork, let u = c.stopUntil { ToneLabel(text: "Stop-work order: payments held; terminated \(u.gameShort) unless the overdue work is in", tone: .bad, font: .caption.weight(.semibold)) }
                 } else {
                     Text(summary(c)).font(.caption).foregroundStyle(.secondary)
                 }
@@ -152,6 +181,20 @@ struct FoundingContractCard: View {
                     Text(c.objective).font(.callout).foregroundStyle(.secondary)
                     Label(FoundingContracts.termsLine(c), systemImage: c.terms.symbol).font(.caption).foregroundStyle(.secondary)
                 }
+                if let cure = c.cureUntil {
+                    ToneLabel(text: FoundingUI.cureNoticeText(cure, today: s.date), tone: .warning, font: .caption.weight(.semibold))
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.12), in: .rect(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.4), lineWidth: 1))
+                }
+                if c.status == .stopWork, let u = c.stopUntil {
+                    ToneLabel(text: FoundingUI.stopWorkText(u, today: s.date), tone: .bad, font: .caption.weight(.semibold))
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.red.opacity(0.12), in: .rect(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.red.opacity(0.4), lineWidth: 1))
+                }
                 if c.status == .offered {
                     offered(c, s)
                 } else {
@@ -161,7 +204,7 @@ struct FoundingContractCard: View {
                             HStack {
                                 Text("Period of performance").font(.caption.weight(.semibold))
                                 Spacer()
-                                Text("\(c.start.gameShort) – \(c.end.gameShort)\(c.extensionMonths > 0 ? " (extended \(c.extensionMonths) months)" : "")").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                Text("\(c.start.gameShort) – \(c.end.gameShort)\(c.extensionMonths > 0 ? " (extended \(Fmt.plural(c.extensionMonths, "month")))" : "")").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                             }
                             Meter(value: FoundingUI.elapsed(s, c), tint: .indigo, height: 6)
                         }
@@ -172,12 +215,16 @@ struct FoundingContractCard: View {
                     actions(c, s)
                 }
                 DisclosureGroup(isExpanded: $showHistory) {
+                    let entries = s.founding.contracts.flatMap { k in k.history.map { (k.phase, $0) } }.sorted { $0.1.date > $1.1.date }.prefix(40)
                     VStack(alignment: .leading, spacing: 3) {
-                        ForEach(Array(s.founding.contracts.flatMap { k in k.history.map { (k.phase, $0) } }.sorted { $0.1.date > $1.1.date }.prefix(40).enumerated()), id: \.offset) { _, e in
+                        if entries.isEmpty {
+                            Text("No contract events recorded yet.").font(.caption).foregroundStyle(.secondary)
+                        }
+                        ForEach(Array(entries.enumerated()), id: \.offset) { _, e in
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
                                 Text(e.1.date.gameShort).font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(width: 74, alignment: .leading)
                                 Image(systemName: e.1.tone > 0 ? "checkmark.circle.fill" : (e.1.tone < 0 ? "exclamationmark.triangle.fill" : "circle"))
-                                    .font(.caption2).foregroundStyle(e.1.tone > 0 ? Theme.good : (e.1.tone < 0 ? Theme.warning : .secondary)).accessibilityHidden(true)
+                                    .font(.caption2).foregroundStyle(e.1.tone > 0 ? Theme.good : (e.1.tone < 0 ? Theme.warning : Color.secondary)).accessibilityHidden(true)
                                 Text(e.1.text).font(.caption)
                             }
                         }
@@ -199,13 +246,15 @@ struct FoundingContractCard: View {
     @ViewBuilder private func offered(_ c: FoundingContract, _ s: GameState) -> some View {
         HStack(spacing: Theme.Space.s) {
             MetricTile(label: "Award", value: Fmt.money(c.budget), symbol: "dollarsign.circle")
-            MetricTile(label: "Period", value: "\(c.months) months", symbol: "calendar")
+            MetricTile(label: "Period", value: Fmt.plural(c.months, "month"), symbol: "calendar")
             MetricTile(label: "Terms", value: c.terms.short, symbol: c.terms.symbol)
         }
-        Text("Signing starts the period of performance. Unanswered by \(c.offerExpires?.gameShort ?? "the deadline"), the standard scope is signed for you.")
+        let expiry = c.offerExpires.map { "\($0.gameShort) (\(FoundingUI.deadlineCountdown($0, today: s.date)))" } ?? "the deadline"
+        Text("Signing starts the period of performance. Unanswered by \(expiry), the standard scope is signed for you.")
             .font(.caption).foregroundStyle(.secondary)
         if let d = s.decisions.first(where: { $0.ref == c.id }) {
             Button("Review the offer") { store.openDecisionID = d.id }.buttonStyle(.borderedProminent)
+                .help("Open the founding-contract offer and choose your scope.")
         }
     }
 
@@ -250,7 +299,7 @@ struct FoundingContractCard: View {
                 let pays = m.met != nil ? m.paid : (c.terms == .grant ? m.share * c.budget : FoundingContracts.milestonePayment(c, m))
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: m.met != nil ? "checkmark.circle.fill" : m.kind.symbol)
-                        .foregroundStyle(m.met != nil ? Theme.good : (w.1 == .bad ? Theme.bad : .secondary))
+                        .foregroundStyle(m.met != nil ? Theme.good : (w.1 == .bad ? Theme.bad : Color.secondary))
                         .frame(width: 18).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(alignment: .firstTextBaseline) {
@@ -281,10 +330,14 @@ struct FoundingContractCard: View {
             if let r = c.finalRating { SpecRow(label: "Final rating", value: FCRating.title(r), tone: FoundingUI.ratingTone(r)) }
             SpecRow(label: "Reports filed", value: "\(c.reports) quarterly")
             if c.audited { SpecRow(label: "Closeout audit", value: c.disallowed > 0 ? "\(Fmt.money(c.disallowed)) disallowed" : "Clean", tone: c.disallowed > 0 ? .warning : .good) }
-            SpecRow(label: "No-cost extension", value: c.extensionMonths > 0 ? "\(c.extensionMonths) months granted" : (c.extensionAsked ? "Not taken" : "Available once"))
+            SpecRow(label: "No-cost extension", value: c.extensionMonths > 0 ? "\(Fmt.plural(c.extensionMonths, "month")) granted" : (c.extensionAsked ? "Not taken" : "Available once"))
             SpecRow(label: "Your record with \(c.agencyShort)", value: Fmt.trim(AdvancedProjects.rating(s, c.agency), 1))
-            if let cure = c.cureUntil { ToneLabel(text: "Cure notice: deliver the overdue work by \(cure.gameShort), or work stops", tone: .warning, font: .caption.weight(.semibold)) }
-            if c.status == .stopWork, let u = c.stopUntil { ToneLabel(text: "Stop-work order: payments held; terminated for default on \(u.gameShort) unless the overdue work is in", tone: .bad, font: .caption.weight(.semibold)) }
+            if let cure = c.cureUntil {
+                SpecRow(label: "Cure deadline", value: "\(cure.gameShort) (\(FoundingUI.deadlineCountdown(cure, today: s.date)))", tone: .warning)
+            }
+            if c.status == .stopWork, let u = c.stopUntil {
+                SpecRow(label: "Termination deadline", value: "\(u.gameShort) (\(FoundingUI.deadlineCountdown(u, today: s.date)))", tone: .bad)
+            }
         }
     }
 
@@ -293,16 +346,20 @@ struct FoundingContractCard: View {
             HStack(spacing: Theme.Space.s) {
                 if let m = c.milestones.first(where: { $0.kind == .research && $0.met == nil }), !s.researchQueue.contains(m.ref) {
                     Button("Queue \(ResearchCatalog.byID[m.ref]?.name ?? "the research")") { store.act("Queued") { $0.queueFoundingResearch() } }
+                        .help("Add this milestone's required research project to your queue.")
                 }
                 if c.milestones.contains(where: { ($0.kind == .model || $0.kind == .release) && $0.met == nil }) {
                     Button("Model Lab") { store.open(.lab) }
+                        .help("Open the Model Lab to train a model meeting the capability bar.")
                 }
                 if c.milestones.contains(where: { $0.kind == .staffing && $0.met == nil }) {
                     Button("Hire") { store.open(.team) }
+                        .help("Hire technical staff on the Team page to satisfy the staffing milestone.")
                 }
                 Spacer()
                 if c.extensionMonths == 0 && FoundingContracts.needsMoreTime(c) && s.date >= c.midterm {
                     Button("Request a \(FoundingContracts.extensionMonths(c))-month no-cost extension") { store.act("Extension granted") { $0.requestFoundingExtension() } }
+                        .help("Extend the period of performance once with no change to the budget.")
                 }
             }
             .controlSize(.small)

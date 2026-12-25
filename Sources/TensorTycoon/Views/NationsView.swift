@@ -165,7 +165,7 @@ private struct NationsTable: View {
                 Text("Region").frame(width: 120, alignment: .leading)
                 Text("Stance").frame(width: 130, alignment: .leading)
                 ForEach(NationLever.allCases) { l in
-                    Image(systemName: l.symbol).frame(width: 46).help(l.title)
+                    Image(systemName: l.symbol).frame(width: 46).help(l.title).accessibilityLabel(l.title)
                 }
                 Spacer()
                 Text("GDP").frame(width: 48, alignment: .trailing)
@@ -206,9 +206,11 @@ private struct NationsTable: View {
                         .background(r == selected ? Color.accentColor.opacity(0.08) : Color.clear)
                     }
                     .buttonStyle(.plain)
+                    .help("Inspect \(r.title)'s strategy, dials and history")
+                    .accessibilityAddTraits(r == selected ? .isSelected : [])
                 }
             }
-            HStack(spacing: 14) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120, maximum: 200), spacing: 10, alignment: .leading)], alignment: .leading, spacing: 6) {
                 ForEach(NationLever.allCases) { l in
                     Label(l.title, systemImage: l.symbol).font(.caption2).foregroundStyle(.secondary).help(l.high)
                 }
@@ -268,14 +270,18 @@ private struct NationsTimelineCard: View {
         let rows = Array(state.nations.years.filter { $0.region == region.rawValue }.suffix(8).reversed())
         Card {
             CardHeader("\(region.short) strategy, year by year", symbol: "calendar", subtitle: "Each January's review and any recessions, newest first")
-            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
-                ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(note.kind == "recession" ? note.date.gameMonth : "\(note.date.ym.year)").font(.caption.monospacedDigit().weight(.semibold)).frame(width: 64, alignment: .leading)
-                        if note.kind == "recession" {
-                            Image(systemName: "chart.line.downtrend.xyaxis").font(.caption2).foregroundStyle(Theme.warning).accessibilityLabel("Recession")
+            if notes.isEmpty && rows.isEmpty {
+                Text("No strategy reviews or recessions recorded yet.").font(.callout).foregroundStyle(.secondary)
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(note.kind == "recession" ? note.date.gameMonth : "\(note.date.ym.year)").font(.caption.monospacedDigit().weight(.semibold)).frame(width: 64, alignment: .leading)
+                            if note.kind == "recession" {
+                                Image(systemName: "chart.line.downtrend.xyaxis").font(.caption2).foregroundStyle(Theme.warning).accessibilityLabel("Recession")
+                            }
+                            Text(note.text).font(.caption).fixedSize(horizontal: false, vertical: true)
                         }
-                        Text(note.text).font(.caption).fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -398,7 +404,7 @@ struct LabSpecialisationCard: View {
                             if let rf = RivalFocus(rawValue: k) {
                                 HStack(spacing: 8) {
                                     Text(rf.title).font(.caption).frame(width: 120, alignment: .leading)
-                                    Meter(value: clamp(v / top, 0, 1), tint: rf == f ? compColor : .secondary, height: 5)
+                                    Meter(value: clamp(v / top, 0, 1), tint: rf == f ? compColor : Color.secondary, height: 5)
                                     Text(Fmt.trim(v, 2)).font(.caption2.monospacedDigit()).frame(width: 36, alignment: .trailing)
                                 }
                             }
@@ -494,7 +500,7 @@ private struct CountriesCard: View {
                     let reasonShort = Self.reasons(a.parts)
                     Button { pick(c.id) } label: {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            FlagView(id: c.id).frame(width: 21, height: 14)
+                            FlagView(id: c.id).equatable().frame(width: 21, height: 14)
                             Text(c.name).font(.callout.weight(c.id == selected ? .semibold : .regular)).frame(width: 120, alignment: .leading)
                             Text("\(Int(a.value.rounded()))").font(.callout.monospacedDigit().weight(.semibold)).frame(width: 32, alignment: .trailing)
                             Meter(value: a.value / 100, tint: c.id == s.hqCountry ? Color.accentColor : Theme.neutral, height: 5).frame(width: 90)
@@ -515,6 +521,8 @@ private struct CountriesCard: View {
                         .background(c.id == selected ? Color.accentColor.opacity(0.08) : Color.clear)
                     }
                     .buttonStyle(.plain)
+                    .help("Inspect \(c.name)'s dials and timeline")
+                    .accessibilityAddTraits(c.id == selected ? .isSelected : [])
                 }
             }
             Text("Change is against the last January review. The US is its own region; the four European countries set their own funding, sovereign programme, talent and energy policy on top of the EU's rules.")
@@ -545,8 +553,9 @@ private struct CountryDetailCard: View {
                 ForEach(Array(a.parts.enumerated()), id: \.offset) { _, p in
                     HStack(spacing: 8) {
                         Text(p.label).font(.caption).frame(width: 220, alignment: .leading)
-                        Image(systemName: p.value > 0 ? Tone.good.symbol : Tone.bad.symbol).font(.caption2)
-                            .foregroundStyle(p.value > 0 ? Theme.good : Theme.bad).accessibilityLabel(p.value > 0 ? "Helps" : "Hurts")
+                        Image(systemName: p.value > 0 ? Tone.good.symbol : (p.value < 0 ? Tone.bad.symbol : Tone.neutral.symbol)).font(.caption2)
+                            .foregroundStyle(p.value > 0 ? Theme.good : (p.value < 0 ? Theme.bad : Color.secondary))
+                            .accessibilityLabel(p.value > 0 ? "Helps" : (p.value < 0 ? "Hurts" : "Neutral"))
                         Text(Fmt.signed(p.value, 1)).font(.caption.monospacedDigit())
                     }
                 }
@@ -564,7 +573,7 @@ private struct CountryDetailCard: View {
                             Text("\(Int(v.rounded()))").font(.caption.monospacedDigit()).frame(width: 28, alignment: .trailing)
                             Text("\(c.region.short) \(Int(r.rounded()))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
                             if c.characterWhy.indices.contains(l.index), !c.characterWhy[l.index].isEmpty {
-                                Text(c.characterWhy[l.index]).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                Text(c.characterWhy[l.index]).font(.caption2).foregroundStyle(.secondary).lineLimit(1).help(c.characterWhy[l.index])
                             }
                         }
                     }

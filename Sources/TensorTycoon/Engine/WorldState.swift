@@ -54,7 +54,7 @@ enum World {
     }
 
     /// Average electricity use of the whole world (GW), growing about 2.5% a year.
-    static func worldPowerGW(_ y: Double) -> Double { 2_900 * pow(1.025, y - 2020) }
+    static func worldPowerGW(_ y: Double) -> Double { 2_900 * pow(1.025, clamp(y - 2020, -20, 40)) }
 
     /// Where safety concern settles with no incidents: it grows with what AI can do.
     static func baselineConcern(_ capability: Double) -> Double { 12 + 30 * sigmoid((capability - 7.5) / 1.3) }
@@ -83,7 +83,8 @@ enum World {
         // Adoption: each sector climbs its own S-curve in frontier capability, slowed by concern and strict rules,
         // sped up by cheap and open models — and by the chat boom that made everyone try AI.
         let awareness = i.chatMoment.map { 0.35 + 0.65 * clamp((y - $0) / 0.5, 0, 1) } ?? 0.35
-        let price = clamp(1 + 0.3 * (1 - i.pricePressure), 0.92, 1.12) + (i.openNearFrontier ? 0.03 : 0)
+        let pp = i.pricePressure.isFinite ? i.pricePressure : 1
+        let price = clamp(1 + 0.3 * (1 - pp), 0.92, 1.12) + (i.openNearFrontier ? 0.03 : 0)
         let concernDrag = 0.3 * clamp((w.concern - 30) / 50, 0, 1)
         let ruleDrag = 0.2 * clamp((w.averageStrictness - 30) / 50, 0, 1)
         for sector in Sector.allCases {
@@ -104,13 +105,14 @@ enum World {
         let tasks = reach / Sector.totalWorkforce
         let lost = max(0, tasks - w.tasks) * Sector.totalWorkforce * 0.22
         w.tasks = tasks
-        let aiJobs = Macro.marketSize(y) / 2.5e5 / 1e6
+        let aiJobs = max(0, Macro.marketSize(y) / 2.5e5 / 1e6)
         let made = lost * 0.4 + max(0, aiJobs - w.aiJobs)
         w.aiJobs = aiJobs
         w.displaced += lost
         w.newJobs += made
         let rehired = i.passed.contains("robot_tax") ? 0.045 : 0.035
-        w.looking = max(0, w.looking + lost - made - w.looking * rehired)
+        let nextLooking = w.looking + lost - made - w.looking * rehired
+        w.looking = nextLooking.isFinite ? max(0, nextLooking) : 0
 
         // Mood and concern. Useful AI warms people up; job losses and fear cool them down. Concern settles slowly
         // toward a level that rises with capability; incidents push it up in between (`shock`).
@@ -126,18 +128,20 @@ enum World {
             var target = r.baseline(y) + r.responsiveness * (0.35 * (w.concern - base) + 0.25 * (50 - w.sentiment))
             if r == .us { target += usLawShift(i.passed, i.failed) - 0.08 * i.politicalCapital }
             let k = r.index
-            w.strictness[k] = clamp(w.strictness[k] + (clamp(target, 0, 100) - w.strictness[k]) * 0.06, 0, 100)
+            let nextStrict = w.strictness[k] + (clamp(target, 0, 100) - w.strictness[k]) * 0.06
+            w.strictness[k] = nextStrict.isFinite ? clamp(nextStrict, 0, 100) : w.strictness[k]
         }
 
         // Energy: the world's AI fleet (yours on top, once it's bigger than a typical lab's) and what it draws.
         let fleet = Economy.worldFleet(y)
         w.computeH100e = fleet + max(0, i.playerH100e - 0.1 * fleet)
         w.powerGW = w.computeH100e * kwPerH100e(y) / 1e6
-        let share = w.powerGW / worldPowerGW(y)
+        let share = max(0, w.powerGW) / max(1, worldPowerGW(y))
         let yearAgo = w.history.count >= 12 ? w.history[w.history.count - 12].aiShare / 100 : share
         w.gridShock *= 0.9
-        w.gridStress = clamp(900 * share + 3_500 * max(0, share - yearAgo) + w.gridShock, 0, 100)
-        w.aiShare = share
+        let rawStress = 900 * share + 3_500 * max(0, share - yearAgo) + w.gridShock
+        w.gridStress = rawStress.isFinite ? clamp(rawStress, 0, 100) : 0
+        w.aiShare = share.isFinite ? share : 0
     }
 
     /// Public trust in a rival lab settles here: its brand, its culture, and the turmoil it's in.
@@ -257,14 +261,14 @@ enum World {
         guard s.world.ready else { return }
         var w = s.world
         var deltas: [String: Double] = [:]
-        if concern != 0 { w.concern = clamp(w.concern + concern, 0, 100); deltas["concern"] = concern }
-        if mood != 0 { w.sentiment = clamp(w.sentiment + mood, 0, 100); deltas["mood"] = mood }
-        for (r, v0) in regions where w.strictness.indices.contains(r.index) {
+        if concern.isFinite && concern != 0 { w.concern = clamp(w.concern + concern, 0, 100); deltas["concern"] = concern }
+        if mood.isFinite && mood != 0 { w.sentiment = clamp(w.sentiment + mood, 0, 100); deltas["mood"] = mood }
+        for (r, v0) in regions where v0.isFinite && w.strictness.indices.contains(r.index) {
             let v = v0 > 0 ? v0 * Nations.safetyResponse(s, r) : v0   // 3.4 overhaul: a strict safety regime tightens harder
             w.strictness[r.index] = clamp(w.strictness[r.index] + v, 0, 100)
             deltas[r.rawValue] = v
         }
-        if grid != 0 { w.gridShock += grid; deltas["grid"] = grid }
+        if grid.isFinite && grid != 0 { w.gridShock += grid; deltas["grid"] = grid }
         if let incident { w.incident = incident; w.incidentDate = date ?? s.date }
         s.world = w
         log(&s, WorldNote(date: date ?? s.date, text: text, deltas: deltas, kind: "world"))
@@ -396,7 +400,7 @@ enum World {
             if !deltas.isEmpty { log(&s, WorldNote(date: e.date, text: e.title, deltas: deltas, kind: "world")) }
         }
         // Notes from the month's own shocks came in as they happened; keep the log newest first.
-        s.world.log.sort { $0.date > $1.date }
+        s.world.log.sort { $0.date != $1.date ? $0.date > $1.date : $0.text < $1.text }
     }
 
     // MARK: Words
@@ -498,6 +502,6 @@ enum World {
                     good: false, screen: screen)))
             }
         }
-        return lines.sorted { $0.score > $1.score }.prefix(2).map { $0.line }
+        return lines.sorted { $0.score != $1.score ? $0.score > $1.score : $0.line.text < $1.line.text }.prefix(2).map { $0.line }
     }
 }

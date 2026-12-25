@@ -13,6 +13,7 @@ struct CommandPalette: View {
         let detail: String
         let symbol: String
         let keywords: String
+        var shortcut: String? = nil
         let run: @MainActor (GameStore) -> Void
     }
 
@@ -20,15 +21,24 @@ struct CommandPalette: View {
         let items = filtered
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Go to a screen or do something…", text: $query)
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("Go to a screen, action, tech, chip or glossary term…", text: $query)
                     .textFieldStyle(.plain)
                     .font(.title3)
                     .focused($focused)
+                    .accessibilityLabel("Command palette search")
                     .onSubmit { if items.indices.contains(selected) { execute(items[selected]) } }
                     .onKeyPress(.downArrow) { selected = min(selected + 1, max(0, items.count - 1)); return .handled }
                     .onKeyPress(.upArrow) { selected = max(selected - 1, 0); return .handled }
                     .onChange(of: query) { _, _ in selected = 0 }
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Clear search")
+                    .accessibilityLabel("Clear search")
+                }
             }
             .padding(14)
             Divider()
@@ -38,14 +48,33 @@ struct CommandPalette: View {
                         ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
                             Button { execute(item) } label: {
                                 HStack(spacing: 10) {
-                                    Image(systemName: item.symbol).frame(width: 22).foregroundStyle(i == selected ? Color.white : Color.accentColor)
+                                    Image(systemName: item.symbol)
+                                        .frame(width: 22)
+                                        .foregroundStyle(i == selected ? Color.white : Color.accentColor)
+                                        .accessibilityHidden(true)
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(item.title).font(.callout.weight(.medium))
+                                        Text(item.title).font(.callout.weight(.medium)).lineLimit(1)
                                         if !item.detail.isEmpty {
-                                            Text(item.detail).font(.caption).foregroundStyle(i == selected ? Color.white.opacity(0.8) : .secondary)
+                                            Text(item.detail)
+                                                .font(.caption)
+                                                .foregroundStyle(i == selected ? Color.white.opacity(0.85) : Color.secondary)
+                                                .lineLimit(1)
                                         }
                                     }
-                                    Spacer()
+                                    Spacer(minLength: 8)
+                                    if let sc = item.shortcut {
+                                        Text(sc)
+                                            .font(.caption2.monospaced().weight(.semibold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .foregroundStyle(i == selected ? Color.white : Color.secondary)
+                                            .background(i == selected ? Color.white.opacity(0.20) : Theme.insetFill, in: .rect(cornerRadius: 4))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 4)
+                                                    .strokeBorder(i == selected ? Color.white.opacity(0.32) : Theme.hairline, lineWidth: 0.5)
+                                            )
+                                            .fixedSize()
+                                    }
                                 }
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
@@ -54,10 +83,16 @@ struct CommandPalette: View {
                                 .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(i == selected ? .isSelected : [])
                             .id(item.id)
                         }
                         if items.isEmpty {
-                            Text("Nothing matches \"\(query)\".").font(.callout).foregroundStyle(.secondary).padding(14)
+                            EmptyStateView(
+                                symbol: "magnifyingglass",
+                                title: "No matches for \"\(query)\"",
+                                message: "Try a screen, rival lab, chip, research tech, action like \"Paper Sprint\", or a glossary term like \"CPO\".",
+                                compact: true
+                            )
                         }
                     }
                     .padding(8)
@@ -70,11 +105,16 @@ struct CommandPalette: View {
             HStack {
                 Text("↑↓ to choose · Return to go · Esc to close").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Close") { close() }.keyboardShortcut(.cancelAction)
+                if !items.isEmpty {
+                    Text(Fmt.plural(items.count, "result")).font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+                }
+                Button("Close") { close() }
+                    .keyboardShortcut(.cancelAction)
+                    .help("Close command palette (Esc)")
             }
             .padding(10)
         }
-        .frame(width: 520, height: 460)
+        .frame(width: 560, height: 480)
         .onAppear { focused = true }
     }
 
@@ -89,14 +129,105 @@ struct CommandPalette: View {
             out.append(Item(id: "inbox-\(d.id)", title: "Answer: \(d.title)", detail: "Waiting in your inbox", symbol: "tray.full.fill",
                             keywords: "inbox decision offer answer") { $0.openDecisionID = d.id })
         }
-        out.append(Item(id: "pause", title: store.speed == 0 ? "Resume the game" : "Pause the game", detail: "⇧⌘P", symbol: store.speed == 0 ? "play.fill" : "pause.fill",
-                        keywords: "pause play resume speed time") { $0.togglePause() })
-        out.append(Item(id: "save", title: "Save the game", detail: "⌘S", symbol: "square.and.arrow.down",
-                        keywords: "save") { st in st.save(force: true); st.show("Game saved") })
+        out.append(Item(id: "pause", title: store.speed == 0 ? "Resume the game" : "Pause the game", detail: "Toggle simulation clock", symbol: store.speed == 0 ? "play.fill" : "pause.fill",
+                        keywords: "pause play resume speed time", shortcut: "⇧⌘P") { $0.togglePause() })
+        out.append(Item(id: "save", title: "Save the game", detail: "Write save to disk", symbol: "square.and.arrow.down",
+                        keywords: "save", shortcut: "⌘S") { st in st.save(force: true); st.show("Game saved") })
         out.append(Item(id: "era", title: "Era briefing", detail: "The world when you started and how to open", symbol: "globe",
                         keywords: "era intro start help guide") { $0.showEraIntro = true })
         out.append(Item(id: "shortcuts", title: "Keyboard shortcuts", detail: "Help & Glossary", symbol: "keyboard",
-                        keywords: "keys shortcuts hotkeys help") { $0.open(.help) })
+                        keywords: "keys shortcuts hotkeys help", shortcut: "⌘?") { $0.open(.help) })
+        // v4.0 high-value feature jumps: Paper Sprint, Small-Lab Playbook, Category Mastery, Build Synergies, Garage Power Upgrade, Culture Points.
+        if let s {
+            if let sprintErr = ResearchLab.canPaperSprint(s) {
+                out.append(Item(
+                    id: "quick-paper-sprint",
+                    title: "Paper Sprint",
+                    detail: "Research · \(sprintErr)",
+                    symbol: "bolt.badge.clock",
+                    keywords: "paper sprint rp burst rush research experiment cooldown"
+                ) {
+                    $0.researchTab = .tree
+                    $0.open(.research)
+                })
+            } else {
+                let sprintCost = ResearchLab.paperSprintCost(s)
+                let sprintRP = ResearchLab.paperSprintRP(s)
+                let target = s.researchQueue.first.map { ResearchLab.entryName($0) } ?? "queued project"
+                out.append(Item(
+                    id: "quick-paper-sprint",
+                    title: "Paper Sprint · \(Fmt.money(sprintCost)) (+\(Fmt.count(sprintRP)) RP)",
+                    detail: "Boosts \(target) · \(ResearchLab.paperSprintCooldownDays)-day cooldown",
+                    symbol: "bolt.fill",
+                    keywords: "paper sprint rp burst rush research experiment cooldown"
+                ) { st in
+                    st.act("Paper sprint funded! +\(Fmt.count(sprintRP)) RP") { ResearchLab.paperSprint(&$0) }
+                })
+            }
+            let agilityPct = Int(((Sim.smallLabAgility(s) - 1) * 100).rounded())
+            out.append(Item(
+                id: "quick-small-lab-playbook",
+                title: "Small-Lab Playbook",
+                detail: Progression.isSmallLab(s)
+                    ? "Progression · \(agilityPct > 0 ? "+\(agilityPct)% RP agility" : "1.0× RP") · indie contests & lean path"
+                    : "Progression · Company stages, lean path & launch reports",
+                symbol: "map.fill",
+                keywords: "small lab playbook agile lean garage startup promotion indie contest credits"
+            ) { $0.open(.progression) })
+            let tieredCats = ResearchCatalog.categoryMastery(s.researched).filter { $0.tier > 0 }.count
+            let globalMastery = ResearchCatalog.globalMasteryRPBonus(s.researched)
+            out.append(Item(
+                id: "quick-category-mastery",
+                title: "Category Mastery",
+                detail: "Research · \(Fmt.plural(tieredCats, "category", "categories")) tiered · +\(Fmt.pct(globalMastery, decimals: 1)) global RP",
+                symbol: "rosette",
+                keywords: "category mastery research tier speed global rp bonus"
+            ) {
+                $0.researchTab = .tree
+                $0.open(.research)
+            })
+            let activeSyn = TraitSynergies.active(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit).count
+            let nearSyn = TraitSynergies.nearMiss(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit).count
+            out.append(Item(
+                id: "quick-build-synergies",
+                title: "Build Synergies",
+                detail: "Strategy & Traits · \(activeSyn) active\(nearSyn > 0 ? " · \(nearSyn) almost unlocked" : "")",
+                symbol: "bolt.shield.fill",
+                keywords: "build synergy synergies trait combo near miss doctrine background culture perks founding kit"
+            ) { $0.open(.strategy) })
+            if s.culturePoints > 0 {
+                out.append(Item(
+                    id: "quick-culture-points",
+                    title: "Spend \(Fmt.plural(s.culturePoints, "Culture Point"))",
+                    detail: "Strategy & Traits · Unlock culture perks & branch masteries",
+                    symbol: "theatermasks.fill",
+                    keywords: "culture points cp perks mastery strategy respec",
+                    shortcut: "⌥⌘6"
+                ) { $0.open(.strategy) })
+            }
+            if let garage = s.sites.first(where: { $0.kind == .garage }), s.garagePowerKW < 16 && garage.capacityKW < 16 {
+                let currentKW = Int(max(4, garage.capacityKW))
+                if s.cash >= 45_000 {
+                    out.append(Item(
+                        id: "quick-garage-power",
+                        title: "Upgrade Garage Power → 16 kW ($45K)",
+                        detail: "Install a 240 V subpanel (currently \(currentKW) kW)",
+                        symbol: "powerplug.fill",
+                        keywords: "garage power upgrade 16 kw 240v subpanel circuit electricity starter"
+                    ) { st in
+                        st.act("Garage upgraded to 16 kW") { $0.upgradeGaragePower() }
+                    })
+                } else {
+                    out.append(Item(
+                        id: "quick-garage-power",
+                        title: "Garage Power Upgrade (16 kW · need $45K)",
+                        detail: "Progression · \(Fmt.money(max(0, s.cash))) cash on hand (currently \(currentKW) kW)",
+                        symbol: "powerplug.fill",
+                        keywords: "garage power upgrade 16 kw 240v subpanel circuit electricity starter"
+                    ) { $0.open(.progression) })
+                }
+            }
+        }
         out.append(Item(id: "quick-gyms", title: "Verifiable RL Gyms", detail: "Research → Signature & RL Lab", symbol: "square.grid.3x2.fill",
                         keywords: "rl gym verifier sandbox lean swe math cyber") {
             $0.researchTab = .signatureRL
@@ -178,9 +309,9 @@ struct CommandPalette: View {
             })
         }
         for section in Screen.sections {
-            for screen in section.1 {
+            for screen in section.1 where s.map({ screen.shown(in: $0) }) ?? true {
                 out.append(Item(id: "screen-\(screen.rawValue)", title: screen.title, detail: section.0, symbol: screen.symbol,
-                                keywords: "\(screen.rawValue) \(section.0)") { $0.open(screen) })
+                                keywords: "\(screen.rawValue) \(section.0)", shortcut: Self.screenShortcut(screen)) { $0.open(screen) })
             }
         }
         // The Rivals hub's tabs, under the names they used to have.
@@ -225,15 +356,49 @@ struct CommandPalette: View {
                 })
             }
         }
-        if !trimmed.isEmpty {
-            for t in Glossary.search(query).prefix(8) {
-                out.append(Item(id: "term-\(t.rawValue)", title: t.title, detail: "Glossary · " + Self.short(t.definition), symbol: "book.closed",
-                                keywords: "glossary define definition meaning what is help \(t.entry.aliases.joined(separator: " "))") {
-                    HelpRouter.shared.show(t, in: $0)
-                })
-            }
+        // Glossary terms via GlossaryTerm.allCases (including all 17 v4.0 additions).
+        let glossarySource: [GlossaryTerm]
+        let glossaryLimit: Int
+        if trimmed.isEmpty {
+            glossarySource = GlossaryTerm.allCases
+            glossaryLimit = GlossaryTerm.allCases.count
+        } else {
+            let stripped = trimmed
+                .split(separator: " ")
+                .filter { $0.lowercased() != "glossary" }
+                .joined(separator: " ")
+            glossarySource = Glossary.search(stripped)
+            glossaryLimit = stripped.isEmpty ? GlossaryTerm.allCases.count : 12
+        }
+        for t in glossarySource.prefix(glossaryLimit) {
+            out.append(Item(
+                id: "term-\(t.rawValue)",
+                title: t.title,
+                detail: "Glossary · \(t.category.rawValue) · " + Self.short(t.definition),
+                symbol: "book.closed",
+                keywords: "glossary define definition meaning what is help \(t.category.rawValue) \(t.entry.aliases.joined(separator: " "))"
+            ) {
+                HelpRouter.shared.show(t, in: $0)
+            })
         }
         return out
+    }
+
+    private static func screenShortcut(_ screen: Screen) -> String? {
+        switch screen {
+        case .dashboard: "⌥⌘1"
+        case .lab: "⌥⌘2"
+        case .training: "⌥⌘3"
+        case .models: "⌥⌘4"
+        case .research: "⌥⌘5"
+        case .strategy: "⌥⌘6"
+        case .semiconductors: "⌥⌘7"
+        case .silicon: "⌥⌘8"
+        case .finance: "⌥⌘9"
+        case .leaderboard: "⌥⌘0"
+        case .help: "⌘?"
+        default: nil
+        }
     }
 
     /// A definition's first sentence, cut to fit one line.
@@ -246,15 +411,19 @@ struct CommandPalette: View {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         guard !q.isEmpty else { return all }
         let words = q.split(separator: " ").map(String.init)
-        return all.filter { item in
+        return all.enumerated().compactMap { idx, item -> (Int, Int, Item)? in
             let hay = (item.title + " " + item.keywords + " " + item.detail).lowercased()
-            return words.allSatisfy { hay.contains($0) }
+            guard words.allSatisfy({ hay.contains($0) }) else { return nil }
+            let t = item.title.lowercased()
+            let rank: Int
+            if t == q { rank = 0 }
+            else if t.hasPrefix(q) { rank = 1 }
+            else if t.contains(q) { rank = 2 }
+            else { rank = 3 }
+            return (rank, idx, item)
         }
-        .sorted { a, b in
-            // Titles that start with the query come first.
-            let pa = a.title.lowercased().hasPrefix(q), pb = b.title.lowercased().hasPrefix(q)
-            return pa && !pb
-        }
+        .sorted { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }
+        .map(\.2)
     }
 
     private func execute(_ item: Item) {

@@ -781,7 +781,7 @@ enum Endings {
             ("Public trust", "\(Int(s.world.publicTrust)) × 2", s.world.publicTrust * 2),
             ("Public missions missed", "\(s.publicProgram.failedMissions) × −40", -Double(s.publicProgram.failedMissions) * 40),
         ] : [
-            ("Founder wealth", Fmt.money(max(0, s.founderNetWorth)), 10 * log10(1 + max(0, s.founderNetWorth) / 1e6) * 10),
+            ("Founder wealth", Fmt.money(max(0, s.founderNetWorth.isFinite ? s.founderNetWorth : 0)), 10 * log10(1 + max(0, s.founderNetWorth.isFinite ? s.founderNetWorth : 0) / 1e6) * 10),
         ]
         let parts: [(String, String, Double)] = origin + [
             ("Achievements", "\(s.achievements.count) × 40", Double(s.achievements.count) * 40),
@@ -847,7 +847,7 @@ enum Endings {
         // Personal-best releases (by capability; the index shown is the one at launch, since indexes are rescored as benchmarks saturate).
         var best = -Double.infinity
         let launches = Dictionary(s.launches.map { ($0.modelID, $0) }, uniquingKeysWith: { a, _ in a })
-        for m in s.models.filter({ $0.releaseDate != nil && !$0.preview }).sorted(by: { $0.releaseDate! < $1.releaseDate! }) {
+        for m in s.models.filter({ $0.releaseDate != nil && !$0.preview }).sorted(by: { $0.releaseDate! != $1.releaseDate! ? $0.releaseDate! < $1.releaseDate! : $0.id.uuidString < $1.id.uuidString }) {
             let l = launches[m.id]
             guard m.c > best || l?.rank == 1 else { continue }
             let first = best == -Double.infinity
@@ -876,6 +876,11 @@ enum Endings {
                 out.append(Moment(id: "stage-\(raw)", date: date, title: "Became a \(st.title)", detail: st.blurb, symbol: st.symbol, kind: "company", good: true))
             }
         }
+        if let sprint = s.lastPaperSprintDate {
+            out.append(Moment(id: "paper-sprint", date: sprint, title: "Paper sprint funded",
+                              detail: "Accelerated the top queued research project with a burst of funded experiments.",
+                              symbol: "bolt.circle.fill", kind: "research", good: true))
+        }
         for (i, c) in s.endings.chronicle.enumerated() {
             out.append(Moment(id: "c-\(i)", date: c.date, title: c.title, detail: c.detail, symbol: c.symbol, kind: c.kind, good: c.good))
         }
@@ -896,17 +901,42 @@ enum Endings {
             if i >= 12 { window -= s.history[i - 12].revenue }
             best = max(best, window)
         }
-        return best
+        return max(0, best)
+    }
+
+    /// Read-only highlights of v3.9 run milestones (culture mastery, synergies, indie contests, paper sprints, run insights).
+    static func highlights(_ s: GameState) -> [String] {
+        var parts: [String] = []
+        let mastered = CultureCatalog.masteredBranches(s.perks)
+        if !mastered.isEmpty {
+            let names = mastered.map(\.rawValue).joined(separator: ", ")
+            parts.append("mastered \(mastered.count == 1 ? "the \(names) culture branch" : "\(mastered.count) culture branches (\(names))")")
+        }
+        let synergies = TraitSynergies.active(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit)
+        if !synergies.isEmpty {
+            let names = synergies.map(\.name).joined(separator: ", ")
+            parts.append("unlocked \(synergies.count == 1 ? "the \(names) synergy" : "\(synergies.count) build synergies (\(names))")")
+        }
+        if s.indieContestWins > 0 {
+            parts.append("won \(s.indieContestWins) Indie & Efficiency contest\(s.indieContestWins == 1 ? "" : "s")")
+        }
+        if s.lastPaperSprintDate != nil || s.achievements.contains("paper_sprinter") {
+            parts.append("funded a Paper Sprint")
+        }
+        if s.researchRunsRewarded > 0 {
+            parts.append("turned \(s.researchRunsRewarded) training run\(s.researchRunsRewarded == 1 ? "" : "s") into fresh research insights")
+        }
+        return parts
     }
 
     /// Two or three paragraphs: how it started, how it ended, what it left behind.
     static func story(_ s: GameState, _ k: EndingKind) -> [String] {
         let years = max(1, Int((Double(GameCalendar.daysBetween(s.startDate, s.endings.endedOn ?? s.date)) / 365.25).rounded()))
-        let best = s.models.max { $0.index < $1.index }
+        let best = s.releasedModels.max { $0.index < $1.index }
         let claimed = s.milestoneWins.filter { $0.labID == "player" && !$0.history }.count
         let open: String
         if s.isPublicProgram {
-            open = "\(s.founderName) established \(s.companyName) in \(s.startDate.gameMonth) as a public AI branch under the \(s.publicProgram.mandate.title) mandate. Over \(years) year\(years == 1 ? "" : "s") it shipped \(s.models.filter { $0.released }.count) model\(s.models.filter { $0.released }.count == 1 ? "" : "s")\(best.map { ", the best of them \($0.name) at index \(Fmt.score($0.index))" } ?? ""), delivered \(s.publicProgram.completedMissions) measured public mission\(s.publicProgram.completedMissions == 1 ? "" : "s"), and grew into a level-\(s.publicProgram.level) \(PublicProgram.levelNames[clamp(s.publicProgram.level, 1, 4)]).\(s.monthsAtTop > 0 || s.endings.bestRank == 1 ? " For a while it was the best lab in the world." : "")"
+            open = "\(s.founderName) established \(s.companyName) in \(s.startDate.gameMonth) as a public AI branch under the \(s.publicProgram.mandate.title) mandate. Over \(years) year\(years == 1 ? "" : "s") it shipped \(s.models.filter { $0.released }.count) model\(s.models.filter { $0.released }.count == 1 ? "" : "s")\(best.map { ", the best of them \($0.name) at index \(Fmt.score($0.index))" } ?? ""), \(claimed > 0 ? "was first to \(claimed) AI milestone\(claimed == 1 ? "" : "s"), " : "")delivered \(s.publicProgram.completedMissions) measured public mission\(s.publicProgram.completedMissions == 1 ? "" : "s"), and grew into a level-\(s.publicProgram.level) \(PublicProgram.levelNames[clamp(s.publicProgram.level, 1, 4)]).\(s.monthsAtTop > 0 || s.endings.bestRank == 1 ? " For a while it was the best lab in the world." : "")"
         } else {
             open = "\(s.founderName) founded \(s.companyName) in \(s.startDate.gameMonth)\(s.rounds.first.map { " with a \(Fmt.money($0.amount)) \($0.name.lowercased())" } ?? "") and a garage full of borrowed ambition. Over \(years) year\(years == 1 ? "" : "s") it shipped \(s.models.filter { $0.released }.count) model\(s.models.filter { $0.released }.count == 1 ? "" : "s")\(best.map { ", the best of them \($0.name) at index \(Fmt.score($0.index))" } ?? ""), \(claimed > 0 ? "was first to \(claimed) AI milestone\(claimed == 1 ? "" : "s"), " : "")and peaked at \(Fmt.money(peakValuation(s))).\(s.monthsAtTop > 0 || s.endings.bestRank == 1 ? " For a while it was the best lab in the world." : "")"
         }
@@ -954,15 +984,23 @@ enum Endings {
         var out = [open, close]
         let g = grade(score(s, k).total).title
         out.append(s.isPublicProgram
-            ? "Historians' verdict: \(g.lowercased()). \(s.companyName) left behind \(s.publicProgram.completedMissions) delivered public missions, \(s.achievements.count) achievement\(s.achievements.count == 1 ? "" : "s") and \(Fmt.flops(s.lifetimeFLOPs)) FLOPs of public-interest computing."
+            ? "Historians' verdict: \(g.lowercased()). \(s.companyName) left behind \(s.publicProgram.completedMissions) delivered public mission\(s.publicProgram.completedMissions == 1 ? "" : "s"), \(s.achievements.count) achievement\(s.achievements.count == 1 ? "" : "s") and \(Fmt.flops(s.lifetimeFLOPs)) FLOPs of public-interest computing."
             : "Historians' verdict: \(g.lowercased()). \(s.companyName) left behind \(s.achievements.count) achievement\(s.achievements.count == 1 ? "" : "s"), \(Fmt.money(s.lifetimeRevenue)) of lifetime revenue and \(Fmt.flops(s.lifetimeFLOPs)) FLOPs of computing.")
+        let runNotes = highlights(s)
+        if !runNotes.isEmpty {
+            let summary = runNotes.joined(separator: "; ")
+            out.append("Along the way, the lab \(summary).")
+        }
         return out
     }
 
     /// The people of the story and what became of them (founding team, the strongest staff), with a fate each.
     static func people(_ s: GameState, _ k: EndingKind) -> [(name: String, role: String, fate: String)] {
         let founding = s.employees.filter { $0.hired == s.startDate }
-        let stars = s.employees.filter { $0.hired != s.startDate }.sorted { $0.skill != $1.skill ? $0.skill > $1.skill : $0.name < $1.name }.prefix(4)
+        let stars = s.employees.filter { $0.hired != s.startDate }.sorted {
+            if $0.skill != $1.skill { return $0.skill > $1.skill }
+            return $0.name != $1.name ? $0.name < $1.name : $0.id.uuidString < $1.id.uuidString
+        }.prefix(4)
         let fates: [String] = k.mood > 0
             ? ["now runs a research institute named after the lab", "joined the treaty secretariat's testing division", "funds young labs from the proceeds", "still leads the team that trains the flagship", "wrote the textbook everyone learns alignment from", "chairs the lab's safety board", "retired rich and coaches a school robotics team"]
             : k.mood < 0
@@ -1008,7 +1046,7 @@ enum Endings {
         let t = s.endings.treaty
         let treatyStatus: String = switch t.stage {
         case 0: s.year < 2026.5 ? "Talks open from mid-2026 if worry about AI runs high, 2028 at the latest." : "Talks open once worry about AI passes 50 (now \(Int(s.world.concern))) or in 2028."
-        case 1: t.stance > 0 ? "In the talks with the safety coalition: \(Fmt.pct(t.share, decimals: 0)) of the weight (40% shapes the text)." : t.invited ? "You have a seat; join the safety coalition to shape it." : "Talks under way; a top-ten model gets you a seat."
+        case 1: t.stance > 0 ? "In the talks with the safety coalition: \(Fmt.pct(t.share, decimals: 0)) of the weight (40% shapes the text)." : t.stance < 0 ? "In the talks with the light-touch camp: \(Fmt.pct(t.share, decimals: 0)) of the weight." : t.invited ? "You have a seat; join the safety coalition to shape it." : "Talks under way; a top-ten model gets you a seat."
         default: t.shaped && t.stance > 0 ? "Signed with your clauses — retire to claim it." : "The Compact was signed without your clauses."
         }
         let state: String = s.endings.goldenShare ? "You gave the state a golden share; the pressure is off." : Progression.has(s, .frontierLab) ? "State pressure \(Int(s.endings.friction))/100 (a golden share is asked at 55, emergency powers at 75)." : "Only frontier labs feel state pressure."
@@ -1023,7 +1061,7 @@ enum Endings {
             Reach(kind: .empire, progress: max(Victory.progress(.empire, s), Victory.progress(.dominance, s)), status: VictoryPath.empire.goal),
             Reach(kind: .xeno, progress: Victory.progress(.xeno, s), status: VictoryPath.xeno.goal),
             Reach(kind: .averted, progress: s.endings.nearMisses.isEmpty ? 0 : 1,
-                  status: s.endings.nearMisses.isEmpty ? "No near misses yet (and may it stay that way)." : "\(s.endings.nearMisses.count) near miss\(s.endings.nearMisses.count == 1 ? "" : "es") survived\(s.endings.avertedOffers >= 2 ? "; the moment to step back has passed" : "").") ,
+                  status: s.endings.nearMisses.isEmpty ? "No near misses yet (and may it stay that way)." : "\(s.endings.nearMisses.count) near miss\(s.endings.nearMisses.count == 1 ? "" : "es") survived\(s.endings.avertedOffers >= 2 ? "; the moment to step back has passed" : "")."),
             Reach(kind: .nationalised, progress: Progression.has(s, .frontierLab) && !s.endings.goldenShare ? s.endings.friction / 75 : 0, status: state),
             Reach(kind: .outcompeted, progress: Double(s.endings.irrelevant) / 18,
                   status: outYears > 0 ? "Not before year three." : s.endings.irrelevant == 0 ? "You're still in the race." : "\(s.endings.irrelevant)/18 months out of the race."),

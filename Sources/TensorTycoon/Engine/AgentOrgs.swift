@@ -185,7 +185,8 @@ enum AgentOrgs {
                 continue
             }
             let sandbag = sw.alignment < 50 ? 0.5 + sw.alignment / 100 : 1
-            let eff = active * (1 - sw.oversight) * Swarms.autonomyOutput[sw.autonomy] * sandbag
+            let autoIdx = clamp(sw.autonomy, 0, Swarms.autonomyOutput.count - 1)
+            let eff = active * (1 - sw.oversight) * Swarms.autonomyOutput[autoIdx] * sandbag
             let edge = domainEdge(m, o.kind, s)
             let fit = AgentOrgs.fit(skill: Swarms.fit(m, o.kind), domain: domainFit(edge: edge))
             let q = general * fit * sw.experience
@@ -235,7 +236,8 @@ enum AgentOrgs {
             guard let m = s.models.first(where: { $0.id == sw.modelID }), !m.retired else { continue }
             let active = min(Double(sw.agents), Swarms.capacityAgents(m, accelID: sw.accelID, chips: sw.chips, s, b))
             let sandbag = sw.alignment < 50 ? 0.5 + sw.alignment / 100 : 1
-            let eff = active * (1 - sw.oversight) * Swarms.autonomyOutput[sw.autonomy] * sandbag
+            let autoIdx = clamp(sw.autonomy, 0, Swarms.autonomyOutput.count - 1)
+            let eff = active * (1 - sw.oversight) * Swarms.autonomyOutput[autoIdx] * sandbag
             out.effective += eff
             out.qualitySum += eff * Swarms.quality(m, s, b, mission: kind) * sw.experience
             out.teams += 1
@@ -273,8 +275,8 @@ enum AgentOrgs {
             working += e.working
         }
         let soloBase = solo.qualitySum
-        let total = base.values.reduce(0, +) + soloBase
-        guard working >= 1, total > 0 else { return (evals, 0) }
+        let total = live.reduce(0.0) { $0 + (base[$1] ?? 0) } + soloBase
+        guard working >= 1, total > 0, total.isFinite else { return (evals, 0) }
         let pre = total / working * pow(working, alpha) * (1 - overhead)
         // What ten times the agents would do: a lower exponent, more overhead, deeper hand-offs.
         let orgE = live.reduce(0) { $0 + evals[$1].effective }
@@ -283,8 +285,9 @@ enum AgentOrgs {
         let depth10 = AgentOrgs.depth(effective: E * 10)
         let qNow = quality(errorRate: min(0.6, epsAvg + coordErr), caught: kAvg, depth: depth, baseline: epsAvg)
         let q10 = quality(errorRate: min(0.6, epsAvg + coordinationError(depth: depth10)), caught: kAvg, depth: depth10, baseline: epsAvg)
-        let tenfold = pow(10 * working, poolAlpha(coord, supervision: sigma, effective: E * 10)) / pow(working, alpha)
+        let rawTenfold = pow(10 * working, poolAlpha(coord, supervision: sigma, effective: E * 10)) / pow(working, alpha)
             * (1 - poolOverhead(teams: teams, parts: parts, effective: E * 10, supervision: sigma)) / max(0.01, 1 - overhead) * q10 / max(1e-9, qNow)
+        let tenfold = rawTenfold.isFinite ? max(0, rawTenfold) : 0
         for i in evals.indices {
             evals[i].depth = depth
             evals[i].alpha = alpha
@@ -311,7 +314,8 @@ enum AgentOrgs {
     /// 3.9: the scaling exponent of a pooled effort: coordination (research, traits) and supervision, less 0.025 per
     /// tenfold beyond ten thousand agents.
     static func poolAlpha(_ coordination: Double, supervision: Double, effective: Double) -> Double {
-        min(0.98, coordination + 0.02 * supervision) - 0.025 * max(0, log10(max(1, effective) / 1e4))
+        let a = min(0.98, coordination + 0.02 * clamp(supervision, 0, 1)) - 0.025 * max(0, log10(max(1, effective) / 1e4))
+        return a.isFinite ? max(0.2, a) : 0.78
     }
 
     static func poolOverhead(teams: Int, parts: Int, effective: Double, supervision: Double) -> Double {
@@ -452,13 +456,13 @@ enum AgentOrgs {
             }
         }
         var levels: [String: Double] = [:]
-        for (k, w) in wByKey { levels[k] = level(w, full: fullByKey[k] ?? 1e5) }
+        for k in wByKey.keys.sorted() { levels[k] = level(wByKey[k] ?? 0, full: fullByKey[k] ?? 1e5) }
         s.orgLevels = levels
         // Discovery institutes running autonomous experiments pull every running moonshot's finish date in.
         let pull = level(s, .discovery, 1) * 0.5
         if pull > 0 {
             for i in s.moonshots.indices where s.moonshots[i].status == .running {
-                if let end = s.moonshots[i].ends, end > s.date { s.moonshots[i].ends = end.addingTimeInterval(-pull * 86_400) }
+                if let end = s.moonshots[i].ends, end > s.date { s.moonshots[i].ends = max(s.date, end.addingTimeInterval(-pull * 86_400)) }
             }
         }
         goalsDaily(&s)
@@ -513,7 +517,7 @@ enum AgentOrgs {
     /// An organisation's teams drift less: supervisors and verification catch misbehaviour early.
     static func driftFactor(_ sw: AgentSwarm, _ s: GameState) -> Double {
         guard let oid = sw.orgID, let o = s.orgs.first(where: { $0.id == oid }) else { return 1 }
-        return (1 - 0.3 * o.supervision) * (1 - 0.5 * clamp(o.verification, 0, 0.5))
+        return (1 - 0.3 * clamp(o.supervision, 0, 1)) * (1 - 0.5 * clamp(o.verification, 0, 0.5))
     }
 
     // MARK: Objectives (3.9)
@@ -673,7 +677,8 @@ enum AgentOrgs {
         func extra(_ i: Int, _ text: String) -> String { level(s, kind, i) > 0.005 ? " · " + text : "" }
         switch kind {
         case .research:
-            return "\(Fmt.count(s.swarmRPToday)) RP/day from agents · \(s.orgTechniques) technique\(s.orgTechniques == 1 ? "" : "s") (+\(Fmt.trim(mfuBonus(s) * 100, 1)) MFU points)"
+            let mfuNote = level(s, .trainingOps, 1) > 0.005 ? "total +\(Fmt.trim(mfuBonus(s) * 100, 1)) MFU pts" : "+\(Fmt.trim(mfuBonus(s) * 100, 1)) MFU pts"
+            return "\(Fmt.count(s.swarmRPToday)) RP/day from agents · \(s.orgTechniques) technique\(s.orgTechniques == 1 ? "" : "s") (\(mfuNote))"
                 + extra(2, "up to \(techniqueCap(s)) techniques")
         case .xeno: return "\(Fmt.trim(s.xenoInsightToday, 1)) insight/day"
         case .trainingOps: return "Ops level \(p(s.swarmOps))" + extra(1, "kernels +\(Fmt.trim(2 * level(s, .trainingOps, 1), 1)) MFU points")
@@ -688,7 +693,8 @@ enum AgentOrgs {
             return "Product lines \(p(1 - productServingFactor(s))) cheaper to serve · quality +\(Fmt.trim(2 * level(s, .software, 1), 1))"
                 + extra(2, "chip software maturing +\(Fmt.trim(0.8 * compilerLevel(s), 2))/yr")
         case .discovery:
-            return "Moonshot odds +\(p(moonshotOdds(s))) · moonshots \(Fmt.trim(1 + 0.5 * level(s, .discovery, 1), 2))× faster" + extra(2, "science labs \(Fmt.trim(scienceBoost(s), 2))× faster")
+            let sci = scienceBoost(s)
+            return "Moonshot odds +\(p(moonshotOdds(s))) · moonshots \(Fmt.trim(1 + 0.5 * level(s, .discovery, 1), 2))× faster" + (sci > 1.005 ? " · science labs \(Fmt.trim(sci, 2))× faster" : "")
         case .infrastructure:
             return "Outages \(p(1 - outageFactor(s))) rarer · power bill −\(p(1 - powerFactor(s)))" + extra(2, "builds −\(p(1 - buildFactor(s)))")
         case .robotics:

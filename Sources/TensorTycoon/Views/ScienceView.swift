@@ -9,6 +9,7 @@ struct ScienceView: View {
 
     enum SciTab: String, CaseIterable, Identifiable {
         case labs = "Labs & Projects"
+        case catalogue = "Catalogue"
         case discoveries = "Discoveries & IP"
         case field = "Rivals & History"
         var id: String { rawValue }
@@ -22,15 +23,26 @@ struct ScienceView: View {
         Page(title: "Science Labs",
              subtitle: "Build laboratories, staff them and run real research: hypothesis to commercialisation, ten stages that can fail. Discoveries lower your costs, sharpen your models, open product lines and feed moonshots.", screen: .science) {
             KPIRow {
-                StatTile(title: "Laboratories", value: "\(sc.labs.count)", detail: sc.labs.isEmpty ? "None yet" : "\(sc.labs.reduce(0) { $0 + $1.staff }) scientists",
+                StatTile(title: "Laboratories", value: "\(sc.labs.count)", detail: sc.labs.isEmpty ? "None yet" : Fmt.plural(sc.labs.reduce(0) { $0 + $1.staff }, "scientist"),
                          symbol: "building.2.fill", tint: .indigo)
                 StatTile(title: "Projects running", value: "\(running.count)", detail: "\(sc.projects.filter { $0.status == .done }.count) commercialised",
                          symbol: "flask.fill", tint: .teal)
-                StatTile(title: "Discoveries", value: "\(sc.discoveries.count)", detail: pending.isEmpty ? "\(sc.patents.count) patents" : "\(pending.count) awaiting a decision",
+                StatTile(title: "Discoveries", value: "\(sc.discoveries.count)", detail: pending.isEmpty ? Fmt.plural(sc.patents.count, "patent") : "\(Fmt.plural(pending.count, "discovery", "discoveries")) awaiting a decision",
                          symbol: "sparkles", tint: .purple)
                 StatTile(title: "Last month", value: Fmt.money(sc.lastIncome - sc.lastCost),
                          detail: "\(Fmt.money(sc.lastCost)) costs · \(Fmt.money(sc.lastIncome)) licences and spin-outs", symbol: "dollarsign.circle.fill",
                          tint: sc.lastIncome >= sc.lastCost ? Tone.good.color : Tone.warning.color)
+            }
+            if let trait = Self.scienceTraitSummary(s) {
+                HStack(spacing: 8) {
+                    Pill(text: trait.label, color: trait.positive ? Color.indigo : Color.orange, symbol: "atom")
+                        .help(trait.help)
+                        .accessibilityLabel("\(trait.label). \(trait.help)")
+                    Text(trait.note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
             }
             if !pending.isEmpty {
                 LazyVStack(alignment: .leading, spacing: 18) {
@@ -82,6 +94,9 @@ struct ScienceView: View {
                         }
                     }
                 }
+            case .catalogue:
+                ScienceCatalogueCard(state: s)
+                MoonshotRoadmapCard(state: s)
             case .discoveries:
                 if !sc.discoveries.isEmpty {
                     Card {
@@ -108,6 +123,34 @@ struct ScienceView: View {
     static func pendingLine(_ s: GameState, _ d: SciDiscovery) -> String {
         let options = Science.offered(s, d).map { $0.label.lowercased() }.joined(separator: ", ")
         return "The report is in: " + options + ". If you don't decide, it's patented."
+    }
+
+    static func yearLabel(_ y: Double) -> String {
+        let whole = Int(y)
+        if abs(y - y.rounded()) < 0.02 { return "\(Int(y.rounded()))" }
+        let month = max(1, min(12, Int(((y - floor(y)) * 12).rounded()) + 1))
+        return GameCalendar.date(whole, month, 1).gameMonth
+    }
+
+    static func staffLabel(_ count: Int, _ def: LabDef) -> String {
+        let title = def.staffTitle
+        let singular = title.hasSuffix("s") ? String(title.dropLast()) : title
+        return Fmt.plural(count, singular, title)
+    }
+
+    static func scienceTraitSummary(_ s: GameState) -> (label: String, note: String, help: String, positive: Bool)? {
+        let raw = s.traits.science
+        guard raw.isFinite, abs(raw) > 0.005 else { return nil }
+        let sci = Science.scienceTraitBonus(s)
+        let speedMult = max(0.5, 1 + sci)
+        let oddsPts = clamp(sci * 0.08, -0.05, 0.08) * 100
+        let researchMult = max(0.1, 1 + raw)
+        let sign = sci >= 0 ? "+" : "−"
+        let oddsText = "\(oddsPts >= 0 ? "+" : "−")\(Fmt.trim(abs(oddsPts), 1)) pts"
+        let label = "Science modifier \(sign)\(Fmt.pct(abs(sci), decimals: 0))"
+        let note = "Lab speed ×\(Fmt.trim(speedMult, 2)) · stage odds \(oddsText) · AI-for-Science RP ×\(Fmt.trim(researchMult, 2))"
+        let help = "From your doctrine, founder background, culture perks and synergies. Scales lab stage speed by ×\(Fmt.trim(speedMult, 2)) (floor 0.5×), shifts every stage's odds by \(oddsText) (clamped to −5 to +8 pts), and scales AI-for-Science research speed by ×\(Fmt.trim(researchMult, 2))."
+        return (label, note, help, sci >= 0)
     }
 }
 
@@ -154,7 +197,7 @@ private struct TechnologiesCard: View {
     static func needsLine(_ project: String) -> String {
         guard let d = ScienceCatalog.projectByID[project] else { return "Opens with a discovery." }
         var t = "Opens with: " + d.headline + " (" + ScienceCatalog.field(d.field).name
-        t += ", from \(Int(d.year)), "
+        t += ", from \(ScienceView.yearLabel(d.year)), "
         t += d.speculative ? "speculative)." : "grounded)."
         return t
     }
@@ -222,14 +265,17 @@ private struct LabCard: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Equipment level \(lab.equipment) of \(Science.maxEquipment)").font(.caption).foregroundStyle(.secondary)
                         Meter(value: Double(lab.equipment) / Double(Science.maxEquipment), tint: .teal, height: 7)
+                            .accessibilityLabel("Equipment level \(lab.equipment) of \(Science.maxEquipment)")
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("\(lab.staff) \(def.staffTitle) · skill \(Int(lab.skill.rounded()))").font(.caption).foregroundStyle(.secondary)
+                        Text("\(ScienceView.staffLabel(lab.staff, def)) · skill \(Int(lab.skill.rounded()))").font(.caption).foregroundStyle(.secondary)
                         Meter(value: lab.skill / 100, tint: .purple, height: 7)
+                            .accessibilityLabel("Staff skill \(Int(lab.skill.rounded())) out of 100")
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Projects \(active.count) of \(cap)").font(.caption).foregroundStyle(.secondary)
                         Meter(value: Double(active.count) / Double(max(1, cap)), tint: .indigo, height: 7)
+                            .accessibilityLabel("Active projects \(active.count) of \(cap)")
                     }
                 }
                 SpecRow(label: "Running cost", value: "\(Fmt.money(Science.facilityMonth(lab, s)))/mo facility + \(Fmt.money(Science.staffMonth(lab, s)))/mo staff")
@@ -241,10 +287,11 @@ private struct LabCard: View {
                 let hire = max(0, min(4, Science.staffCap(lab) - lab.staff))
                 let need = Int(Science.staffPerProject) * active.count
                 HStack {
-                    Button(hire == 0 ? "Lab is full (\(lab.staff) people)" : "Hire \(hire) (\(Fmt.money(Double(hire) * salary * 0.15)))") {
-                        store.act("Hired \(hire) \(def.staffTitle)") { $0.hireScientists(lab.id, hire) }
+                    Button(hire == 0 ? "Lab is full (\(Fmt.int(lab.staff)) people)" : "Hire \(hire) (\(Fmt.money(Double(hire) * salary * 0.15)))") {
+                        store.act("Hired \(ScienceView.staffLabel(hire, def))") { $0.hireScientists(lab.id, hire) }
                     }
                     .disabled(hire == 0)
+                    .help(hire == 0 ? "Upgrade equipment or close another slot to make room." : "Recruiting costs 15% of each scientist's annual salary.")
                     Button("Let 2 go (\(Fmt.money(2 * salary / 4)))") { confirmRelease = true }
                         .disabled(lab.staff < 2)
                         .help("Severance is three months' pay each.")
@@ -254,7 +301,7 @@ private struct LabCard: View {
                         } message: {
                             Text("Severance is \(Fmt.money(2 * salary / 4)). "
                                  + (lab.staff - 2 < need
-                                    ? "\(lab.staff - 2) left for \(active.count) running project\(active.count == 1 ? "" : "s"): full speed needs \(need), so every stage runs slower (down to a fifth of the speed with nobody)."
+                                    ? "\(lab.staff - 2) left for \(Fmt.plural(active.count, "running project")): full speed needs \(need), so every stage runs slower (down to a fifth of the speed with nobody)."
                                     : "\(lab.staff - 2) left, still enough for full speed on what's running."))
                         }
                     if lab.equipment < Science.maxEquipment && lab.upgradeReady == nil {
@@ -322,8 +369,12 @@ private struct StartProjectList: View {
                                 HStack(spacing: 6) {
                                     Text(d.name).font(.callout.weight(.medium))
                                     Pill(text: f.name, color: .secondary)
-                                    Pill(text: d.speculative ? "Speculative" : "Grounded", color: d.speculative ? .orange : .green)
-                                    if !lab.def.primary.contains(d.field) { Pill("Lab less suited", tone: .warning) }
+                                    Pill(text: ScienceView.yearLabel(d.year), color: .secondary)
+                                    Pill(text: d.speculative ? "Speculative" : "Grounded", color: d.speculative ? Color.orange : Color.green)
+                                    if !lab.def.primary.contains(d.field) {
+                                        Pill("Lab less suited", tone: .warning)
+                                            .help("−4 pts stage odds compared with a primary lab for \(f.name.lowercased()).")
+                                    }
                                     if d.year > s.year { Pill(text: "Opened early by your discoveries", color: .purple, symbol: "lock.open.fill") }
                                     if let u = ScienceCatalog.unlock(d.id) { Pill(text: "Unlocks: \(u.title)", color: .indigo, symbol: "sparkles") }
                                 }
@@ -442,7 +493,8 @@ private struct ProjectCard: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(d.name).font(.headline)
-                            Pill(text: d.speculative ? "Speculative" : "Grounded", color: d.speculative ? .orange : .green)
+                            Pill(text: ScienceView.yearLabel(d.year), color: .secondary)
+                            Pill(text: d.speculative ? "Speculative" : "Grounded", color: d.speculative ? Color.orange : Color.green)
                             if !p.scooped.isEmpty { Pill(text: "Scooped by \(Science.labName(s, p.scooped))", color: .red, symbol: "exclamationmark.triangle.fill") }
                         }
                         Text("\(f.name) · \(p.labName(s)) · since \(p.started.gameShort) · \(Fmt.money(p.spent)) spent").font(.caption).foregroundStyle(.secondary)
@@ -456,9 +508,10 @@ private struct ProjectCard: View {
                 ScienceStageStrip(project: p)
                 HStack(alignment: .top, spacing: 16) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("\(Science.stageName(st, d.field)) · attempt \(p.attempts + 1)").font(.subheadline.weight(.semibold))
+                        Text("\(Science.stageName(st, d.field)) · attempt \(p.attempts + 1) of \(Science.maxReruns + 1)").font(.subheadline.weight(.semibold))
                         Text(ScienceCatalog.stage(st).blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         Meter(value: p.progress / max(1, days), tint: .blue, height: 6)
+                            .accessibilityLabel("\(Science.stageName(st, d.field)) progress")
                         // 3.9: a rerun is charged at 70% of the stage, and the last attempt has none after it.
                         Text("Day \(Int(p.progress)) of about \(Int(days.rounded())) · "
                              + (p.attempts < Science.maxReruns ? "a rerun would cost \(Fmt.money(Science.stageCost(p, st, s) * 0.7))" : "last attempt: a failure ends the project here"))
@@ -473,6 +526,7 @@ private struct ProjectCard: View {
                                 Text("\(part.1 >= 0 ? "+" : "−")\(Int(abs(part.1 * 100).rounded()))").font(.caption2.monospacedDigit())
                                     .foregroundStyle(part.0 == "Base odds" ? Color.primary : (part.1 >= 0 ? Color.green : Color.orange))
                             }
+                            .help(part.0 == "Science doctrine & talent" ? (ScienceView.scienceTraitSummary(s)?.help ?? "") : "")
                         }
                     }
                     .frame(width: 260)
@@ -501,7 +555,7 @@ private struct ProjectCard: View {
                 .font(.caption)
                 .controlSize(.small)
                 if !p.log.isEmpty {
-                    DisclosureGroup("Timeline (\(p.log.count) attempts)") {
+                    DisclosureGroup("Timeline (\(Fmt.plural(p.log.count, "attempt")))") {
                         LazyVStack(alignment: .leading, spacing: 4) {
                             ForEach(Array(p.log.enumerated()), id: \.offset) { _, l in TimelineRow(entry: l, field: d.field) }
                         }
@@ -520,7 +574,7 @@ private struct TimelineRow: View {
         let st = SciStage(rawValue: entry.stage) ?? .hypothesis
         HStack {
             Image(systemName: entry.outcome == "passed" ? "checkmark.circle.fill" : (entry.outcome == "rerun" ? "arrow.counterclockwise.circle.fill" : "xmark.octagon.fill"))
-                .foregroundStyle(entry.outcome == "passed" ? .green : (entry.outcome == "rerun" ? .orange : .red))
+                .foregroundStyle(entry.outcome == "passed" ? Color.green : (entry.outcome == "rerun" ? Color.orange : Color.red))
             Text(Science.stageName(st, field)).font(.caption)
             Spacer()
             Text("\(Int((entry.odds * 100).rounded()))% odds · \(entry.days) days · \(entry.outcome)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
@@ -539,11 +593,11 @@ private struct ProjectRow: View {
         VStack(alignment: .leading, spacing: 4) {
         HStack {
             Image(systemName: p.status == .done ? "checkmark.seal.fill" : (p.status == .stalled ? "pause.circle.fill" : "xmark.circle.fill"))
-                .foregroundStyle(p.status == .done ? .green : (p.status == .stalled ? .orange : .secondary))
+                .foregroundStyle(p.status == .done ? Color.green : (p.status == .stalled ? Color.orange : Color.secondary))
             Text(p.projectDef?.name ?? p.def).font(.callout)
             Text(p.status.label).font(.caption).foregroundStyle(.secondary)
             Spacer()
-            Text("\(p.log.filter { $0.outcome == "rerun" }.count) reruns · \(Fmt.money(p.spent))").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Text("\(Fmt.plural(p.log.filter { $0.outcome == "rerun" }.count, "rerun")) · \(Fmt.money(p.spent))").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Text("\(p.started.gameShort) → \(p.ended?.gameShort ?? "…")").font(.caption2).foregroundStyle(.tertiary)
         }
         if p.status == .stalled, let d = p.projectDef {
@@ -644,7 +698,7 @@ struct DiscoveryReportSheet: View {
                     if let c = d.sciChoice {
                         Label("You chose: \(c.label)\(d.choiceDate.map { " (\($0.gameShort))" } ?? "")", systemImage: c.symbol).font(.headline)
                         if let p = s.science.patents.first(where: { $0.discovery == d.id }) {
-                            Text("Patent: \(p.licensees) licensees · \(Fmt.money(p.lastMonth)) last month · \(Fmt.money(p.lifetime)) so far\(p.designedAround ? " · designed around" : "")")
+                            Text("Patent: \(Fmt.plural(p.licensees, "licensee")) · \(Fmt.money(p.lastMonth)) last month · \(Fmt.money(p.lifetime)) so far\(p.designedAround ? " · designed around" : "")")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                     } else {
@@ -709,7 +763,7 @@ private struct IPPortfolioCard: View {
         let sc = s.science
         Card {
             CardHeader("IP portfolio", symbol: "doc.badge.gearshape",
-                       subtitle: "\(sc.patents.count) patents · \(Fmt.money(sc.licensing)) licence income so far · \(Fmt.money(sc.spinoutCash)) from spin-outs")
+                       subtitle: "\(Fmt.plural(sc.patents.count, "patent")) · \(Fmt.money(sc.licensing)) licence income so far · \(Fmt.money(sc.spinoutCash)) from spin-outs")
             if sc.patents.isEmpty {
                 Text("No patents yet. Patent a discovery to license it: modest, steady income that grows if the work is commercialised.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -720,7 +774,7 @@ private struct IPPortfolioCard: View {
                             Image(systemName: ScienceCatalog.field(p.field).symbol).foregroundStyle(.indigo).frame(width: 22)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(p.title).font(.callout)
-                                Text("Filed \(p.filed.gameShort) · expires \(p.expires.gameShort) · \(p.licensees) licensees\(p.designedAround ? " · rivals designed around it" : "")")
+                                Text("Filed \(p.filed.gameShort) · expires \(p.expires.gameShort) · \(Fmt.plural(p.licensees, "licensee"))\(p.designedAround ? " · rivals designed around it" : "")")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -743,20 +797,25 @@ private struct RivalScienceCard: View {
         Card {
             CardHeader("Rival science labs", symbol: "binoculars.fill",
                        subtitle: "Some rivals run science arms of their own. Now and then one beats you to a result: that's a scoop.")
-            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
-                ForEach(alive, id: \.lab) { r in
-                    let results = resultsByLab[r.lab] ?? []
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(r.arm).font(.callout.weight(.medium))
-                            Text(r.fields.map { ScienceCatalog.field($0).name }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Text("\(results.count) result\(results.count == 1 ? "" : "s")").font(.caption.monospacedDigit())
-                            if let last = results.first, let d = ScienceCatalog.projectByID[last.def] {
-                                Text("\(d.headline) · \(last.date.gameShort)\(last.scoopedYou ? " · scooped you" : "")").font(.caption2)
-                                    .foregroundStyle(last.scoopedYou ? .orange : .secondary)
+            if alive.isEmpty {
+                EmptyStateView(symbol: "binoculars", title: "No rival science labs active",
+                               message: "None of the surviving rivals run a dedicated science arm.", compact: true)
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(alive, id: \.lab) { r in
+                        let results = resultsByLab[r.lab] ?? []
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(r.arm).font(.callout.weight(.medium))
+                                Text(r.fields.map { ScienceCatalog.field($0).name }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(Fmt.plural(results.count, "result")).font(.caption.monospacedDigit())
+                                if let last = results.first, let d = ScienceCatalog.projectByID[last.def] {
+                                    Text("\(d.headline) · \(last.date.gameShort)\(last.scoopedYou ? " · scooped you" : "")").font(.caption2)
+                                        .foregroundStyle(last.scoopedYou ? Color.orange : Color.secondary)
+                                }
                             }
                         }
                     }
@@ -953,6 +1012,147 @@ struct CompanyHistoryCard: View {
     }
 }
 
+// MARK: - Catalogue (all science projects & moonshots)
+
+private struct ScienceCatalogueCard: View {
+    let state: GameState
+    @State private var fieldFilter: SciField? = nil
+
+    var body: some View {
+        let s = state
+        let all = ScienceCatalog.projects
+        let grounded = all.filter { !$0.speculative }.count
+        let speculative = all.count - grounded
+        let shown = all.filter { fieldFilter == nil || $0.field == fieldFilter }
+            .sorted { ($0.year, $0.field.rawValue, $0.name) < ($1.year, $1.field.rawValue, $1.name) }
+        Card {
+            CardHeader(title: "Science project catalogue", symbol: "books.vertical.fill",
+                       subtitle: "\(Fmt.plural(all.count, "project")) across \(Fmt.plural(ScienceCatalog.fields.count, "field")) · \(grounded) grounded, \(speculative) speculative") {
+                Picker("Field", selection: $fieldFilter) {
+                    Text("All fields").tag(SciField?.none)
+                    ForEach(ScienceCatalog.fields) { f in Text(f.name).tag(SciField?.some(f.field)) }
+                }
+                .frame(width: 210)
+                .labelsHidden()
+                .accessibilityLabel("Filter science projects by field")
+            }
+            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                ForEach(shown) { d in
+                    let f = ScienceCatalog.field(d.field)
+                    let status = projectStatus(d, s)
+                    let primaryLabs = ScienceCatalog.labs.filter { $0.primary.contains(d.field) }.map(\.name)
+                    let early = d.year > s.year && Science.openedEarly(d.id, s)
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: f.symbol).foregroundStyle(Color.accentColor).frame(width: 22)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(d.name).font(.callout.weight(.semibold))
+                                Spacer(minLength: 0)
+                                Pill(status.label, tone: status.tone)
+                            }
+                            HStack(spacing: 6) {
+                                Pill(text: f.name, color: .secondary)
+                                Pill(text: early ? "Opened early" : "From \(ScienceView.yearLabel(d.year))",
+                                     color: early ? Color.purple : (d.year <= s.year ? Color.blue : Color.secondary),
+                                     symbol: early ? "lock.open.fill" : "calendar")
+                                Pill(text: d.speculative ? "Speculative" : "Grounded",
+                                     color: d.speculative ? Color.orange : Color.green)
+                                if let u = ScienceCatalog.unlock(d.id) {
+                                    Pill(text: "Unlocks: \(u.title)", color: .indigo, symbol: "sparkles")
+                                }
+                            }
+                            Text(d.pitch).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Text("Primary labs: \(primaryLabs.joined(separator: ", ")) · difficulty \(Int((d.difficulty * 100).rounded()))% · \(d.basis)")
+                                .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func projectStatus(_ d: SciProjectDef, _ s: GameState) -> (label: String, tone: Tone) {
+        if let p = s.science.projects.last(where: { $0.def == d.id }) {
+            switch p.status {
+            case .done: return ("Commercialised", .good)
+            case .running: return ("Running", .info)
+            case .stalled: return ("Stalled", .warning)
+            case .failed:
+                if let wait = Science.retryBlocker(d.id, s) { return ("Retry \(wait.gameShort)", .warning) }
+            case .cancelled:
+                break
+            }
+        }
+        if d.year <= s.year || Science.openedEarly(d.id, s) {
+            return ("Available", .accent)
+        }
+        return (ScienceView.yearLabel(d.year), .neutral)
+    }
+}
+
+private struct MoonshotRoadmapCard: View {
+    let state: GameState
+
+    var body: some View {
+        let s = state
+        let sorted = MoonshotCatalog.all.sorted { ($0.year, $0.name) < ($1.year, $1.name) }
+        let succeeded = s.moonshots.filter { $0.status == .succeeded }.count
+        Card {
+            CardHeader("Moonshots", symbol: "moon.stars.fill",
+                       subtitle: "\(Fmt.plural(sorted.count, "grand challenge")) from 2028 · \(succeeded) completed · offered in your inbox once you meet year and research prerequisites")
+            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                ForEach(sorted) { m in
+                    let hasPrereq = s.researched.contains(m.prereq)
+                    let prereqName = ResearchCatalog.byID[m.prereq]?.name ?? m.prereq
+                    let active = s.moonshots.first { $0.id == m.id }
+                    let badge = moonshotBadge(m, active: active, hasPrereq: hasPrereq, s: s)
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: m.symbol).foregroundStyle(Color.teal).frame(width: 22)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(m.name).font(.callout.weight(.semibold))
+                                Spacer(minLength: 0)
+                                Pill(badge.label, tone: badge.tone)
+                            }
+                            HStack(spacing: 6) {
+                                Pill(text: m.field, color: .secondary)
+                                Pill(text: "From \(ScienceView.yearLabel(m.year))", color: m.year <= s.year ? Color.teal : Color.secondary, symbol: "calendar")
+                                Pill(text: prereqName, color: hasPrereq ? Color.green : Color.orange,
+                                     symbol: hasPrereq ? "checkmark.circle.fill" : "lock.fill")
+                                    .help(hasPrereq ? "Prerequisite researched: \(prereqName)." : "Requires research: \(prereqName).")
+                                if m.minSafety > 0 {
+                                    Pill(text: "Safety \(Int(m.minSafety))+", color: s.safetyScore >= m.minSafety ? Color.green : Color.orange, symbol: "shield.lefthalf.filled")
+                                        .help("Odds fall if your safety score is below \(Int(m.minSafety)).")
+                                }
+                            }
+                            Text(m.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Text("If it works: \(m.reward) · \(Fmt.plural(m.months, "month")) · \(Int((m.researchShare * 100).rounded()))% RP · est. \(Fmt.money(Moonshots.cost(m, s)))")
+                                .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func moonshotBadge(_ m: MoonshotDef, active: Moonshot?, hasPrereq: Bool, s: GameState) -> (label: String, tone: Tone) {
+        if let active {
+            switch active.status {
+            case .offered: return ("Offered", .accent)
+            case .running: return ("Running", .info)
+            case .succeeded: return ("Succeeded", .good)
+            case .failed: return ("Failed", .bad)
+            case .declined: return ("Declined", .neutral)
+            case .rival: return ("Claimed by rival", .warning)
+            }
+        }
+        if m.year <= s.year && hasPrereq { return ("Eligible", .accent) }
+        return (hasPrereq ? ScienceView.yearLabel(m.year) : "Locked", .neutral)
+    }
+}
+
 // MARK: - Dashboard
 
 /// A compact science summary for the dashboard (labs, running projects, the next stage to land, pending reports).
@@ -966,11 +1166,11 @@ struct ScienceDashboardCard: View {
         let running = sc.projects.filter { $0.status == .running }
         let pending = Science.pending(s)
         Card {
-            CardHeader(title: "Science labs", symbol: "testtube.2", subtitle: sc.labs.isEmpty ? "No labs yet" : "\(sc.labs.count) labs · \(running.count) projects · \(sc.discoveries.count) discoveries") {
+            CardHeader(title: "Science labs", symbol: "testtube.2", subtitle: sc.labs.isEmpty ? "No labs yet" : "\(Fmt.plural(sc.labs.count, "lab")) · \(Fmt.plural(running.count, "project")) · \(Fmt.plural(sc.discoveries.count, "discovery", "discoveries"))") {
                 Button("Open") { store.open(.science) }.buttonStyle(.link)
             }
             if !pending.isEmpty {
-                Label("\(pending.count) discovery report\(pending.count == 1 ? "" : "s") waiting for a decision", systemImage: "sparkles")
+                Label("\(Fmt.plural(pending.count, "discovery report")) waiting for a decision", systemImage: "sparkles")
                     .font(.callout).foregroundStyle(.purple)
             }
             ForEach(running.prefix(3)) { p in

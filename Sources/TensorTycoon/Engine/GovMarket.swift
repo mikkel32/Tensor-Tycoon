@@ -16,7 +16,7 @@ enum GovMarket {
     static let yearEndKind = "gov_yearend"
     static let protestKind = "gov_protest"
     /// Open opportunities listed at once, at most.
-    static let maxOpen = 10
+    static let maxOpen = 12
 
     static func roll(_ s: GameState, _ key: String) -> Double { RivalIntel.unit("gm|\(s.govMarket.salt)|\(key)") }
 
@@ -279,10 +279,15 @@ enum GovMarket {
         let c = GameCalendar.components(today)
         let y = s.year
         s.govMarket.opps.removeAll { ($0.status == .open || $0.status == .notice) && $0.sol.closes <= today }
-        for k in GovMarketCatalog.kinds where !k.invite && k.active(y) {
+        var openCount = s.govMarket.opps.filter { $0.status == .open || $0.status == .notice }.count
+        guard openCount < maxOpen else { return }
+        let kinds = GovMarketCatalog.kinds
+        let shift = kinds.isEmpty ? 0 : (c.year * 24 + c.month * 2 + (c.day >= 15 ? 1 : 0)) % kinds.count
+        let rotated = Array(kinds[shift...] + kinds[..<shift])
+        for k in rotated where !k.invite && k.active(y) {
             for id in k.issuers {
                 guard let a = AgencyCatalog.byID[id], blocker(k, a, s) == nil else { continue }
-                guard s.govMarket.opps.filter({ $0.status == .open || $0.status == .notice }).count < maxOpen else { return }
+                guard openCount < maxOpen else { return }
                 guard !s.govMarket.opps.contains(where: { $0.kind == k.id && $0.sol.agency == id && ($0.status == .open || $0.status == .notice) }) else { continue }
                 let f = fiscal(s, agency: a)
                 if f.phase == .lapse || f.phase == .transition { continue }
@@ -303,6 +308,7 @@ enum GovMarket {
                 }
                 let o = make(k, a, &s, key: "\(k.id)|\(id)|\(dayKey(today))", closes: closes)
                 s.govMarket.opps.append(o)
+                openCount += 1
             }
         }
     }
@@ -328,7 +334,9 @@ enum GovMarket {
         for (role, n) in k.staff { staff[role.rawValue, default: 0] += n }
         let share = t?.computeShare ?? 0.3
         let compute = max(8, (est * share / (AdvancedProjects.h100eMonthly(y) * Double(max(1, months))) / 8).rounded() * 8)
-        let topics = GovMarketCatalog.topics[a.id] ?? ["Applied AI research"]
+        let allTopics = GovMarketCatalog.topics[a.id] ?? ["Applied AI research"]
+        let hinted = topicHint(k.id).map { hint in allTopics.filter { $0.localizedCaseInsensitiveContains(hint) } } ?? []
+        let topics = hinted.isEmpty ? allTopics : hinted
         // An agency doesn't post the same topic twice while you're still working on (or just won) the last one.
         let used = Set((s.govMarket.opps + s.govMarket.history.prefix(12)).filter { $0.sol.agency == a.id }.map(\.sol.title))
         let start = min(topics.count - 1, Int(r("topic") * Double(topics.count)))
@@ -570,7 +578,7 @@ enum GovMarket {
         s.govMarket.opps[i] = o
         release(&s, o.lead)
         alert(&s, "sub|\(o.id)", "Proposal submitted: \(o.sol.title)",
-              "\(o.agencyDef?.short ?? "The agency") expects to decide around \(o.decisionDue.gameShort). Odds when it went in: \(Fmt.pct(o.oddsAtSubmit, decimals: 0)).")
+              "\(o.agencyDef?.short ?? "The agency") expects to decide around \(o.decisionDue.gameShort). Odds when it went in: \(Fmt.pct(o.oddsAtSubmit, decimals: 0)). No action needed until the decision.")
     }
 
     // MARK: - Decisions
@@ -609,7 +617,9 @@ enum GovMarket {
         if won {
             o.winner = s.companyName
         } else {
-            let names = GovMarketCatalog.competitors[a.region == .us ? .us : .eu] ?? ["another bidder"]
+            let names = a.region == .uk
+                ? ["Thames Valley Systems", "Camford AI", "Alderney Analytics", "a spin-out from Oxford", "Islington Labs"]
+                : (GovMarketCatalog.competitors[a.region == .us ? .us : .eu] ?? ["another bidder"])
             o.winner = names[min(names.count - 1, Int(roll(s, "winner|\(o.id)") * Double(names.count)))]
             // Bigger prototype and task-order lots sometimes go to a rival lab you know.
             let labs = s.competitors.filter { $0.alive && AdvancedProjects.labRegion($0.id) == a.region }.map(\.id).sorted()
@@ -628,7 +638,7 @@ enum GovMarket {
                 s.govMarket.opps[i].protestDue = GameCalendar.addDays(s.date, 100)
                 Sim.news(&s, "\(a.short) picks you for \(o.sol.title) — and a loser protests",
                          "\(a.name) chose your proposal (odds were \(Fmt.pct(od.p, decimals: 0))), but a losing bidder has filed a bid protest. Work can't start until it's decided, within 100 days. Most protests are denied.",
-                         .company, image: GovMarketCatalog.templates.first?.image, important: true, good: true)
+                         .company, image: o.sol.templateDef?.image ?? GovMarketCatalog.templates.first?.image, important: true, good: true)
                 return
             }
             award(&s, i)
@@ -827,9 +837,9 @@ enum GovMarket {
             o.baseRate = k.baseRate
             s.govMarket.opps.append(o)
             Sim.news(&s, "\(a.short) invites you to propose \(k.title(s.year).lowercased())",
-                     "After \(p.sol.title), \(a.name) asks for a proposal worth up to \(Fmt.money(o.sol.ceiling)). Invitation-only; it closes \(o.sol.closes.gameShort).",
+                     "After \(p.sol.title), \(a.name) asks for a proposal worth up to \(Fmt.money(o.sol.ceiling)). Invitation-only; submit on the Gov Contracts page before \(o.sol.closes.gameShort).",
                      .company, important: true, good: true)
-            alert(&s, "follow|\(o.id)", "Invitation: \(k.title(s.year))", "\(a.short) wants a proposal by \(o.sol.closes.gameShort) — up to \(Fmt.money(o.sol.ceiling)).", celebrate: true)
+            alert(&s, "follow|\(o.id)", "Invitation: \(k.title(s.year))", "\(a.short) wants a proposal on the Gov Contracts page by \(o.sol.closes.gameShort) — up to \(Fmt.money(o.sol.ceiling)).", celebrate: true)
         }
     }
 
@@ -852,7 +862,7 @@ enum GovMarket {
         let topics = GovMarketCatalog.topics[a.id] ?? ["Applied AI support"]
         let topic = topics[min(topics.count - 1, Int(roll(s, "yetopic|\(a.id)|\(y)") * Double(topics.count)))]
         Events.addDecision(&s, kind: yearEndKind, title: "Year-end order from \(a.short): \(Fmt.money(value))",
-                           body: "\(a.name) has money that expires \(cal == "us" ? "on 30 September" : "at the end of December") and a programme manager who knows your work. A sole-source order, no competition: \"\(topic)\", \(months) months, fixed price. It needs two people from your team.",
+                           body: "\(a.name) has money that expires \(cal == "us" ? "on 30 September" : "at the end of December") and a programme manager who knows your work. A sole-source order, no competition: \"\(topic)\", \(months) months, fixed price. It needs 1 ML engineer and 1 data specialist from your team.",
                            image: cal == "us" ? "gov_capitol" : homeImage(s),
                            options: [DecisionOption(label: "Decline", detail: "Keep the team on your own work."),
                                      DecisionOption(label: "Take the order", detail: "\(Fmt.money(value)), \(months) months. Runs as a programme on Advanced Projects: staff it within 4 months.")],
@@ -882,12 +892,18 @@ enum GovMarket {
             guard home || s.govMarket.engaged else { continue }
             let (title, body): (String, String)
             switch (f.phase, cal) {
-            case (.continuing, _):
+            case (.continuing, "us"):
                 title = "Congress passes a continuing resolution"
                 body = "\(f.fyLabel) starts without full-year appropriations. Agencies keep spending at last year's rate, but new programmes can't start: awards that count as new starts wait. \(untilText(f, s).prefix(1).uppercased() + untilText(f, s).dropFirst())."
-            case (.lapse, _):
+            case (.continuing, _):
+                title = "\(calendarName(cal)) enters a continuing resolution"
+                body = "\(f.fyLabel) continues at last year's spending rate while lawmakers finish the budget; new starts wait. \(untilText(f, s).prefix(1).uppercased() + untilText(f, s).dropFirst())."
+            case (.lapse, "us"):
                 title = "US government shuts down"
                 body = "Appropriations lapsed. Agencies send staff home, contracting officers stop awarding and contractors get stop-work orders: anything funded by an affected agency stops billing until it ends."
+            case (.lapse, _):
+                title = "\(calendarName(cal)) appropriations lapse"
+                body = "New awards and affected contractor billing pause until funding is restored."
             case (.provisional, _):
                 title = "\(calendarName(cal)) starts the year without a budget"
                 body = "No budget law was passed in time, so spending continues month by month at last year's level. New programmes and grant decisions wait for the budget."
@@ -908,6 +924,18 @@ enum GovMarket {
     static func alert(_ s: inout GameState, _ key: String, _ title: String, _ body: String, critical: Bool = false, celebrate: Bool = false) {
         guard s.govMarket.engaged else { return }
         Alerts.raise(&s, .advanced, key: "gm|" + key, title: title, body: body, screen: .govContracts, critical: critical, celebrate: celebrate, cooldown: 0)
+    }
+
+    private static func topicHint(_ kindID: String) -> String? {
+        switch kindID {
+        case "med_triage": "medical triage"
+        case "climate_downscale": "climate downscaling"
+        case "transit_routing": "transit routing"
+        case "redteam_open": "red-teaming"
+        case "legislative_index": "legislative document"
+        case "fault_vision": "fault-vision"
+        default: nil
+        }
     }
 
     /// Sidebar badge: an anchor contract short of staff, and won work waiting for a team.

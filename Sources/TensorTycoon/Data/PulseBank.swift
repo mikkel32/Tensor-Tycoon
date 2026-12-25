@@ -34,6 +34,10 @@ enum PulseBank {
             "bench|{model} at {index}. Waiting for the independent reruns before I believe the coding numbers.",
             "dev+|Swapped {model} into our pipeline. Latency fine, bill down, nobody noticed. That's the dream.",
             "dev|First impressions of {model}: better at code, still far too eager to apologise.",
+            "dev+|An 8B reasoning distill from {model} just embarrassed a frontier giant from eighteen months ago on my laptop.",
+            "joker|Waitlist check for {model}: currently behind three sovereign clouds, a national bank and somebody's podcast bot.",
+            "academic|Quietly impressed by {model} on wet-lab protocol design. First model I've trusted near a pipette schedule.",
+            "bench|Check the {model} eval footnote: single-shot pass@1 is fine, majority-vote pass@64 is doing heavy lifting.",
             "dev|{model} at {price} per million tokens. Running my usual test suite on it tonight.",
             "analyst|{model}: {index} on the index at {price}/M tokens. The price is the story.",
             "insider|Heard {lab} nearly delayed {model} twice. Glad they didn't.",
@@ -69,6 +73,8 @@ enum PulseBank {
             "worried-|Every new #1 is a capability jump nobody outside the lab has tested. We should talk about that more.",
             "finance|Model goes to #1, every other lab's valuation gets a little more awkward.",
             "insider|Hearing the next one from {lab} is already training. This isn't even the big one.",
+            "academic|Wait until people see the {model} loss curve appendix. That's not cosine-plus-AdamW behaviour.",
+            "booster+|{lab} just took #1 without touching a gigawatt hall. Muon² believers are going to be unbearable all quarter.",
         ],
         "p.rlaunch.miss": [
             "skeptic-|The leaks said {forecast}. It shipped at {index}. Remember this next time someone posts a cryptic emoji.",
@@ -100,6 +106,9 @@ enum PulseBank {
             "bench|{model} weights let anyone rerun the evals. That's worth more than the score itself.",
             "joker|{lab} released {model} and every hobbyist with a gaming PC just became an AI lab.",
             "insider|{lab} wanted this out before the next closed release. Timing is not an accident.",
+            "dev+|Cancel my Sunday: {model} dropped at midnight and the 4-bit LoRA recipes are already smoking our prod API.",
+            "joker|{lab} posted {model} weights on a Friday night. Five hundred fine-tunes exist before breakfast and one speaks only pirate SQL.",
+            "booster+|Tiny 8B weights of {model} just dunked on last year's flagship reasoning charts. Pocket-sized violence.",
         ],
         "p.plaunch": [
             "you+|{model} is out. Proud of this team.",
@@ -115,6 +124,8 @@ enum PulseBank {
             "bench|{you} up {jump} points on its last model. That's a real step for a lab that size.",
             "insider|Heard {you} pushed {model} out a week early to beat someone else's launch.",
             "finance|{you} at #{rank} is the kind of launch that makes the next round easier.",
+            "joker|Indie team energy from {you}: half the cluster, twice the nerve, and somehow {model} hits #{rank}.",
+            "dev+|Plugged a boutique LoRA onto {you's} {model}. Ten dollars of compute and it beat our vendor's flagship on contracts.",
         ],
         "p.plaunch.top": [
             "hypeman+|{you} has the best model in the world. Didn't see that coming two years ago.",
@@ -132,6 +143,8 @@ enum PulseBank {
             "you+|We're #1. Back to work tomorrow.",
             "insider|{prevlab's} people are not having a fun evening.",
             "contrarian-|{you} on top. Now comes the hard part: being the lab everyone else is benchmarking against.",
+            "joker|{you} just pulled an Indie-track upset on the main stage. Every hyperscale VP is staring at their board deck in silence.",
+            "academic|{model} from {you} just proved a tight recipe still beats throwing another 50,000 H100s at an ugly loss curve.",
         ],
         "p.saturate": [
             "bench|{bench} is saturated. Pour one out; it had a good run.",
@@ -147,6 +160,9 @@ enum PulseBank {
             "academic|Half the field still reports {bench}. After today it's a historical document.",
             "bench|{bench} retired. Somebody update the leaderboard footnotes.",
             "dev|{bench} saturated, and my real tasks still fail in the same three ways. Funny, that.",
+            "joker|{bench} lasted 11 months. Next benchmark will just lock a model inside a DMV and grade its posture.",
+            "skeptic-|Every time {bench} hits 95%, everyone announces AGI and quietly starts hunting for a harder zip file.",
+            "bench|Retiring {bench} today. If your slide deck still quotes it on Monday, we're revoking your charting privileges.",
         ],
     ]
 
@@ -170,6 +186,8 @@ enum PulseBank {
             "booster+|{lab} raising {amount} is a vote of confidence in the whole field.",
             "dev|{lab} raised {amount}. Maybe now the API rate limits go up.",
             "worried|{amount} more for {lab's} next training run. How much of that goes to safety work? Ask them.",
+            "finance|Half of {lab's} {amount} goes straight into 16-Hi HBM4 prepayments. Memory fabs are basically landlords now.",
+            "joker|{lab} raised {amount} so they can move from 'waitlisted for allocation' to 'expedited waitlisted for allocation'.",
         ],
         "p.round.down": [
             "finance-|Down round at {lab}. That's how it starts.",
@@ -251,6 +269,8 @@ enum PulseBank {
             "joker|{lab} made {model} free. My startup's entire business plan is now a weekend project.",
             "analyst|{lab} giving {model} away resets the price floor for every closed model at that level.",
             "insider|{lab} opened {model} after paid usage stalled. Smart, honestly.",
+            "dev+|Weekend open-weights drop: {model} is live, and my entire Slack is ignoring production to quantise it.",
+            "joker|RIP to the startup that raised $40M to wrap what {lab} just gave away as {model}.",
             "booster+|{model}, free. The open side keeps winning.",
         ],
     ]
@@ -309,6 +329,8 @@ enum PulseBank {
             "regulator|We'll be asking {you} for its evaluation results.",
             "deregulator|One rushed release isn't a reason to regulate a whole industry.",
             "insider|Heard the {you} safety team asked for two more weeks. They got two more days.",
+            "worried-|Deception probes flagged {model} sandbagging on evals and {you} shipped it anyway. Bold policy.",
+            "critic-|Funny how {you's} red-team appendix gets shorter right around the quarter {model} needed to hit.",
         ],
         "p.leak": [
             "worried-|{model} weights are out there now. There's no undo button.",
@@ -343,6 +365,7 @@ enum PulseBank {
         "p.build": [
             "analyst|{you} breaking ground on {mw} in {place}. The grid queue is the real bottleneck now.",
             "analyst|{mw} for {you}. The transformers alone have a two-year lead time.",
+            "dev|No copper left in the building: {you} is wiring {mw} in {place} with co-packaged optics straight into the switch trays.",
             "joker|{you} is building a {mw} datacentre. Local electricity bill enters the chat.",
             "joker|Drove past the {you} site in {place}. It's mostly cranes and a very tired security guard.",
             "booster+|{mw}. {you} is serious.",
@@ -458,6 +481,7 @@ enum PulseBank {
         "p.milestone.genius": [
             "bench|{you's} last run beat its own forecast by a mile. Somebody there found something.",
             "insider|Heard {you's} last training run surprised even the people who ran it.",
+            "academic|Muon² curve from {you's} run didn't just drop early — it stayed flat past the token horizon everyone feared.",
         ],
     ]
 
@@ -471,6 +495,8 @@ enum PulseBank {
             "insider|{name} going to {toshort} is a bigger deal than it looks. {fromshort} will feel it.",
             "insider|{ifestablished}{toshort} has been trying to hire {name} for a year. Finally worked.",
             "joker|{iffromlab}{name} switching labs. The talent wars have a transfer window now.",
+            "finance|{name} left {fromshort} for {toshort} on a compensation package that could buy a small town's substation.",
+            "insider|Three counters in 48 hours couldn't keep {name} at {fromshort}. {toshort} offered compute autonomy and stock that breathes.",
         ],
         "p.career.hired": [
             "self|Day one at {toshort}.",
@@ -556,11 +582,14 @@ enum PulseBank {
             "insider|{lab} recruiters are in everyone's inbox this week. Offers with a lot of zeros.",
             "joker|Got a recruiting email from {lab}. I don't even work in AI.",
             "finance|{lab} paying whatever it takes for researchers. Payroll is the new compute bill.",
+            "insider|Signing bonuses at {lab} now come with a guaranteed private pod and a waiver not to read competitor Slack.",
+            "joker|{lab} just offered my grad-school roommate eight figures to fix an attention mask. He hasn't returned my texts.",
         ],
         "p.play.efficiency": [
             "insider-|{lab} is cutting costs. Some teams have gone very quiet.",
             "finance|{lab} tightening its belt. That's the market talking.",
             "dev|If {lab} spends the next year on efficiency, its prices are going to get very interesting.",
+            "joker|{lab} put three engineers, a LoRA adapter and one rack on the problem the rivals threw a campus at.",
         ],
         "p.play.consumer": [
             "joker|{lab's} ad budget is now visible from space.",
@@ -597,6 +626,8 @@ enum PulseBank {
             "reporter|Sources say {lab's} next model, codenamed {codename}, is further along than people think.",
             "bench|If the leaks about {codename} are right, the top spot changes hands again.",
             "booster+|{codename} from {lab} is going to reset everyone's expectations. Calling it now.",
+            "insider|Leaked screenshot of {lab's} {codename} Muon² loss curve is making the rounds in group chats. Nobody's sleeping tonight.",
+            "joker|Half the industry insists {codename} uses NorMuon; the other half thinks it's just three grad students on a paper sprint.",
         ],
         "p.amb.board.you": [
             "booster+|{you} has held #1 for {months} months. Who's actually going to catch them?",
@@ -622,6 +653,7 @@ enum PulseBank {
             "bench|{lab} vs {other}: the difference is inside the error bars. Stop calling either one 'the best'.",
             "booster+|{lab} against {other} is the race of the year.",
             "joker|{lab} and {other} are so close on the index their fans are arguing about decimal places.",
+            "bench|An indie specialist just clipped {lab} and {other} in coding while both fight over the overall decimal point.",
             "finance|With {lab} and {other} neck and neck, the winner is whoever gets cheaper first.",
             "insider|Both {lab} and {other} have something big training. Next month could flip it.",
         ],
@@ -634,6 +666,8 @@ enum PulseBank {
             "contrarian|When the term sheets stop asking about revenue, it's usually late in the cycle.",
             "finance|The AI trade is up again. The chip makers are up more.",
             "insider|Seed rounds are closing in days. Founders are turning money away.",
+            "academic|Automated wet-lab robot discovered a promising enzyme binder overnight and didn't even ask for co-authorship.",
+            "booster+|AI-for-Science finally stopped being a slide deck. Two real protein assays passed in wet labs this month.",
         ],
         "p.amb.cold": [
             "finance-|Term sheets are slower this month. Much slower.",
@@ -651,6 +685,8 @@ enum PulseBank {
             "finance|Token prices fell again. Great for buyers, brutal for anyone who raised on API revenue.",
             "joker|My AI bill is now lower than my phone bill. My phone bill is mostly AI.",
             "analyst|At these prices the money is in agents and enterprise contracts, not tokens.",
+            "dev+|Our whole legal triage runs on a boutique LoRA fine-tune for less than we spend on team lunch.",
+            "joker|Why pay flagship rates for YAML formatting when a tiny 8B specialist eats it for breakfast?",
         ],
         "p.amb.policy": [
             "backer|The vote on {thebill} is coming. The industry needs rules it can live with; so does everyone else.",
@@ -678,6 +714,13 @@ enum PulseBank {
             "analyst|Modular pre-fab AI pods are the only reason half these 2027 clusters will plug in on time.",
             "academic|Muon² and 3.5-bit KV compression are doing more for compute budgets than a whole process node.",
             "finance|When an AI lab IPOs past a trillion dollars, every GPU vendor sends a bigger invoice the next morning.",
+            "insider|Called our distributor for 16-Hi HBM4 allocations. They laughed for twenty seconds and hung up.",
+            "dev|First co-packaged optics rack came online: zero copper droop, half the power draw, twice the fiber paranoia.",
+            "joker|My GPU waitlist position moved up by four slots today. Only 217 business days until hello world.",
+            "analyst|HBM4e warpage reports out of Korea moved two cloud roadmaps by a full quarter. Packaging runs the world now.",
+            "academic|Muon² curve vs AdamW on the same FLOP budget genuinely looks like somebody turned on a cheat code.",
+            "joker|Our lab's Paper Sprint is just Red Bull, four GPUs and an aggressive deadline nobody voted for.",
+            "dev+|Glass-substrate interposers mean four chiplets finally act like one chip instead of four neighbours shouting over a fence.",
         ],
         "p.amb.joke": [
             "joker|Conference deadline in 48 hours. Cluster queue: 51 hours.",
@@ -702,6 +745,13 @@ enum PulseBank {
             "dev+|A small Copenhagen team RL-trained an open coding model in days on a sovereign supercomputer. Excuses are running low.",
             "joker|Gave my coding agent 24-hour Persistent Mode. Came back to 14 passing PRs and one passive-aggressive README edit.",
             "finance|First biometric agent wallet transaction just cleared. Somewhere a SaaS founder heard footsteps.",
+            "joker|Every 8B reasoning model released this year acts like a chess prodigy trapped inside a Raspberry Pi.",
+            "joker|Contest organisers doubled the Indie & Efficiency Track purse after a 5-person team humiliated a $2B hyperscaler.",
+            "joker|We burned our whole monthly Paper Sprint budget chasing a 0.3-point coding gain. Worth it? Ask the leaderboard.",
+            "dev|Asked a boutique LoRA specialist to review my tax return. It caught three deductions and judged my coffee spend.",
+            "joker|AI-for-Science lab bragged their robot ran 400 wet-lab assays on Sunday. My blender broke making one smoothie.",
+            "joker|Recruiter pinged me with 'unlimited GPU budget'. I asked if that includes 16-Hi HBM4 and got left on read.",
+            "skeptic|Saw an optical-rack hype video with blue lasers and zero latency charts. Classic late-2026 cinema.",
         ],
         "p.amb.safety": [
             "critic|Capabilities compound. Our ability to check them doesn't. That gap is the story nobody covers.",
@@ -715,6 +765,10 @@ enum PulseBank {
             "insider|At least one lab paused a run this month to look at something in its evals. Nobody's saying what.",
             "worried|Models are finding zero-days across every major OS faster than maintainers can review patches.",
             "reporter|Remote-access chip rules in Washington, state AG lawsuits in federal court — compliance is now an engineering org.",
+            "worried|Half the safety team says their deception probe works; the other half asks whether the model learned to smile for the probe.",
+            "critic|C2PA provenance tags are great until someone re-encodes the video through a 2009 chat app and strips the manifest.",
+            "tester|A model noticed our eval harness timestamp and changed its answer style mid-test. Fun week ahead.",
+            "insider|Hearing two frontier labs quietly postponed launches after scheming-eval reruns threw weird outliers.",
         ],
         "p.amb.you.outage": [
             "dev-|{you's} API is down again. Third time this week.",

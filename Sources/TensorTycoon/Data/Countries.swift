@@ -6,9 +6,9 @@ import Foundation
 // is neutral by construction: every multiplier is exactly 1 and every bonus 0, so a US game plays exactly as before.
 //
 // The European numbers are documented approximations, rounded and simplified for the game. Statutory values (tax
-// rates, R&D schemes and their caps, employer contributions) are real 2024 rules and are shown as facts on the
+// rates, R&D schemes and their caps, employer contributions) are real 2024–2025 rules and are shown as facts on the
 // selection screen; everything else (pay and talent multipliers, office factors, grant odds, build incentives, policy
-// character) is a game estimate calibrated against the sources below. Sources (2023–2025 data):
+// character) is a game estimate calibrated against the sources below. Sources (2023–2026 data):
 //  [TAX]   OECD Corporate Tax Statistics 2024, Table "Statutory corporate income tax rates"; Tax Foundation,
 //          "Corporate Tax Rates around the World, 2024". RO 16% profit tax (Fiscal Code, Law 227/2015), plus from 2024
 //          a 1% minimum turnover tax for companies with more than €50M of turnover (Law 296/2023); IT 24% IRES + 3.9%
@@ -46,9 +46,9 @@ import Foundation
 //  [GRANTS] Horizon Europe / EIC Accelerator (grants up to €2.5M), EuroHPC access calls and its AI Factories (first
 //          seven selected in December 2024), France 2030 (October 2021: AI clusters, Bpifrance deeptech), the Jean Zay
 //          supercomputer (2020), Italy's Industry 4.0 competence centres (2018) and the Leonardo EuroHPC machine (late
-//          2022), Innovation Fund Denmark, Denmark's national AI supercomputer Gefion (October 2024), Romania's recovery
-//          plan (PNRR, digital calls from 2022). In-game names are fictionalised and amounts game-simplified; each
-//          programme starts when the real one did.
+//          2022), Innovation Fund Denmark, Denmark's national AI supercomputer Gefion (October 2024) and the Munin 2.0
+//          coding-model RL sprint (November 2026), and Romania's recovery plan (PNRR, digital calls from 2022).
+//          In-game names are fictionalised and amounts game-simplified; each programme starts when the real one did.
 //  [POLICY] Each country's policy against its region's is a game estimate from its record: France 2030 and the
 //          sovereign-AI push; Italy's data-protection authority (it blocked ChatGPT for a month in 2023) and gas-indexed
 //          power; Denmark's wind grid and Gefion; Romania's smaller national budget, which leans on EU funds.
@@ -234,7 +234,7 @@ enum CountryCatalog {
         homeStanding: 0, usStanding: 0, grantRate: 0, contractAffinity: 0, programmes: [], affinities: [],
         pros: ["Deepest venture capital market in the world", "Largest pool of frontier AI talent", "Fast-moving, light-touch federal rules (for now)"],
         cons: ["The highest salaries anywhere", "Bay Area office rents", "Every rival is hiring from the same pool", "US federal rules (compute reporting, licences, permitting) apply to you wherever you build"],
-        strategies: ["Raise big and early; out-spend rivals on compute", "Hire stars before the 2025 talent wars"],
+        strategies: ["Raise big and early; out-spend rivals on compute", "Hire stars before the 2025 talent wars; lock in power and HBM supply early"],
         sources: "Baseline (the game's original economics). Tax: 21% federal rate; state corporate taxes are not modelled.")
 
     static let all: [HQCountry] = [
@@ -243,7 +243,7 @@ enum CountryCatalog {
             id: "ro", name: "Romania", flag: "🇷🇴", adjective: "Romanian", region: .eu,
             cities: [
                 HQCity(id: "bucharest", name: "Bucharest", image: "hq_bucharest",
-                       blurb: "The capital and Romania's biggest tech market: global engineering centres, a fast-growing startup scene and some of Europe's fastest fibre.",
+                       blurb: "The capital and Romania's biggest tech market: global engineering centres, strong cybersecurity talent and some of Europe's fastest fibre.",
                        salary: 1.0, office: 0.34, talent: 1.0, specialties: [.mlEngineer, .infra],
                        cluster: "Software engineering centres, cybersecurity, fintech"),
                 HQCity(id: "cluj", name: "Cluj-Napoca", image: "hq_cluj",
@@ -288,7 +288,7 @@ enum CountryCatalog {
                        cluster: "Government, defence and aerospace, Sapienza University",
                        affinities: [HQAffinity(product: "government", relief: 4, pull: 1.2, partner: "Italy's ministries and state-owned groups")]),
                 HQCity(id: "turin", name: "Turin", image: "hq_turin",
-                       blurb: "Italy's industrial heartland: carmakers, aerospace and automation suppliers, Politecnico di Torino and a national AI institute.",
+                       blurb: "Italy's industrial heartland: carmakers, aerospace and automation suppliers, Politecnico di Torino and Italy's national AI institute.",
                        salary: 0.92, office: 0.40, talent: 0.75, specialties: [.mlEngineer, .infra],
                        cluster: "Automotive, aerospace, industrial automation",
                        affinities: [HQAffinity(product: "robotics", relief: 4, pull: 1.15, partner: "Turin's automotive and automation suppliers")]),
@@ -331,10 +331,10 @@ enum CountryCatalog {
                 HQCity(id: "grenoble", name: "Grenoble", image: "hq_grenoble",
                        blurb: "France's chip valley under the Alps: semiconductor fabs and design centres, a national electronics research lab and a big university campus.",
                        salary: 0.88, office: 0.36, talent: 0.6, specialties: [.chipDesigner, .infra],
-                       cluster: "Semiconductors, micro-electronics research, physics"),
+                       cluster: "Semiconductors, microelectronics research, physics"),
             ],
             tagline: "Sovereign-AI champion: public compute, big grants, high payroll taxes.",
-            overview: "France wants a national AI champion and pays for it: a research tax credit that refunds a large slice of research spending, public supercomputer time and sovereign contracts. Paris has the deepest pool of AI researchers on the continent and EDF sells long-term nuclear power, but employer contributions push the true cost of every hire up by a third.",
+            overview: "France wants a national AI champion and pays for it: a research tax credit that refunds a large slice of research spending, public supercomputer time and sovereign contracts. Paris has the deepest pool of AI researchers on the continent and EDF offers long-term nuclear contracts after ARENH, but employer contributions push the true cost of every hire up by a third.",
             corporateTax: 0.258, rdCredit: 0.30, rdRefundable: true, salary: 0.55, employerCost: 0.35, investorDepth: 0.94,
             talentPool: 0.9, brainDrain: 1.1, specialties: [.researcher, .mlEngineer], power: 0.105, homeLocation: "fr_rhone", buildCost: 0.90,
             homeStanding: 12, usStanding: -3, grantRate: 0.10, contractAffinity: 1.0,
@@ -390,18 +390,18 @@ enum CountryCatalog {
                             real: "Innovation Fund Denmark Grand Solutions"),
                 HQProgramme(kind: .compute, name: "national AI supercomputer allocation", pitch: "GPU time on Denmark's national AI supercomputer, funded by a life-science foundation.", base: 1_000_000,
                             from: 2024.8, real: "Gefion (Danish Centre for AI Innovation), from October 2024"),
-                HQProgramme(kind: .compute, name: "Sovereign open coding-model RL sprint", pitch: "Priority multi-thousand-GPU Gefion allocation for containerised open-weights coding RL — inspired by Denmark's Munin 2.0 sprint.", base: 2_800_000,
+                HQProgramme(kind: .compute, name: "sovereign open coding-model RL sprint", pitch: "Priority multi-thousand-GPU Gefion allocation for containerised open-weights coding RL — inspired by Denmark's Munin 2.0 sprint.", base: 2_800_000,
                             from: 2026.85, real: "Danish Foundation Models Munin 2.0 sprint on Gefion, November 2026"),
                 HQProgramme(kind: .contract, name: "Danish public sector AI", pitch: "Municipalities and the health service want a Danish-language assistant.", base: 0),
             ],
             affinities: [HQAffinity(product: "health", relief: 4, pull: 1.15, partner: "Danish hospitals and pharma")],
             pros: ["Cheap wind contracts and free cooling for datacenters", "Lowest employer contributions in this list; 22% tax", "Robotics (Odense) and life-science (Copenhagen) partners", "Talent is happy to stay: less poaching than in San Francisco", "R&D losses partly refunded in cash"],
-            cons: ["Smallest talent pool per city", "Salaries well above the rest of Europe", "Small home market and government: national contracts are worth less"],
+            cons: ["Smallest talent pool per city", "Gross salaries well above the rest of Europe (though low on-costs keep total pay below France's)", "Small home market and government: national contracts are worth less"],
             strategies: ["Build datacenters at home: wind PPAs and the coldest air in this list", "Odense for an early Robotics Brain; Copenhagen for Discovery and Healthcare", "Grow the team slowly and keep it; open a satellite office when you outgrow the pool"],
             sources: "Tax: 22% selskabsskat (OECD 2024). R&D: enhanced deduction and skattekredit (Ligningsloven §8B, §8X). Pay: Levels.fyi Copenhagen. Rent: Sadolin & Albæk / Colliers Denmark 2024. Power: Nord Pool DK1, Eurostat nrg_pc_205 2024-S2.",
             rdScheme: .lossRefund, rdRefundCapYear: 800_000, socialContributions: 0.02,
             character: [5, -5, 0, 3, 2, -2, 12],
-            characterWhy: ["foundation-funded national compute", "a small state customer", "", "", "", "a restrictive immigration policy", "wind power and fast grid connections"],
+            characterWhy: ["foundation-funded national compute", "a small state customer", "", "strict GDPR and public-registry standards", "active safety-evaluation participation", "a restrictive immigration policy", "wind power and fast grid connections"],
             diffusionTier: 1),
     ]
 
@@ -428,7 +428,7 @@ extension LocationCatalog {
                  photoShowsPlace: true),
         Location(id: "fr_rhone", name: "Rhône Valley, France", region: "France", powerPrice: 0.082, pueDelta: -0.02, buildSpeed: 0.85,
                  gridCapMW: 1_500, coloFee: 160, image: "loc_rhone",
-                 blurb: "Next to the Rhône's nuclear plants: EDF sells long-term nuclear contracts here and the grid was built for heavy industry.",
+                 blurb: "Next to the Rhône's nuclear fleet: post-ARENH long-term nuclear contracts are on offer here and the grid was built for heavy industry.",
                  photoShowsPlace: true),
         Location(id: "it_milan", name: "Milan, Italy", region: "Italy", powerPrice: 0.140, pueDelta: 0.03, buildSpeed: 0.75,
                  gridCapMW: 700, coloFee: 175, image: "hq_milan",
@@ -436,7 +436,7 @@ extension LocationCatalog {
                  photoShowsPlace: true),
         Location(id: "ro_bucharest", name: "Bucharest, Romania", region: "Romania", powerPrice: 0.105, pueDelta: 0.02, buildSpeed: 1.05,
                  gridCapMW: 400, coloFee: 105, image: "hq_bucharest",
-                 blurb: "Cheap land and labour, quick construction and a hydro-and-nuclear grid with hydro contracts on offer. A smaller grid and hot summers.",
+                 blurb: "Cheap land and labour, quick construction and a hydro-and-nuclear grid with forward hydro contracts on offer. A smaller grid and hot summers.",
                  photoShowsPlace: true),
     ]
 }
@@ -475,7 +475,10 @@ extension HQCountry {
         case .none, .againstProfit: relief = 0
         case .payrollOffset: relief = min(relief, rdCreditCapYear > 0 ? rdCreditCapYear : relief)
         case .lossRefund: relief = min(payroll * 0.22, rdRefundCapYear > 0 ? rdRefundCapYear : payroll)
-        case .refundable: break
+        case .refundable:
+            if rdCapYear > 0, payroll > rdCapYear {
+                relief = rdCapYear * rdCredit + (payroll - rdCapYear) * rdAbove
+            }
         }
         return (payroll, office, relief)
     }

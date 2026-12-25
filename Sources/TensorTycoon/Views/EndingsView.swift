@@ -28,6 +28,7 @@ struct EpilogueSheet: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Main Menu") { store.quitToMenu() }
+                        .help("Return to the main menu.")
                     Button {
                         store.quitToMenu()
                     } label: {
@@ -35,7 +36,9 @@ struct EpilogueSheet: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .help("Back to the main menu, where your legacy perks are waiting on the new-company card.")
+                    .help(unlocked.isEmpty
+                        ? "Back to the main menu to start a new company."
+                        : "Back to the main menu, where your newly unlocked legacy perks are waiting on the new-company card.")
                 }
                 .padding(16)
             }
@@ -131,11 +134,35 @@ struct EpilogueContent: View {
 
     @ViewBuilder
     private func story(_ s: GameState, _ k: EndingKind) -> some View {
+        let highlights = Endings.highlights(s)
         Card {
             CardHeader(final ? "How it ended" : "If you retired today", symbol: "text.book.closed.fill",
                        subtitle: final ? s.gameOver : "Ending: \(k.title)")
             ForEach(Array(Endings.story(s, k).enumerated()), id: \.offset) { _, p in
                 Text(p).font(.body).fixedSize(horizontal: false, vertical: true)
+            }
+            if !highlights.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Run highlights").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 8)], alignment: .leading, spacing: 8) {
+                        ForEach(Array(highlights.enumerated()), id: \.offset) { _, item in
+                            let meta = Self.highlightMeta(item)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Pill(text: meta.label, color: meta.color, symbol: meta.symbol)
+                                Text(item.prefix(1).uppercased() + item.dropFirst())
+                                    .font(.caption)
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(9)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(meta.color.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.inset))
+                            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(meta.color.opacity(0.28), lineWidth: 1))
+                            .help("\(meta.label): \(item)")
+                        }
+                    }
+                }
             }
         }
         if final {
@@ -155,6 +182,26 @@ struct EpilogueContent: View {
         }
     }
 
+    /// Maps each sentence from `Endings.highlights(s)` to a crisp category pill.
+    private static func highlightMeta(_ text: String) -> (label: String, symbol: String, color: Color) {
+        if text.hasPrefix("mastered ") {
+            return ("Mastered branches", "theatermasks.fill", .teal)
+        }
+        if text.hasPrefix("unlocked ") {
+            return ("Synergies", "bolt.shield.fill", .green)
+        }
+        if text.hasPrefix("won ") {
+            return ("Indie wins", "trophy.fill", .orange)
+        }
+        if text.contains("Paper Sprint") {
+            return ("Paper Sprints", "bolt.badge.clock.fill", .purple)
+        }
+        if text.contains("training run") {
+            return ("Research runs rewarded", "lightbulb.max.fill", .indigo)
+        }
+        return ("Highlight", "sparkles", .accentColor)
+    }
+
     @ViewBuilder
     private func numbers(_ s: GameState) -> some View {
         let best = s.models.max { $0.index < $1.index }
@@ -164,11 +211,11 @@ struct EpilogueContent: View {
             StatTile(title: "Best year of revenue", value: Fmt.money(Endings.bestYearRevenue(s)), symbol: "dollarsign.circle.fill", tint: .green)
             StatTile(title: "Lifetime revenue", value: Fmt.money(s.lifetimeRevenue), symbol: "banknote.fill", tint: .green)
             StatTile(title: "Best model", value: best.map { Fmt.score($0.index) } ?? "—", detail: best?.name, symbol: "cube.box.fill", tint: .indigo)
-            StatTile(title: "Best rank", value: bestRank(s) > 0 ? "#\(bestRank(s))" : "—", detail: s.monthsAtTop > 0 ? "\(s.monthsAtTop) months at #1 (latest run)" : nil, symbol: "trophy.fill", tint: .yellow)
+            StatTile(title: "Best rank", value: bestRank(s) > 0 ? "#\(bestRank(s))" : "—", detail: s.monthsAtTop > 0 ? "\(Fmt.plural(s.monthsAtTop, "month")) at #1 (latest run)" : nil, symbol: "trophy.fill", tint: .yellow)
             StatTile(title: "Milestones claimed", value: "\(s.milestoneWins.filter { $0.labID == "player" && !$0.history }.count)", symbol: "signpost.right.fill", tint: .orange)
             StatTile(title: "Compute used", value: Fmt.flops(s.lifetimeFLOPs), detail: "FLOPs", symbol: "cpu.fill", tint: .purple)
-            StatTile(title: "Raised", value: Fmt.money(s.rounds.reduce(0) { $0 + $1.amount }), detail: "\(s.rounds.count) round\(s.rounds.count == 1 ? "" : "s")", symbol: "banknote", tint: .teal)
-            StatTile(title: "Team", value: Fmt.int(s.employees.count), detail: "people at the end", symbol: "person.3.fill", tint: .blue)
+            StatTile(title: "Raised", value: Fmt.money(s.rounds.reduce(0) { $0 + $1.amount }), detail: Fmt.plural(s.rounds.count, "round"), symbol: "banknote", tint: .teal)
+            StatTile(title: "Team", value: Fmt.int(s.employees.count), detail: s.employees.count == 1 ? "person at the end" : "people at the end", symbol: "person.3.fill", tint: .blue)
             StatTile(title: "Achievements", value: "\(s.achievements.count) / \(AchievementCatalog.all.count)", symbol: "medal.fill", tint: .yellow)
             StatTile(title: "Founder net worth", value: Fmt.money(s.founderCash + s.founderStake * (s.exitValue ?? ((s.keptStake || s.gameOver == nil) ? s.valuation : 0))),
                      symbol: "person.crop.circle.fill", tint: .green)
@@ -223,34 +270,47 @@ struct EpilogueTimeline: View {
         let shown = limit.map { Array(moments.suffix($0)) } ?? moments
         let years = Dictionary(grouping: shown) { $0.date.ym.year }
         let sortedYears = years.keys.sorted()
+        let truncatedNote: String = {
+            if let limit, moments.count > limit {
+                return " — latest \(limit) shown"
+            }
+            return ""
+        }()
         Card {
             CardHeader("Timeline", symbol: "clock.arrow.circlepath",
-                       subtitle: "\(moments.count) moments: launches, rounds, records, milestones, crises, people\(limit != nil && moments.count > (limit ?? 0) ? " — the latest \(limit!) shown" : "")")
-            LazyVStack(alignment: .leading, spacing: 10) {
-                ForEach(sortedYears, id: \.self) { y in
-                    let items = years[y] ?? []
-                    LazyVStack(alignment: .leading, spacing: 6) {
-                        Text(String(y)).font(.title3.weight(.bold)).foregroundStyle(.secondary)
-                        ForEach(items) { m in
-                            HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: m.symbol)
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 24, height: 24)
-                                    .background(color(m).gradient, in: .circle)
-                                    .accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    HStack(alignment: .firstTextBaseline) {
-                                        Text(m.title).font(.callout.weight(.semibold))
-                                        Spacer()
-                                        Text(m.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                       subtitle: "\(Fmt.plural(moments.count, "moment")): launches, rounds, records, milestones, crises, people\(truncatedNote)")
+            if shown.isEmpty {
+                EmptyStateView(symbol: "clock",
+                               title: "No moments recorded yet",
+                               message: "Launches, funding rounds, milestones and crises will appear here year by year.",
+                               compact: true)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(sortedYears, id: \.self) { y in
+                        let items = years[y] ?? []
+                        LazyVStack(alignment: .leading, spacing: 6) {
+                            Text(String(y)).font(.title3.weight(.bold)).foregroundStyle(.secondary)
+                            ForEach(items) { m in
+                                HStack(alignment: .top, spacing: 10) {
+                                    Image(systemName: m.symbol)
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 24, height: 24)
+                                        .background(color(m).gradient, in: .circle)
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        HStack(alignment: .firstTextBaseline) {
+                                            Text(m.title).font(.callout.weight(.semibold))
+                                            Spacer()
+                                            Text(m.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                        }
+                                        if !m.detail.isEmpty { Text(m.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                                     }
-                                    if !m.detail.isEmpty { Text(m.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                                 }
                             }
                         }
+                        .padding(.bottom, 4)
                     }
-                    .padding(.bottom, 4)
                 }
             }
         }
@@ -296,7 +356,7 @@ private struct LegacyUnlockCard: View {
     var body: some View {
         let vault = LegacyVault.load()
         Card {
-            CardHeader("Legacy", symbol: "gift.fill", subtitle: "\(vault.endings.count) of \(EndingKind.allCases.count) endings reached across your games · \(vault.slots) perk slot\(vault.slots == 1 ? "" : "s") for your next company")
+            CardHeader("Legacy", symbol: "gift.fill", subtitle: "\(vault.endings.count) of \(EndingKind.allCases.count) endings reached across your games · \(Fmt.plural(vault.slots, "perk slot")) for your next company")
             HStack(spacing: 12) {
                 Image(systemName: ending.perk.symbol).font(.title2).foregroundStyle(ending.tint)
                     .frame(width: 44, height: 44).background(ending.tint.opacity(0.15), in: .rect(cornerRadius: 10))
@@ -334,7 +394,7 @@ struct LegacyView: View {
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(s.companyName).font(.title.weight(.bold))
-                        Text("Founded \(s.startDate.gameMonth) · \(Endings.timeline(s).count) moments in its history · retiring now: \(retire.title)")
+                        Text("Founded \(s.startDate.gameMonth) · \(Fmt.plural(Endings.timeline(s).count, "moment")) in its history · retiring now: \(retire.title)")
                             .font(.callout).opacity(0.9)
                     }
                     Spacer()
@@ -370,8 +430,8 @@ struct LegacyView: View {
                         ForEach(EndingKind.allCases) { k in
                             let rec = vault.endings[k.rawValue]
                             HStack(spacing: 8) {
-                                Image(systemName: rec == nil ? "lock.fill" : k.symbol).foregroundStyle(rec == nil ? Color.secondary : k.tint).frame(width: 18)
-                                Text(rec == nil ? "???" : k.title).font(.callout).foregroundStyle(rec == nil ? .secondary : .primary)
+                                Image(systemName: rec == nil ? "lock.fill" : k.symbol).foregroundStyle(rec == nil ? Color.secondary : k.tint).frame(width: 18).accessibilityHidden(true)
+                                Text(rec == nil ? "???" : k.title).font(.callout).foregroundStyle(rec == nil ? Color.secondary : Color.primary)
                                 Spacer()
                                 if let rec { Text("\(rec.company) · \(Fmt.int(rec.score))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                             }
@@ -418,7 +478,12 @@ private struct ReachTile: View {
                 Image(systemName: k.symbol).foregroundStyle(k.tint)
                 Text(k.title).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                 Spacer()
-                if seen { Image(systemName: "checkmark.seal.fill").foregroundStyle(.secondary).help("You've reached this ending in an earlier game.") }
+                if seen {
+                    Image(systemName: "checkmark.seal.fill")
+                        .foregroundStyle(.secondary)
+                        .help("You've reached this ending in an earlier game.")
+                        .accessibilityLabel("Previously reached")
+                }
             }
             Text(reach.status).font(.caption2).foregroundStyle(.secondary).lineLimit(3, reservesSpace: true)
             if let p = reach.progress {
@@ -454,6 +519,7 @@ private struct ArcsCard: View {
                     tone: s.endings.goldenShare ? .neutral : s.endings.friction >= 55 ? .warning : nil)
             SpecRow(label: "World concern about AI", value: "\(Int(s.world.concern))/100")
             SpecRow(label: "Months out of the race", value: "\(s.endings.irrelevant)", tone: s.endings.irrelevant >= 12 ? .warning : nil)
+                .help("Reaching 12+ months far behind the frontier unlocks the Race Moved On ending offer.")
             SpecRow(label: "Near misses", value: "\(s.endings.nearMisses.count)")
             if let r = s.endings.brinkRisk {
                 Label("A model shipped against your red team's advice; the patch is tested in the wild until \(r.gameMonth).", systemImage: "exclamationmark.triangle.fill")
@@ -475,7 +541,7 @@ struct LegacyPerkPicker: View {
             HStack {
                 Text("Legacy perks (New Game+)").font(.subheadline.weight(.semibold))
                 Spacer()
-                Text("\(perks.count) of \(vault.slots) slot\(vault.slots == 1 ? "" : "s") · \(vault.endings.count) of \(EndingKind.allCases.count) endings reached")
+                Text("\(perks.count) of \(Fmt.plural(vault.slots, "slot")) · \(vault.endings.count) of \(EndingKind.allCases.count) endings reached")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if vault.unlocked.isEmpty {
@@ -491,7 +557,9 @@ struct LegacyPerkPicker: View {
                             if on { perks.removeAll { $0 == p.rawValue } } else if perks.count < vault.slots { perks.append(p.rawValue) }
                         } label: {
                             HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: on ? "checkmark.circle.fill" : p.symbol).foregroundStyle(on ? .green : .secondary)
+                                Image(systemName: on ? "checkmark.circle.fill" : p.symbol)
+                                    .foregroundStyle(on ? Color.green : Color.secondary)
+                                    .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(p.title).font(.callout.weight(.semibold))
                                     Text(p.detail).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

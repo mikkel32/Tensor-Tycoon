@@ -72,24 +72,44 @@ enum RunPlanner {
         s.competitors.flatMap(\.models).filter { $0.date <= s.date }.map(\.c).max() ?? -10
     }
 
-    /// 3.9: up to three designs sized to the chips you own and have idle, one chip type each (a run uses one type),
-    /// best forecast first: the strongest model you can train, a fast one, and the cheapest that still beats your best.
+    /// Minimum spare chips required to propose or auto-start a run on `a`: workstations and high-memory unified boxes
+    /// (M4/M5 Ultra, DGX Spark) are meaningful even singly or in pairs, and small consumer rigs can train with 2+ cards.
+    static func minChips(for a: Accelerator) -> Int {
+        (a.cls == .workstation || a.weightStreaming || a.memoryGB >= 128) ? 1 : (a.cls == .consumer ? 2 : 4)
+    }
+
+    /// Training-eligible compute pools: consumer cards are always included when no datacenter pool exists (so small labs
+    /// on RTX 3090/4090/5090 never lose plans past 64 cards), and up to 64 cards alongside datacenter fleets.
+    static func trainingPools(_ s: GameState) -> [ComputePool] {
+        let all = Economy.pools(s).filter { $0.accel.supportsTraining(.bf16) }
+        let hasDatacenter = all.contains { $0.accel.cls != .consumer && $0.accel.cls != .workstation && $0.total > 0 }
+        return all.filter { $0.accel.cls != .consumer || !hasDatacenter || $0.total <= 64 }
+    }
+
+    /// 3.9: up to three designs sized to the chips you own and have idle, one chip type each (plus an optional whole-fleet
+    /// mixed run), best forecast first: the strongest model you can train, a fast one, and the cheapest that beats your best.
     static func proposals(_ s: GameState) -> [Proposal] {
         let live = bestLiveC(s), rival = bestRivalC(s)
         let name = nextName(s)
+        let pools = trainingPools(s)
+        let allPools = Economy.pools(s)
+        let hasDatacenter = allPools.contains { $0.accel.supportsTraining(.bf16) && $0.accel.cls != .consumer && $0.accel.cls != .workstation && $0.total > 0 }
         var all: [(tier: Int, p: Proposal)] = []
         let tiers: [(label: String, days: Double, share: Double)] = [("Strongest", 90, 1), ("Fast", 35, 1), ("Lean", 60, 0.3)]
-        for pool in Economy.pools(s) where pool.accel.supportsTraining(.bf16) && (pool.accel.cls != .consumer || pool.total <= 64) {
+        for pool in pools {
             let spare = spareChips(s, pool)
-            guard spare >= 4 else { continue }
+            let floor = minChips(for: pool.accel)
+            guard spare >= floor else { continue }
             for (ti, t) in tiers.enumerated() {
-                let want = max(4, Int(Double(spare) * t.share))
+                let want = min(spare, max(floor, Int(Double(spare) * t.share)))
                 let d = bestRecipe(s, accel: pool.accel, chips: want, days: t.days, name: name)
                 guard let est = Physics.estimate(d, state: s) else { continue }
                 if ProcessInfo.processInfo.environment["PLAN_DEBUG"] != nil { print("  cand \(t.label) \(pool.accel.name) chips \(d.chips) days \(est.days) mem \(est.memory.ok) gp \(est.goodput) c \(est.forecast.c)") }
-                guard est.memory.ok, est.finishes, est.goodput >= 0.6 else { continue }
+                guard est.memory.ok, est.finishes, est.goodput >= 0.6, est.forecast.c.isFinite, est.totalCost.isFinite else { continue }
                 let why = d.chips < spare ? (t.share < 1 ? "kept back for serving and research" : "more would stall on hardware failures (add ops agents or infra engineers)") : ""
-                let others = Economy.pools(s).filter { $0.accel.id != pool.accel.id && $0.free >= 100 }.sorted { $0.free > $1.free }.prefix(3)
+                let otherMin = hasDatacenter ? 100 : 1
+                let others = allPools.filter { $0.accel.id != pool.accel.id && $0.free >= otherMin }
+                    .sorted { $0.free != $1.free ? $0.free > $1.free : $0.accel.id < $1.accel.id }.prefix(3)
                     .map { "\(Fmt.int($0.free)) \($0.accel.name)" }.joined(separator: ", ")
                 let blurb = "\(Fmt.int(d.chips)) \(pool.accel.name) for about \(Fmt.days(est.days)), \(Fmt.money(est.totalCost))"
                 all.append((ti, Proposal(label: t.label, blurb: blurb, design: d, est: est, vsBest: live.map { est.forecast.c - $0 },
@@ -98,16 +118,19 @@ enum RunPlanner {
         }
         // 3.9: the whole fleet: the lead type plus every other idle type that trains at its precision, as one run.
         var fleet: Proposal?
-        let trainable = Economy.pools(s).filter { $0.accel.supportsTraining(.bf16) && $0.accel.cls != .consumer && spareChips(s, $0) >= 64 }
+        let fleetFloor = hasDatacenter ? 64 : 1
+        let trainable = pools.filter { spareChips(s, $0) >= max(fleetFloor, minChips(for: $0.accel)) }
         if trainable.count >= 2, let lead = trainable.max(by: {
-            Double(spareChips(s, $0)) * Operations.trainValue($0.accel.id) < Double(spareChips(s, $1)) * Operations.trainValue($1.accel.id)
+            let va = Double(spareChips(s, $0)) * Operations.trainValue($0.accel.id)
+            let vb = Double(spareChips(s, $1)) * Operations.trainValue($1.accel.id)
+            return va != vb ? va < vb : $0.accel.id > $1.accel.id
         }) {
             let helpers = trainable.filter { $0.accel.id != lead.accel.id }.map { ChipPart(accelID: $0.accel.id, chips: spareChips(s, $0)) }
             let d = bestRecipe(s, accel: lead.accel, chips: spareChips(s, lead), days: 90, name: name, helpers: helpers)
             if ProcessInfo.processInfo.environment["PLAN_DEBUG"] != nil, let e = Physics.estimate(d, state: s) {
                 print("  fleet lead \(lead.accel.name) parts \(d.parts.map { "\($0.accelID):\($0.chips)" }) thr \(Physics.throughputChips(d)) days \(e.days) mem \(e.memory.ok) \(e.memory.note) gp \(e.goodput) c \(e.forecast.c) prec \(d.precision)")
             }
-            if !d.helpers.isEmpty, let est = Physics.estimate(d, state: s), est.memory.ok, est.finishes, est.goodput >= 0.6 {
+            if !d.helpers.isEmpty, let est = Physics.estimate(d, state: s), est.memory.ok, est.finishes, est.goodput >= 0.6, est.forecast.c.isFinite, est.totalCost.isFinite {
                 let groups = d.parts.map { "\(Fmt.int($0.chips)) \(HardwareCatalog.get($0.accelID)?.name ?? $0.accelID)" }.joined(separator: " + ")
                 fleet = Proposal(label: "Whole fleet", blurb: "\(groups) for about \(Fmt.days(est.days)), \(Fmt.money(est.totalCost))", design: d, est: est,
                                  vsBest: live.map { est.forecast.c - $0 }, vsRival: est.forecast.c - rival, leftOut: 0,
@@ -119,13 +142,21 @@ enum RunPlanner {
             guard let p, !out.contains(where: { $0.design.accelID == p.design.accelID && $0.design.chips == p.design.chips && Int($0.est.days) == Int(p.est.days) }) else { return }
             out.append(p)
         }
-        take(all.filter { $0.tier == 0 }.max { $0.p.est.forecast.c < $1.p.est.forecast.c }?.p)
+        func betterC(_ x: (tier: Int, p: Proposal), _ y: (tier: Int, p: Proposal)) -> Bool {
+            if x.p.est.forecast.c != y.p.est.forecast.c { return x.p.est.forecast.c < y.p.est.forecast.c }
+            if x.p.design.accelID != y.p.design.accelID { return x.p.design.accelID > y.p.design.accelID }
+            return x.p.design.chips < y.p.design.chips
+        }
+        take(all.filter { $0.tier == 0 }.max(by: betterC)?.p)
         // Fast: the strongest that finishes within ~6 weeks.
-        take(all.filter { $0.p.est.days <= 45 }.max { $0.p.est.forecast.c < $1.p.est.forecast.c }?.p.with(label: "Fast"))
-        // Lean: cheapest that still beats your best live model (or, with none live, 80% of the strongest's forecast).
+        take(all.filter { $0.p.est.days <= 45 }.max(by: betterC)?.p.with(label: "Fast"))
+        // Lean: cheapest that still beats your best live model (or, with none live, within 0.5 log10-c of the strongest).
         let strongest = out.first?.est.forecast.c ?? 0
         let bar = live ?? (strongest - 0.5)
-        take(all.filter { $0.p.est.forecast.c > bar + 0.1 }.min { $0.p.est.totalCost < $1.p.est.totalCost }?.p.with(label: "Lean"))
+        take(all.filter { $0.p.est.forecast.c > bar + 0.1 }.min {
+            if $0.p.est.totalCost != $1.p.est.totalCost { return $0.p.est.totalCost < $1.p.est.totalCost }
+            return $0.p.design.accelID < $1.p.design.accelID
+        }?.p.with(label: "Lean"))
         // The whole-fleet run leads when it beats the best single-type one, or matches it clearly sooner (a model capped
         // by parameters or data turns the extra chips into speed).
         if let f = fleet {
@@ -144,16 +175,22 @@ enum RunPlanner {
     /// between today's users and the next model. Nil when even that wouldn't beat the best live model.
     static func fromServingPlan(_ s: GameState) -> Proposal? {
         guard let live = bestLiveC(s) else { return nil }
-        let pools = Economy.pools(s).filter { $0.accel.supportsTraining(.bf16) && $0.accel.cls != .consumer && $0.inference > 0 }
-        guard let pool = pools.max(by: { Double($0.owned) * Operations.trainValue($0.accel.id) < Double($1.owned) * Operations.trainValue($1.accel.id) }) else { return nil }
-        let chips = max(4, pool.owned - Int(Double(pool.total) * s.ops.reserveShare) - pool.research - pool.swarm - pool.rsi - pool.training)
-        let d = bestRecipe(s, accel: pool.accel, chips: chips, days: 90, name: nextName(s))
-        guard let est = Physics.estimate(d, state: s), est.memory.ok, est.finishes, est.goodput >= 0.6, est.forecast.c > live else { return nil }
-        let take = max(0, d.chips - spareChips(s, pool))
+        let pools = trainingPools(s).filter { $0.inference > 0 }
+        guard let pool = pools.max(by: {
+            let va = Double($0.owned > 0 ? $0.owned : $0.total) * Operations.trainValue($0.accel.id)
+            let vb = Double($1.owned > 0 ? $1.owned : $1.total) * Operations.trainValue($1.accel.id)
+            return va != vb ? va < vb : $0.accel.id > $1.accel.id
+        }) else { return nil }
+        let baseCount = pool.owned > 0 ? pool.owned : pool.total
+        let avail = baseCount - Int(Double(pool.total) * s.ops.reserveShare) - pool.research - pool.swarm - pool.rsi - pool.training
+        guard avail >= minChips(for: pool.accel) else { return nil }
+        let d = bestRecipe(s, accel: pool.accel, chips: avail, days: 90, name: nextName(s))
+        guard let est = Physics.estimate(d, state: s), est.memory.ok, est.finishes, est.goodput >= 0.6, est.forecast.c.isFinite, est.forecast.c > live else { return nil }
+        let take = min(pool.inference, max(0, d.chips - spareChips(s, pool)))
         guard take > 0 else { return nil }
-        let share = Double(min(take, pool.inference)) / Double(max(1, pool.inference))
+        let share = Double(take) / Double(max(1, pool.inference))
         return Proposal(label: "From serving",
-                        blurb: "\(Fmt.int(d.chips)) \(pool.accel.name) for about \(Fmt.days(est.days)), \(Fmt.money(est.totalCost)) — takes \(Fmt.int(take)) of them off serving (\(Fmt.pct(share, decimals: 0)) of the servers on this chip)",
+                        blurb: "\(Fmt.int(d.chips)) \(pool.accel.name) for about \(Fmt.days(est.days)), \(Fmt.money(est.totalCost)) — pulls \(Fmt.int(take)) off serving (\(Fmt.pct(share, decimals: 0)) of this chip's servers)",
                         design: d, est: est, vsBest: est.forecast.c - live, vsRival: est.forecast.c - bestRivalC(s), leftOut: 0, leftOutWhy: "",
                         othersIdle: "", fromServing: take)
     }
@@ -161,21 +198,32 @@ enum RunPlanner {
     /// Why no plan beats your best live model, and what it would take: where the chips are, and what a run on all of
     /// your strongest chip type would reach. Nil when nothing is live to beat.
     static func shortfall(_ s: GameState) -> String? {
-        guard let live = bestLiveC(s), let best = s.models.filter({ !$0.retired && !$0.preview }).max(by: { $0.c < $1.c }) else { return nil }
-        let pools = Economy.pools(s).filter { $0.accel.supportsTraining(.bf16) && $0.accel.cls != .consumer }
-        guard let pool = pools.max(by: { Double($0.owned) * $0.accel.bf16 < Double($1.owned) * $1.accel.bf16 }), pool.owned >= 4 else {
-            return "You own no training chips to beat \(best.name) with. Buy or rent some in the Hardware Store."
+        guard let live = bestLiveC(s), let best = s.models.filter({ !$0.retired && !$0.preview }).max(by: {
+            $0.c != $1.c ? $0.c < $1.c : $0.id.uuidString > $1.id.uuidString
+        }) else { return nil }
+        let pools = trainingPools(s)
+        guard let pool = pools.max(by: {
+            let va = Double($0.total) * Operations.trainValue($0.accel.id)
+            let vb = Double($1.total) * Operations.trainValue($1.accel.id)
+            return va != vb ? va < vb : $0.accel.id > $1.accel.id
+        }), pool.total >= minChips(for: pool.accel) else {
+            if let g = s.sites.first(where: { $0.kind == .garage }), Economy.siteCapacityKW(g, s) < 16 {
+                return "No training chips available to beat \(best.name). Upgrade your garage circuit to 16 kW ($45K) or buy/rent GPUs in the Hardware Store."
+            }
+            return "You have no training chips to beat \(best.name) with. Buy or rent some in the Hardware Store."
         }
-        let busy = "\(Fmt.int(pool.inference)) of your \(Fmt.int(pool.owned)) \(pool.accel.name) serve customers, \(Fmt.int(pool.research + pool.leased + pool.swarm + pool.rsi)) are on research, leases or agents"
-        let chips = max(4, pool.owned - Int(Double(pool.total) * s.ops.reserveShare))
-        let d = bestRecipe(s, accel: pool.accel, chips: chips, days: 90, name: nextName(s))
-        guard let est = Physics.estimate(d, state: s), est.memory.ok, est.finishes else {
-            return "\(busy). Even a run on all of them wouldn't finish: research better techniques or buy newer chips."
+        let basis = pool.owned > 0 ? pool.owned : pool.total
+        let ownWord = pool.owned > 0 ? "your \(Fmt.int(pool.owned))" : "your \(Fmt.int(pool.total)) rented"
+        let busy = "\(Fmt.int(pool.inference)) of \(ownWord) \(pool.accel.name) serve customers, \(Fmt.int(pool.research + pool.leased + pool.swarm + pool.rsi)) are on research, leases or agents"
+        let chips = max(minChips(for: pool.accel), basis - Int(Double(pool.total) * s.ops.reserveShare))
+        let d = bestRecipe(s, accel: pool.accel, chips: min(basis, chips), days: 90, name: nextName(s))
+        guard let est = Physics.estimate(d, state: s), est.memory.ok, est.finishes, est.forecast.c.isFinite else {
+            return "\(busy). Even a run on all of them wouldn't finish: research better techniques or add newer chips."
         }
         let gain = est.forecast.c - live
         return gain > 0
-            ? "\(busy). Training on \(Fmt.int(d.chips)) of them for about \(Fmt.days(est.days)) would beat \(best.name) by \(Fmt.trim(gain, 2)): take chips off serving, or buy more."
-            : "\(busy). Even all of them would fall \(Fmt.trim(-gain, 2)) short of \(best.name): research better techniques or buy newer chips."
+            ? "\(busy). Training on \(Fmt.int(d.chips)) of them for about \(Fmt.days(est.days)) would beat \(best.name) by \(Fmt.trim(gain, 2)): pull chips off serving, or add more."
+            : "\(busy). Even all of them would fall \(Fmt.trim(-gain, 2)) short of \(best.name): research better techniques or add newer chips."
     }
 
     /// Starts a proposal as planned. Returns an error text, or nil.
@@ -233,21 +281,26 @@ extension Operations {
                 return
             }
         }
-        let reserve = s.ops.reserveShare
-        let pools = Economy.pools(s).filter { $0.accel.cls != .consumer || $0.total <= 64 }
+        let pools = RunPlanner.trainingPools(s)
         // Chips leased to the market count as spare: they come back for your own training.
-        func spare(_ p: ComputePool) -> Int { max(0, p.free + (s.leases[p.accel.id] ?? 0) - Int(Double(p.total) * reserve)) }
-        guard let pool = pools.filter({ $0.accel.supportsTraining(.bf16) }).max(by: { Double(spare($0)) * $0.accel.bf16 < Double(spare($1)) * $1.accel.bf16 }),
-              spare(pool) >= 4 else { return }
+        func spare(_ p: ComputePool) -> Int { RunPlanner.spareChips(s, p) }
+        guard let pool = pools.max(by: {
+            let va = Double(spare($0)) * trainValue($0.accel.id)
+            let vb = Double(spare($1)) * trainValue($1.accel.id)
+            return va != vb ? va < vb : $0.accel.id > $1.accel.id
+        }) else { return }
+        let floor = RunPlanner.minChips(for: pool.accel)
+        let poolSpare = spare(pool)
+        guard poolSpare >= floor else { return }
         // 3.8: the bar is your best live model: a retired one can't be beaten by (or serve) anything.
         let best = s.models.filter { !$0.retired && !$0.preview }.map(\.c).max() ?? -10
         let days = 90 - 15 * precision
-        var chips = Int(Double(spare(pool)) * (0.7 + 0.3 * precision))
+        var chips = min(poolSpare, max(floor, Int(Double(poolSpare) * (0.7 + 0.3 * precision))))
         // Fewer chips beat a run that spends its life restarting (auto-size already shrinks to a healthy cluster).
-        while chips >= 4 {
+        while chips >= floor {
             let d = RunPlanner.bestRecipe(s, accel: pool.accel, chips: chips, days: days, name: RunPlanner.nextName(s))
             chips = d.chips
-            if let est = Physics.estimate(d, state: s), est.memory.ok, est.goodput >= 0.6, est.days <= 150 {
+            if let est = Physics.estimate(d, state: s), est.memory.ok, est.finishes, est.forecast.c.isFinite, est.totalCost.isFinite, est.goodput >= 0.6, est.days <= 150 {
                 guard est.forecast.c > best + 0.1 else {
                     if !s.opsLog.prefix(8).contains(where: { $0.contains("not past your best") }) {   // once a while, not every pass
                         log(&s, "Training: \(d.name) would reach c \(Fmt.trim(est.forecast.c, 2)) on \(Fmt.int(chips)) \(pool.accel.name), not past your best live model (\(Fmt.trim(best, 2))); not started.")
@@ -272,7 +325,7 @@ extension Operations {
                     s = before
                     log(&s, "Training: couldn't start \(d.name): \(e)")
                 } else {
-                    note(&s, "train", "Training: started \(d.name) on \(Fmt.int(chips)) \(pool.accel.name) — about \(Int(est.days)) days, forecast c \(Fmt.trim(est.forecast.c, 2)) (your best \(Fmt.trim(best, 2))).", money: est.totalCost)
+                    note(&s, "train", "Training: started \(d.name) on \(Fmt.int(chips)) \(pool.accel.name) — about \(Fmt.days(est.days)), forecast c \(Fmt.trim(est.forecast.c, 2)) (your best \(Fmt.trim(best, 2))).", money: est.totalCost)
                 }
                 return
             }

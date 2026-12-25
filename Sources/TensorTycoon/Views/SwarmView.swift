@@ -18,7 +18,7 @@ struct SwarmView: View {
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Your AI organisations").font(.title.weight(.bold))
-                        Text(active > 0 ? "\(s.orgs.count) organisation\(s.orgs.count == 1 ? "" : "s") · \(Fmt.count(active)) agents · worth \(Fmt.count(workforce)) human researchers"
+                        Text(active > 0 ? "\(Fmt.plural(s.orgs.count, "organisation")) · \(Fmt.count(active)) agents · worth \(Fmt.count(workforce)) human researchers"
                                         : "Your own models, put to work. No agents running yet.")
                             .font(.callout).opacity(0.9)
                     }
@@ -33,14 +33,15 @@ struct SwarmView: View {
                 }
             }
             KPIRow(minWidth: 190) {
-                StatTile(title: "Agents running", value: Fmt.count(active), detail: "\(s.orgs.count) organisations · \(s.swarms.count) of \(Swarms.maxSwarms) teams", symbol: "person.3.sequence.fill", tint: .indigo)
+                StatTile(title: "Agents running", value: Fmt.count(active), detail: "\(Fmt.plural(s.orgs.count, "organisation")) · \(s.swarms.count) of \(Swarms.maxSwarms) teams", symbol: "person.3.sequence.fill", tint: .indigo)
                 StatTile(title: "Researcher-equivalents", value: Fmt.count(workforce), detail: "After scaling, overhead and verification", symbol: "brain.head.profile", tint: .purple)
-                StatTile(title: "Agent research", value: "\(Fmt.count(s.swarmRPToday)) RP/day", detail: s.orgTechniques > 0 ? "\(s.orgTechniques) techniques published" : "Added to your research queue", symbol: "lightbulb.max.fill", tint: .pink)
+                StatTile(title: "Agent research", value: "\(Fmt.count(s.swarmRPToday)) RP/day", detail: s.orgTechniques > 0 ? "\(Fmt.plural(s.orgTechniques, "technique")) published" : "Added to your research queue", symbol: "lightbulb.max.fill", tint: .pink)
                 StatTile(title: "Digital workforce", value: "\(Fmt.money(s.laborToday * 365))/yr", detail: "Cap \(Fmt.money(Swarms.laborCap(s) * 365))/yr at your brand", symbol: "briefcase.fill", tint: .green)
                 StatTile(title: "Mission levels", value: "\(Int(s.swarmOps * 100))% · \(Int(s.swarmSilicon * 100))% · \(Int(s.swarmSafety * 100))%",
                          detail: "Training ops · chip design · alignment", symbol: "dial.medium.fill", tint: .teal)
                 StatTile(title: "Tools & equipment", value: "\(Fmt.money(spend * 30.4))/mo", detail: "Organisation budgets being spent", symbol: "wrench.and.screwdriver.fill", tint: .orange)
             }
+            SwarmTraitStrip(state: s)
             if !b.has(.toolUse) {
                 Label("No tool-use research yet: agents run through a prompt-only scaffold at about 60% of their output. Research Tool Use & Function Calling and train it into a model to unlock their full value.",
                       systemImage: "info.circle.fill")
@@ -57,6 +58,46 @@ struct SwarmView: View {
                                subtitle: "Swarms from before organisations. They keep working exactly as they did; turn one into an organisation to add supervisors, verification and a budget.") { HelpButton(term: .swarms) }
                 }
                 ForEach(solo) { sw in SwarmCard(swarm: sw, state: s) }
+            }
+        }
+    }
+}
+
+private struct SwarmTraitStrip: View {
+    let state: GameState
+
+    var body: some View {
+        let s = state
+        let swarmRaw = s.traits.swarm.isFinite ? s.traits.swarm : 0
+        let coordRaw = s.traits.coordination.isFinite ? s.traits.coordination : 0
+        let driftRaw = s.traits.drift.isFinite ? s.traits.drift : 0
+        let laborRaw = s.traits.labor.isFinite ? s.traits.labor : 0
+        let showSwarm = abs(swarmRaw) > 0.005
+        let showCoord = abs(coordRaw) > 0.0005
+        let showDrift = abs(driftRaw) > 0.005
+        let showLabor = abs(laborRaw) > 0.005
+        if showSwarm || showCoord || showDrift || showLabor {
+            HStack(spacing: 8) {
+                if showSwarm {
+                    let mult = max(0.3, 1 + swarmRaw)
+                    Pill(text: "Agent quality ×\(Fmt.trim(mult, 2))", color: swarmRaw >= 0 ? Color.indigo : Color.orange, symbol: "person.3.sequence.fill")
+                        .help("From your doctrine, founder background and culture perks: scales researcher-equivalents per agent (floor 0.3×).")
+                }
+                if showCoord {
+                    Pill(text: "Coordination \(coordRaw >= 0 ? "+" : "−")\(Fmt.trim(abs(coordRaw), 2))", color: coordRaw >= 0 ? Color.purple : Color.orange, symbol: "network")
+                        .help("Added to the agents^exponent scaling curve (capped at \(s.signatureAt(.atlas, 5) ? "0.98" : "0.95"), minus 0.025 per 10× past 10K agents).")
+                }
+                if showDrift {
+                    let keep = s.traits.driftKeep
+                    Pill(text: "Alignment drift ×\(Fmt.trim(keep, 2))", color: keep <= 1 ? Color.green : Color.orange, symbol: "shield.lefthalf.filled")
+                        .help("Multiplies daily alignment drift across swarms and AI organisations (clamped to 0.3×–1.6×).")
+                }
+                if showLabor {
+                    let mult = max(0.3, 1 + laborRaw)
+                    Pill(text: "Workforce demand ×\(Fmt.trim(mult, 2))", color: laborRaw >= 0 ? Color.teal : Color.orange, symbol: "briefcase.fill")
+                        .help("Scales the digital-workforce market cap for your agent labour agency.")
+                }
+                Spacer(minLength: 0)
             }
         }
     }
@@ -106,6 +147,7 @@ struct AgentOrgsDashboardCard: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Alien architecture #\(s.alienArchs.count + 1): \(Fmt.pct(s.xenoInsight / Xeno.insightNeeded(s), decimals: 0))").font(.caption.weight(.semibold))
                     Meter(value: s.xenoInsight / Xeno.insightNeeded(s), tint: .purple, height: 6)
+                        .accessibilityLabel("Alien architecture discovery progress")
                 }
             }
         }
@@ -160,7 +202,7 @@ private struct AgentProfile: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(Fmt.trim(q, q < 0.1 ? 3 : 2)) researcher-eq per agent").font(.callout.weight(.semibold).monospacedDigit())
                 Text(abs(fit - 1) < 0.05 ? "A typical fit for this work" : "\(fit > 1 ? "Strong" : "Weak") in \(kind.domainMix.map { $0.0.short.lowercased() }.joined(separator: ", ")) (\(edge >= 0 ? "+" : "")\(Fmt.trim(edge, 1)) points): \(Fmt.trim(fit, 2))×")
-                    .font(.caption).foregroundStyle(fit >= 1 ? .green : .orange)
+                    .font(.caption).foregroundStyle(fit >= 1 ? Color.green : Color.orange)
             }
             Spacer()
             if !model.design.toolUse {
@@ -310,8 +352,15 @@ private struct FoundOrgCard: View {
                     Label("Needs \(Swarms.tier(kind.minQuality).lowercased())-level agents.", systemImage: "lock.fill").font(.caption).foregroundStyle(.orange)
                 }
                 if autonomy == 2 && oversight < 0.1 {
-                    Label("Millions of unwatched autonomous agents is how containment fails.", systemImage: "exclamationmark.triangle.fill")
+                    Label("Unwatched full-autonomy fleets risk containment failures.", systemImage: "exclamationmark.triangle.fill")
                         .font(.caption).foregroundStyle(.red)
+                } else if autonomy >= 1 && oversight < 0.1 && agents >= 10_000 {
+                    Label("Large fleets with under 10% monitors drift quickly and miss misaligned runs.", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                if s.traits.driftKeep > 1.05 {
+                    Label("Lab traits increase alignment drift (×\(Fmt.trim(s.traits.driftKeep, 2))).", systemImage: "shield.slash.fill")
+                        .font(.caption2).foregroundStyle(.orange)
                 }
                 Button {
                     let budget = funded ? (e.needDaily * 30.4 / 1e4).rounded(.up) * 1e4 : 0
@@ -370,7 +419,7 @@ private struct KindGrid: View {
                 Button { kind = k } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Image(systemName: open ? k.symbol : "lock.fill").foregroundStyle(kind == k ? Color.accentColor : .secondary)
+                            Image(systemName: open ? k.symbol : "lock.fill").foregroundStyle(kind == k ? Color.accentColor : Color.secondary)
                             Text(k.orgTitle).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                         }
                         Text(k.blurb).font(.caption2).foregroundStyle(.secondary).lineLimit(3, reservesSpace: true)
@@ -457,7 +506,8 @@ private struct OversightControls: View {
                 ForEach(0..<3) { i in Text(AgentOrgs.oversightNames[i]).tag(i).disabled(i == 2 && !autonomousOK) }
             }
             .pickerStyle(.segmented)
-            Text("More autonomy works faster (\(Fmt.trim(Swarms.autonomyOutput[autonomy], 2))× output) but drifts out of alignment faster (\(Fmt.trim(Swarms.autonomyDrift[autonomy], 1))× drift)."
+            Text("More autonomy works faster (\(Fmt.trim(Swarms.autonomyOutput[clamp(autonomy, 0, Swarms.autonomyOutput.count - 1)], 2))× output) but drifts out of alignment faster (\(Fmt.trim(Swarms.autonomyDrift[clamp(autonomy, 0, Swarms.autonomyDrift.count - 1)], 1))× drift)."
+                 + (abs(state.traits.drift) > 0.005 ? " Lab traits scale drift ×\(Fmt.trim(state.traits.driftKeep, 2))." : "")
                  + (autonomousOK ? "" : " Full autonomy opens with an engineer-level model or Automated AI Research."))
                 .font(.caption2).foregroundStyle(.secondary)
             HStack {
@@ -500,8 +550,14 @@ private struct OrgCard: View {
                         Text(o.name).font(.title2.weight(.bold)).lineLimit(1)
                         Pill(text: teams.isEmpty ? "No teams" : (paused ? "Paused" : "Running"), color: paused || teams.isEmpty ? .orange : .green)
                         Pill(text: o.kind.orgTitle, color: .purple)
-                        Pill(text: AgentOrgs.oversightNames[o.autonomy], color: o.autonomy == 2 ? .red : .secondary)
-                        if o.incidents > 0 { Pill(text: "\(o.incidents) incident\(o.incidents == 1 ? "" : "s")", color: .red, symbol: "exclamationmark.triangle.fill") }
+                        Pill(text: AgentOrgs.oversightNames[clamp(o.autonomy, 0, AgentOrgs.oversightNames.count - 1)], color: o.autonomy == 2 ? Color.red : Color.secondary)
+                        if o.incidents > 0 { Pill(text: Fmt.plural(o.incidents, "incident"), color: .red, symbol: "exclamationmark.triangle.fill") }
+                    }
+                    let minAlign = AgentOrgViews.minAlignment(o, s)
+                    if !teams.isEmpty && minAlign < 60 {
+                        Label("Low team alignment (\(Int(minAlign))/100) — raise monitors or verification, add supervisors, or audit the team.", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(minAlign < 45 ? Color.red : Color.orange)
                     }
                     Text("Objective: \(o.objective)").font(.callout).foregroundStyle(.secondary)
                     OrgGoalLine(org: o, state: s)
@@ -526,7 +582,7 @@ private struct OrgCard: View {
                 OrgStat(label: "Right first time", value: e.effective > 0 ? Fmt.pct(e.accuracy, decimals: 1) : "—", symbol: "checkmark.seal.fill", tint: .green)
                 OrgStat(label: "Compute", value: "\(Fmt.count(Double(e.chips))) chips", symbol: "cpu", tint: .blue)
                 OrgStat(label: "Compute cost", value: "\(Fmt.money(e.computeDaily * 30.4))/mo", symbol: "bolt.fill", tint: .orange)
-                OrgStat(label: "Budget", value: "\(Fmt.money(e.spendDaily * 30.4)) of \(Fmt.money(o.budgetMonthly))", symbol: "banknote.fill", tint: e.tools < 0.999 ? .orange : .mint)
+                OrgStat(label: "Budget", value: o.budgetMonthly > 0 ? "\(Fmt.money(e.spendDaily * 30.4)) of \(Fmt.money(o.budgetMonthly))" : "Unfunded", symbol: "banknote.fill", tint: e.tools < 0.999 ? Color.orange : Color.mint)
             }
             OrgChart(org: o, eval: e, teams: teams, state: s)
             ActivitiesView(org: o, eval: e, state: s)
@@ -565,7 +621,7 @@ private struct OrgCard: View {
 
 extension OrgCard {
     func orgLine(_ o: AgentOrg, teams: Int, _ s: GameState) -> String {
-        var t = "\(teams) team" + (teams == 1 ? "" : "s")
+        var t = Fmt.plural(teams, "team")
         t += " · founded \(o.founded.gameShort) · " + AgentOrgs.impact(o.kind, s)
         t += " · \(Fmt.money(o.totalSpend)) spent on tools so far"
         return t
@@ -639,19 +695,22 @@ private struct TeamBox: View {
         let agents = max(1, Int(pow(10, agentsLog).rounded()))
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Image(systemName: sw.role.symbol).foregroundStyle(sw.role == .supervisors ? .orange : .accentColor)
+                Image(systemName: sw.role.symbol).foregroundStyle(sw.role == .supervisors ? Color.orange : Color.accentColor)
                 Text(sw.name).font(.callout.weight(.semibold)).lineLimit(1)
                 Spacer()
                 Label("\(Int(sw.alignmentMeasured))", systemImage: "shield.lefthalf.filled").font(.caption)
                     .foregroundStyle(AgentOrgViews.alignColor(sw.alignmentMeasured)).help("Measured alignment, 0–100")
             }
             Text("\(model?.name ?? "?") · \(Fmt.int(sw.chips))× \(accel?.name ?? "?")").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if sw.alignmentMeasured < 55 {
+                Text("Alignment drifting low — consider an audit.").font(.caption2).foregroundStyle(sw.alignmentMeasured < 40 ? Color.red : Color.orange)
+            }
             if sw.paused && store.derived.free(sw.accelID) < sw.chips {
                 Text("Needs \(Fmt.int(sw.chips)) \(accel?.name ?? "chips"); \(Fmt.int(store.derived.free(sw.accelID))) free. Resize it onto chips you have.")
                     .font(.caption2).foregroundStyle(.orange)
             }
             Text("\(Fmt.count(sw.active)) of \(Fmt.count(Double(sw.agents))) agents running\(sw.paused ? " · paused" : "")").font(.caption.monospacedDigit())
-                .foregroundStyle(sw.active + 0.5 < Double(sw.agents) ? .orange : .secondary)
+                .foregroundStyle(sw.active + 0.5 < Double(sw.agents) ? Color.orange : Color.secondary)
             if let ev = eval {
                 Text(sw.role == .supervisors ? "\(Fmt.trim(ev.perAgent, 2)) r-eq per agent · reviews and routes work"
                                              : "\(Fmt.trim(ev.perAgent, ev.perAgent < 0.1 ? 3 : 2)) r-eq/agent · fit \(Fmt.trim(ev.fit, 2))× · \(Fmt.pct(ev.share, decimals: 0)) of output")
@@ -785,7 +844,7 @@ private struct ActivitiesView: View {
                 let open = eval.bestQuality >= a.minQuality
                 HStack(spacing: 8) {
                     Image(systemName: open ? (share >= 0.5 && acts.count > 1 ? "star.fill" : "circle.fill") : "lock.fill")
-                        .font(.caption).foregroundStyle(open ? Color.accentColor : .secondary).frame(width: 16)
+                        .font(.caption).foregroundStyle(open ? Color.accentColor : Color.secondary).frame(width: 16)
                     Text(a.name).font(.callout.weight(.semibold)).frame(width: 230, alignment: .leading)
                     if open {
                         Meter(value: share, tint: .purple, height: 6).frame(width: 120)
@@ -1046,20 +1105,25 @@ private struct SwarmCard: View {
                         Text(sw.name).font(.title2.weight(.bold))
                         Pill(text: sw.paused ? "Paused" : "Running", color: sw.paused ? .orange : .green)
                         Pill(text: sw.mission.rawValue, color: .purple)
-                        Pill(text: AgentSwarm.autonomyNames[sw.autonomy], color: sw.autonomy == 2 ? .red : .secondary)
+                        Pill(text: AgentSwarm.autonomyNames[clamp(sw.autonomy, 0, AgentSwarm.autonomyNames.count - 1)], color: sw.autonomy == 2 ? Color.red : Color.secondary)
                         if sw.experience > 1.01 { Pill(text: "Experience +\(Int((sw.experience - 1) * 100))%", color: .teal, symbol: "graduationcap.fill") }
                         if sw.mission == .trainingOps {
                             let target = sw.targetRunID.flatMap { t in s.runs.first { $0.id == t && Training.isLive($0) } }
                             Pill(text: target.map { "Watching \($0.design.name)" } ?? "Watching every run", color: .indigo, symbol: "eye.fill")
                         }
-                        if sw.incidents > 0 { Pill(text: "\(sw.incidents) incident\(sw.incidents == 1 ? "" : "s")", color: .red, symbol: "exclamationmark.triangle.fill") }
+                        if sw.incidents > 0 { Pill(text: Fmt.plural(sw.incidents, "incident"), color: .red, symbol: "exclamationmark.triangle.fill") }
                     }
                     if model?.retired ?? true {
                         Text("\(model?.name ?? "Its model") is retired, so this swarm can't run. It moves to a live model on its own when one fits; or retune it onto one, or bring \(model?.name ?? "the model") back on Models.")
                             .font(.caption).foregroundStyle(.orange)
                     } else if sw.paused && (sw.chips < 1 || store.derived.free(sw.accelID) < sw.chips) {
-                        Text("It needs \(Fmt.int(sw.chips)) \(accel?.name ?? "chips") and \(Fmt.int(store.derived.free(sw.accelID))) are free, so it can't resume. Retune it onto chips you have; it restarts when you apply.")
+                        Text("It needs \(Fmt.int(sw.chips)) \(accel?.name ?? "chips"); \(Fmt.int(store.derived.free(sw.accelID))) free, so it can't resume. Retune it onto chips you have; it restarts when you apply.")
                             .font(.caption).foregroundStyle(.orange)
+                    }
+                    if align < 60 && !sw.paused {
+                        Label("Low alignment (\(Int(align))/100) — raise monitors or run an audit before drift triggers an incident.", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(align < 45 ? Color.red : Color.orange)
                     }
                     Text("\(model?.name ?? "?") · \(Fmt.int(sw.chips))× \(accel?.name ?? "?") · oversight \(Int(sw.oversight * 100))% · since \(sw.started.gameShort)")
                         .font(.callout).foregroundStyle(.secondary)

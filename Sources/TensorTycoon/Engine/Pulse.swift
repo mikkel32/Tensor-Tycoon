@@ -61,8 +61,8 @@ enum Pulse {
             return cast(Cast.weighted(s, "pulse-you|\(key)", mine.map { ($0, 0.3 + $0.stature) }))
         case "rival":
             return cast(Voices.rival(s, excluding: [lab], "pulse|\(key)").flatMap { sounds($0) && !avoid.contains($0.id) ? $0 : nil })
-        // Officials who test models before release.
-        case "tester": return find { $0.castKind == .official && ($0.org.contains("Institute") || $0.org.contains("Office")) }
+        // Officials who test models before release (never state AGs).
+        case "tester": return find { $0.castKind == .official && ($0.org.contains("AI Safety Institute") || $0.org == "the US AI Standards Office" || $0.org == "the EU AI Office") }
         case "analyst": return find { Voices.isAnalyst($0) }
         case "reporter": return find { $0.castKind == .journalist && $0.voiceStyle == .reporter }
         case "investor": return find { $0.castKind == .investor && $0.voiceStyle.family != .skeptic }
@@ -156,18 +156,19 @@ enum Pulse {
         let n = sameDay >= 6 ? 1 : count ?? (1 + Int(roll(s, "count|\(key)") * 1.5 + importance * 1.2))
         let lab = labs.first ?? ""
         var usedPools: Set<String> = []
-        var usedAuthors: Set<String> = Set(s.pulse.prefix(3).map { $0.author.isEmpty ? $0.handle : $0.author })
+        var usedAuthors: Set<String> = Set(s.pulse.prefix(5).map { $0.author.isEmpty ? $0.handle : $0.author })
         var posted = 0
         let today = RivalIntel.dayIndex(s.date)
         let last = lastPosted(s, "p.\(event)")
         // A hashed starting line and stride (one roll each), so different events start from different voices.
-        let count = lines.count
-        let start = Int(roll(s, "order|\(key)") * Double(count)) % count
-        let strides = [1, 3, 5, 7, 11].filter { count % $0 != 0 || $0 == 1 }
+        let lineCount = lines.count
+        let start = Int(roll(s, "order|\(key)") * Double(lineCount)) % lineCount
+        let strides = [1, 3, 5, 7, 11].filter { lineCount % $0 != 0 || $0 == 1 }
         let step = strides[Int(roll(s, "stride|\(key)") * Double(strides.count)) % strides.count]
-        let order = (0..<count).map { (start + $0 * step) % count }
+        let order = (0..<lineCount).map { (start + $0 * step) % lineCount }
         let fresh = order.filter { k in last[k].map { today - $0 >= freshDays } ?? true }
-        let stale = allowStale ? order.filter { k in !fresh.contains(k) }.sorted { (last[$0] ?? 0) < (last[$1] ?? 0) } : []
+        let freshSet = Set(fresh)
+        let stale = allowStale ? order.filter { !freshSet.contains($0) }.sorted { (last[$0] ?? 0) < (last[$1] ?? 0) } : []
         for (pass, ks) in [fresh, stale].enumerated() {
             for k in ks where posted < (pass == 0 ? n : 1) {
                 let (tagSub, textSub) = Voices.split(lines[k])
@@ -183,6 +184,7 @@ enum Pulse {
                 var v = vars
                 v["name"] = v["name"] ?? a.name
                 guard let text = Voices.fill(String(textSub), v) else { continue }
+                guard !s.pulse.prefix(20).contains(where: { $0.text == text }) else { continue }
                 add(&s, a, text: text, labs: labs, tone: (baseTone[pool] ?? 0) + shift, kind: kind(of: pool, event: event), topic: event,
                     importance: importance, key: "\(key)|\(k)")
                 markPosted(&s, "p.\(event)", line: k, day: today)
@@ -290,17 +292,18 @@ enum Pulse {
             if let m = c.models.max(by: { $0.index < $1.index }) { best.append((c.id, m.name, m.index)) }
         }
         if let m = s.releasedModels.max(by: { $0.index < $1.index }) { best.append(("player", m.name, m.index)) }
-        best.sort { $0.index > $1.index }
+        best.sort { ($0.index, $0.lab) > ($1.index, $1.lab) }
         if best.count >= 2 {
             let a = best[0], b = best[1]
-            let close = a.index - b.index < 1.5 && a.lab != "player" && b.lab != "player"
+            let close = a.index - b.index < 1.5
             if a.lab == "player" && s.monthsAtTop >= 2 {
                 var v = base
                 v["months"] = "\(s.monthsAtTop)"
                 topics.append(("amb.board.you", ["player"], v, 1.2))
             } else if close {
-                var v = base.merging(Voices.labVars(s, a.lab)) { x, _ in x }
-                v["other"] = Cast.short(b.lab)
+                var v = base.merging(Voices.labVars(s, a.lab == "player" ? b.lab : a.lab)) { x, _ in x }
+                v["lab"] = a.lab == "player" ? s.companyName : Cast.short(a.lab)
+                v["other"] = b.lab == "player" ? s.companyName : Cast.short(b.lab)
                 topics.append(("amb.board.close", [a.lab, b.lab], v, 1.3))
             } else if a.lab != "player" {
                 var v = base.merging(Voices.labVars(s, a.lab)) { x, _ in x }
@@ -360,7 +363,180 @@ enum Pulse {
             if list.count > 24 { list.removeFirst(list.count - 24) }
             s.voiceRecent["amb"] = list
         }
+        reactV39(&s)
         computeBuzz(&s)
+    }
+
+    // MARK: v3.9 event reactions (weekly, zero daily cost, zero s.rng usage)
+
+    /// Picks a specific active watcher when available (for crisp domain authenticity), falling back to a persona pool.
+    static func v39Author(_ s: GameState, watchers: [String], pools: [String], avoid: Set<String>, key: String) -> Author? {
+        let freshWatchers = watchers.compactMap { Cast.person(s, id: $0) }.filter { $0.active && !avoid.contains($0.id) }
+        if let picked = Cast.pick(s, "v39w|\(key)", freshWatchers) { return cast(picked) }
+        for pool in pools {
+            if let a = author(s, pool: pool, lab: "player", person: "", key: "v39p|\(key)|\(pool)", avoid: avoid) { return a }
+        }
+        return nil
+    }
+
+    @discardableResult
+    static func postV39(_ s: inout GameState, text: String, topic: String, kind: PulseKind, tone: Double, importance: Double,
+                        key: String, watchers: [String], pools: [String], used: inout Set<String>) -> Bool {
+        let sameDay = s.pulse.prefix(14).filter { $0.date == s.date }.count
+        guard sameDay < 12, !s.pulse.prefix(20).contains(where: { $0.text == text }) else { return false }
+        guard let a = v39Author(s, watchers: watchers, pools: pools, avoid: used, key: key) else { return false }
+        add(&s, a, text: text, labs: ["player"], tone: tone, kind: kind, topic: topic, importance: importance, key: key)
+        used.insert(a.id.isEmpty ? a.handle : a.id)
+        return true
+    }
+
+    /// Reacts freshly once per v3.9 milestone without touching external engines or scanning catalogs daily.
+    static func reactV39(_ s: inout GameState) {
+        let logKey = "v39"
+        let firstRun = s.voiceRecent[logKey] == nil
+        var seen = Set(s.voiceRecent[logKey] ?? ["init"])
+        if !seen.contains("init") { seen.insert("init") }
+        var used = Set(s.pulse.prefix(5).map { $0.author.isEmpty ? $0.handle : $0.author })
+        var postedThisWeek = 0
+        let maxPerWeek = 3
+
+        func mark(_ k: String) { seen.insert(k) }
+
+        // 1. Paper Sprints (fired within the last 10 days).
+        if let sprintDate = s.lastPaperSprintDate {
+            let age = Cast.days(sprintDate, s.date)
+            let token = "sprint|\(RivalIntel.dayIndex(sprintDate))"
+            if age >= 0 && age <= 10 && !seen.contains(token) && postedThisWeek < maxPerWeek {
+                let lines = [
+                    "\(s.companyName) just burned midnight cash on a paper sprint. Half the labs talk about velocity; they're buying ablation hours.",
+                    "A \(s.companyName) paper sprint landed this week. Reviewer 2 hasn't slept, either.",
+                    "Targeted compute burst from \(s.companyName) — clean way to jump a research bottleneck without a full-cluster detour.",
+                ]
+                let k = RivalIntel.dayIndex(sprintDate) % lines.count
+                if postV39(&s, text: lines[k], topic: "paper_sprint", kind: .bench, tone: 0.45, importance: 0.45,
+                           key: token, watchers: ["ac-muon-opt", "ac-chen-opt", "ac-rlvr-sys"], pools: ["bench", "joker", "insider"], used: &used) {
+                    postedThisWeek += 1
+                    mark(token)
+                }
+            }
+        }
+
+        // 2. Indie & Efficiency Track wins.
+        let indieNow = s.indieContestWins
+        let prevIndie = seen.first { $0.hasPrefix("indie@") }.flatMap { Int($0.dropFirst(6)) } ?? -1
+        if firstRun && prevIndie < 0 && !s.news.prefix(15).contains(where: { $0.title.contains("Indie & Efficiency Track") && Cast.days($0.date, s.date) <= 14 }) {
+            mark("indie@\(indieNow)")
+        } else if indieNow > max(0, prevIndie) && postedThisWeek < maxPerWeek {
+            let label = indieNow == 1 ? "their first" : "#\(indieNow)"
+            let lines = [
+                "\(s.companyName) just took \(label) Indie & Efficiency Track win. Small cluster, sharp recipe, zero excuses.",
+                "Another podium for lean teams: \(s.companyName) swept the Indie & Efficiency Track (\(indieNow) total). Hyperscalers hate this one trick.",
+                "\(s.companyName) won the Indie & Efficiency Track again. Turns out tokens per watt still wins friends.",
+            ]
+            let key = "indie|\(indieNow)"
+            if postV39(&s, text: lines[indieNow % lines.count], topic: "indie_win", kind: .hype, tone: 0.65, importance: 0.6,
+                       key: key, watchers: ["in-inference-founder", "cr-open-maint", "po-vestergaard"], pools: ["dev", "booster", "bench"], used: &used) {
+                postedThisWeek += 1
+                seen = seen.filter { !$0.hasPrefix("indie@") }
+                mark("indie@\(indieNow)")
+            }
+        }
+
+        // 3. Boutique LoRA specialists making waves (live fine-tuned or <=16B player model).
+        if postedThisWeek < maxPerWeek,
+           let lora = s.models.filter({ $0.released && !$0.retired && ($0.design.mode == .finetune || $0.design.paramsB <= 16.0) })
+                .sorted(by: { ($0.index, $0.id.uuidString) > ($1.index, $1.id.uuidString) }).first {
+            let token = "lora|\(lora.id.uuidString)"
+            let freshModel = lora.releaseDate.map { Cast.days($0, s.date) <= 14 } ?? false
+            let strongArena = (s.arena.ranks[lora.id.uuidString] ?? 99) <= 15
+            if !seen.contains(token) && (freshModel || strongArena) {
+                if firstRun && !freshModel && !strongArena {
+                    mark(token)
+                } else {
+                    let size = lora.design.paramsB > 0 ? "\(Fmt.trim(lora.design.paramsB, 0))B" : "compact"
+                    let line = strongArena
+                        ? "A \(size) specialist? \(s.companyName)'s \(lora.name) is sitting inside the arena top 15 and embarrassing monoliths ten times its weight."
+                        : "\(s.companyName) shipped \(lora.name) (\(size)\(lora.design.mode == .finetune ? ", LoRA-tuned" : "")). Boutique efficiency specialists keep eating generalist lunch."
+                    if postV39(&s, text: line, topic: "boutique_lora", kind: .bench, tone: 0.55, importance: 0.55,
+                               key: token, watchers: ["cr-open-maint", "in-inference-founder", "ac-sparse-attn"], pools: ["dev", "bench", "joker"], used: &used) {
+                        postedThisWeek += 1
+                        mark(token)
+                    }
+                }
+            }
+        }
+
+        // 4. Culture Mastery (newly mastered 5-tier branches).
+        for branch in CultureCatalog.masteredBranches(s.perks) {
+            let token = "mastery|\(branch.rawValue)"
+            guard !seen.contains(token) else { continue }
+            if firstRun {
+                mark(token)
+                continue
+            }
+            guard postedThisWeek < maxPerWeek else { break }
+            let line = "You can feel the culture inside \(s.companyName) now — full mastery of \(branch.rawValue). Harder to copy than any single model."
+            if postV39(&s, text: line, topic: "culture_mastery", kind: .reaction, tone: 0.5, importance: 0.55,
+                       key: token, watchers: ["an-hartley", "in-krishnan"], pools: ["insider", "analyst", "dev"], used: &used) {
+                postedThisWeek += 1
+                mark(token)
+            }
+        }
+
+        // 5. Build Synergies (Doctrine + Background + Perks/Kit combos).
+        for syn in TraitSynergies.active(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit) {
+            let token = "synergy|\(syn.id)"
+            guard !seen.contains(token) else { continue }
+            if firstRun {
+                mark(token)
+                continue
+            }
+            guard postedThisWeek < maxPerWeek else { break }
+            let line = "\(s.companyName) clicked into a rare build — \(syn.name). Doctrine, leadership and culture all pulling the exact same way."
+            if postV39(&s, text: line, topic: "build_synergy", kind: .hype, tone: 0.55, importance: 0.6,
+                       key: token, watchers: ["an-hartley", "in-inference-founder", "an-liang"], pools: ["analyst", "insider", "booster"], used: &used) {
+                postedThisWeek += 1
+                mark(token)
+            }
+        }
+
+        // 6. 16-Hi HBM, glass-substrate CPO, and wafer-scale custom silicon.
+        for d in s.semi.designs.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
+            guard let qual = d.qualified else { continue }
+            let recentQual = Cast.days(qual, s.date) <= 14
+            let specs: [(tag: String, hit: Bool, text: String, watchers: [String], pools: [String])] = [
+                ("wafer", d.die == "wafer_scale",
+                 "\(s.companyName) qualified a wafer-scale engine (\(d.name)). Somewhere a packaging engineer just framed the die shot.",
+                 ["pr-weiss", "an-liang", "pr-mori"], ["analyst", "booster", "joker"]),
+                ("cpo", d.die == "glass_cpo",
+                 "\(s.companyName)'s \(d.name) qualified on glass-substrate co-packaged optics. Less copper loss, higher link density — datacentre architects are taking notes.",
+                 ["an-cpo-photonics", "pr-weiss", "pr-mori"], ["analyst", "dev", "finance"]),
+                ("hbm16", d.stacks >= 16,
+                 "\(s.companyName) got 16-Hi HBM qualified on \(d.name). While everyone fights warpage and thermal voids, they shipped the stack.",
+                 ["an-liang", "pr-mori", "pr-weiss"], ["finance", "analyst", "insider"]),
+            ]
+            for sp in specs where sp.hit {
+                let token = "chip|\(sp.tag)|\(d.id.uuidString)"
+                guard !seen.contains(token) else { continue }
+                if firstRun && !recentQual {
+                    mark(token)
+                    continue
+                }
+                guard postedThisWeek < maxPerWeek else { break }
+                if postV39(&s, text: sp.text, topic: "silicon_\(sp.tag)", kind: .money, tone: 0.55, importance: 0.7,
+                           key: token, watchers: sp.watchers, pools: sp.pools, used: &used) {
+                    postedThisWeek += 1
+                    mark(token)
+                }
+            }
+        }
+
+        // Keep v39 state bounded without evicting qualified-chip markers due to sprint/lora churn.
+        let fixed = seen.filter { $0 == "init" || $0.hasPrefix("indie@") || $0.hasPrefix("mastery|") || $0.hasPrefix("synergy|") }.sorted()
+        let chips = seen.filter { $0.hasPrefix("chip|") }.sorted().suffix(60)
+        let loras = seen.filter { $0.hasPrefix("lora|") }.sorted().suffix(24)
+        let sprints = seen.filter { $0.hasPrefix("sprint|") }.sorted().suffix(4)
+        s.voiceRecent[logKey] = fixed + Array(chips) + Array(loras) + Array(sprints)
     }
 
     /// Each lab's attention (0–100) and tone over the last `window` days, newer and louder posts counting more.
@@ -368,7 +544,7 @@ enum Pulse {
         var raw: [String: Double] = [:], toneSum: [String: Double] = [:], count: [String: Int] = [:]
         for p in s.pulse {
             let age = Cast.days(p.date, s.date)
-            guard age <= window else { continue }
+            guard age >= 0 && age <= window else { continue }
             let w = exp(-Double(age) / 30) * (0.6 + 0.4 * min(1, log10(1 + Double(p.likes)) / 4))
             for lab in p.labs {
                 raw[lab, default: 0] += w
@@ -380,7 +556,7 @@ enum Pulse {
         ids.insert("player")
         ids.formUnion(raw.keys)
         var out: [String: LabBuzz] = [:]
-        for id in ids {
+        for id in ids.sorted() {
             var b = s.buzz[id] ?? LabBuzz()
             let r = raw[id] ?? 0
             b.attention = 100 * (1 - exp(-r / 5))

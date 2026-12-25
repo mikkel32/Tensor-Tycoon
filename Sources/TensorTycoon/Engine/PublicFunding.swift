@@ -237,31 +237,36 @@ enum GovRequests {
         for i in s.publicProgram.grants.indices where s.publicProgram.grants[i].status == .active {
             let r = s.publicProgram.grants[i]
             if !r.arrived, let at = r.arrives, s.date >= at { deliver(&s, i) }
-            for j in r.tasks.indices where !r.tasks[j].done && measure(r.tasks[j], r, s) >= r.tasks[j].target {
+            let cur = s.publicProgram.grants[i]
+            for j in cur.tasks.indices where !cur.tasks[j].done && measure(cur.tasks[j], cur, s) >= cur.tasks[j].target {
                 s.publicProgram.grants[i].tasks[j].done = true
             }
             let all = s.publicProgram.grants[i].tasks.allSatisfy(\.done)
-            if all && (r.arrived || r.arrives == nil) {
+            if all && (cur.arrived || cur.arrives == nil) {
                 s.publicProgram.grants[i].status = .completed
                 s.publicProgram.grants[i].closed = s.date
                 s.publicProgram.grantsCompleted += 1
                 s.publicProgram.oversight = clamp(s.publicProgram.oversight + 5, 0, 100)
+                s.boardConfidence = s.publicProgram.oversight
                 s.culturePoints += 1
-                PublicProgram.note(&s, "Every task for “\(r.title)” delivered: oversight +5, +1 culture point.", good: true)
-                Sim.news(&s, "Commitments met: \(r.title)", "The committee signs off every task attached to it. Oversight confidence rises and the programme earns a culture point.",
+                PublicProgram.note(&s, "Every task for “\(cur.title)” delivered: oversight +5, +1 culture point.", good: true)
+                Sim.news(&s, "Commitments met: \(cur.title)", "The committee signs off every task attached to it. Oversight confidence rises and the programme earns a culture point.",
                          .policy, image: "gov_capitol", important: true, good: true)
-            } else if s.date > r.due {
+            } else if s.date > cur.due {
                 s.publicProgram.grants[i].status = .failed
                 s.publicProgram.grants[i].closed = s.date
                 s.publicProgram.grantsFailed += 1
-                let withheld = r.kind == .funding ? r.amount * clawbackShare : 0
+                let withheld = cur.kind == .funding ? cur.amount * clawbackShare : 0
                 s.publicProgram.clawback += withheld
-                let taken = r.kind == .chips ? reclaim(&s, r) : 0
+                let taken = cur.kind == .chips ? reclaim(&s, cur) : 0
                 s.publicProgram.oversight = clamp(s.publicProgram.oversight - 8, 0, 100)
-                let left = r.tasks.filter { !$0.done }.count
-                let cost = withheld > 0 ? ", \(Fmt.money(withheld)) withheld from coming budgets" : taken > 0 ? ", \(Fmt.int(taken)) GPUs reassigned to other agencies" : ""
-                PublicProgram.note(&s, "Missed \(left) task\(left == 1 ? "" : "s") for “\(r.title)”: oversight −8\(cost).", good: false)
-                Sim.news(&s, "Commitments missed: \(r.title)", "\(left) task\(left == 1 ? " was" : "s were") not delivered by \(r.due.gameShort). Oversight confidence falls\(cost).",
+                s.boardConfidence = s.publicProgram.oversight
+                let left = s.publicProgram.grants[i].tasks.filter { !$0.done }.count
+                let cost = withheld > 0
+                    ? ", \(Fmt.money(withheld)) withheld from coming budgets"
+                    : (cur.kind == .chips ? (taken > 0 ? ", \(Fmt.int(taken)) GPUs reassigned to other agencies" : ", no idle GPUs available to reassign") : "")
+                PublicProgram.note(&s, "Missed \(left) task\(left == 1 ? "" : "s") for “\(cur.title)”: oversight −8\(cost).", good: false)
+                Sim.news(&s, "Commitments missed: \(cur.title)", "\(left) task\(left == 1 ? " was" : "s were") not delivered by \(cur.due.gameShort). Oversight confidence falls\(cost).",
                          .policy, important: true, good: false)
             }
         }
@@ -437,6 +442,7 @@ enum Commissions {
                 close(&s, i, .failed)
                 s.publicProgram.commissionsFailed += 1
                 s.publicProgram.oversight = clamp(s.publicProgram.oversight - 4, 0, 100)
+                s.boardConfidence = s.publicProgram.oversight
                 PublicProgram.note(&s, "Missed the \(c.agency) order (\(c.title)): oversight −4. The up-front payment is kept.", good: false)
                 Sim.news(&s, "\(c.agency) cancels its model order", "The deadline for the \(c.title.lowercased()) passed without a model that met the bar. Oversight confidence falls 4 points.",
                          .policy, important: true, good: false)
@@ -445,6 +451,7 @@ enum Commissions {
                 if c.internalOnly, m?.released == true {
                     close(&s, i, .cancelled)
                     s.publicProgram.oversight = clamp(s.publicProgram.oversight - 10, 0, 100)
+                    s.boardConfidence = s.publicProgram.oversight
                     PublicProgram.note(&s, "\(c.modelName) was released publicly against the \(c.agency)'s terms: contract ended, oversight −10.", good: false)
                     Sim.news(&s, "\(c.agency) pulls \(c.modelName)", "The model it paid for was meant to stay internal. The service contract ends and oversight falls 10 points.",
                              .policy, important: true, good: false)
@@ -564,7 +571,9 @@ extension GameState {
         boardConfidence = publicProgram.oversight
         culturePoints += 1
         Stakeholders.move(&self, ["public": 1], "\(m.name) delivered to the \(c.agency)")
-        PublicProgram.note(&self, "Delivered \(m.name) to the \(c.agency): \(Fmt.money(c.value * (1 - Commissions.upfront))) now, \(Fmt.money(c.serviceYearly)) a year for \(c.serviceMonths / 12) years. Oversight +4.", good: true)
+        let yrs = c.serviceMonths / 12
+        let termText = yrs == 1 ? "1 year" : "\(yrs) years"
+        PublicProgram.note(&self, "Delivered \(m.name) to the \(c.agency): \(Fmt.money(c.value * (1 - Commissions.upfront))) now, \(Fmt.money(c.serviceYearly)) a year for \(termText). Oversight +4.", good: true)
         Sim.news(&self, "\(m.name) goes to work at the \(c.agency)", "The \(c.title.lowercased()) passed every check. \(Fmt.money(c.value * (1 - Commissions.upfront))) on delivery, then \(Fmt.money(c.serviceYearly)) a year to run it; oversight confidence rises.",
                  .policy, image: "gov_capitol", important: true, good: true)
         return nil

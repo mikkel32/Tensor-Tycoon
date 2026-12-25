@@ -25,6 +25,7 @@ struct CountrySelectionView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+                .accessibilityLabel("Headquarters view mode")
                 .frame(width: 200)
             }
             if comparing {
@@ -89,7 +90,18 @@ private struct SourcedRow: View {
     var body: some View {
         HStack(spacing: 6) {
             SpecRow(label: label, value: value)
-            ProvenanceBadge(kind: kind).frame(width: 96, alignment: .trailing)
+            ProvenanceBadge(kind: kind)
+                .fixedSize(horizontal: true, vertical: false)
+                .help(kind.tooltip)
+        }
+    }
+}
+
+private extension Provenance {
+    var tooltip: String {
+        switch self {
+        case .fact(let year): "Real statutory figure or programme date (\(year))"
+        case .estimate: "Rounded in-game simplification calibrated to published sources"
         }
     }
 }
@@ -143,17 +155,23 @@ private struct CountryCard: View {
                 Text(country.tagline).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
 
                 // Cities
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     ForEach(country.cities) { c in
                         Button { select(c.id) } label: {
                             Text(c.name).font(.caption.weight(.semibold)).lineLimit(1)
-                                .padding(.horizontal, 9).padding(.vertical, 4)
+                                .padding(.horizontal, 8).padding(.vertical, 4)
                                 .background(selected && c.id == cityID ? Color.accentColor.opacity(0.85) : Theme.insetFill, in: .capsule)
                                 .foregroundStyle(selected && c.id == cityID ? Color.white : Color.primary)
                         }
                         .buttonStyle(.plain)
+                        .help("Set headquarters city to \(c.name)")
+                        .accessibilityLabel("\(c.name), \(country.name)")
+                        .accessibilityAddTraits(selected && c.id == cityID ? .isSelected : [])
                     }
                 }
+
+                // Energy, talent, and regional foundry badges
+                CountryBadges(country: country)
 
                 // At a glance
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
@@ -199,6 +217,25 @@ private struct Glance: View {
             Image(systemName: symbol).font(.caption2).foregroundStyle(.secondary).frame(width: 14)
             Text(label).font(.caption).foregroundStyle(.secondary)
             Text(value).font(.caption.weight(.semibold).monospacedDigit())
+        }
+    }
+}
+
+private struct CountryBadges: View {
+    let country: HQCountry
+
+    var body: some View {
+        let energy = CountryText.energyBadge(country)
+        let talent = CountryText.talentBadge(country)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 5, alignment: .leading)], alignment: .leading, spacing: 5) {
+            Pill(text: energy.label, color: energy.color, symbol: energy.symbol)
+                .help(energy.help)
+            Pill(text: talent.label, color: talent.color, symbol: talent.symbol)
+                .help(talent.help)
+            if country.region == .eu {
+                Pill(text: "EuroFoundry", color: .purple, symbol: "cpu.fill")
+                    .help("EU regional custom-silicon option: EuroFoundry Dresden (EU Chips Act grants) buffers against Pacific strait risk and export shocks.")
+            }
         }
     }
 }
@@ -257,6 +294,11 @@ private struct CountryDetails: View {
                     SourcedRow(label: "Build cost at home", value: CountryText.buildCost(country), kind: .estimate)
                     Text(loc.blurb).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+                if country.region == .eu {
+                    SourcedRow(label: "Regional foundry", value: "EuroFoundry Dresden (EU Chips Act)", kind: .estimate)
+                    Text("Higher wafer costs and ~1.8 years behind the leading edge, but insulated from Pacific strait risk and export shocks.")
+                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
             Section2(title: "Government", symbol: "building.columns.fill") {
                 SpecRow(label: "Rules", value: country.regionLabel)
@@ -277,9 +319,10 @@ private struct CountryDetails: View {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Label("\(p.name.prefix(1).uppercased() + p.name.dropFirst())", systemImage: p.kind == .compute ? "cpu" : (p.kind == .contract ? "signature" : "eurosign.circle"))
                             .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
                         if !p.real.isEmpty {
-                            Text(p.real).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            Text(p.real).font(.caption2).foregroundStyle(.secondary).lineLimit(1).help(p.real)
                         }
                         if year < p.from {
                             Pill("from \(Int(p.from))", tone: .neutral)
@@ -287,20 +330,40 @@ private struct CountryDetails: View {
                     }
                 }
                 ForEach(affinityIDs, id: \.self) { id in
-                    Label("Partners give \(ProductLines.name(id)) a head start", systemImage: "gearshape.2.fill").font(.caption)
+                    Label("Partners give \(ProductLines.name(id)) a head start", systemImage: "gearshape.2.fill")
+                        .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            HStack(alignment: .top, spacing: 14) {
-                VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Strengths").font(.caption2.weight(.bold)).foregroundStyle(Theme.good)
                     ForEach(country.pros, id: \.self) { p in
-                        Label { Text(p) } icon: { Image(systemName: "plus.circle.fill").foregroundStyle(Theme.good) }.font(.caption)
+                        Label {
+                            Text(p).fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: "plus.circle.fill").foregroundStyle(Theme.good)
+                        }
+                        .font(.caption)
                     }
                 }
-                VStack(alignment: .leading, spacing: 3) {
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(Theme.good.opacity(0.06), in: .rect(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Trade-offs").font(.caption2.weight(.bold)).foregroundStyle(Theme.warning)
                     ForEach(country.cons, id: \.self) { c in
-                        Label { Text(c) } icon: { Image(systemName: "minus.circle.fill").foregroundStyle(Theme.warning) }.font(.caption)
+                        Label {
+                            Text(c).fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: "minus.circle.fill").foregroundStyle(Theme.warning)
+                        }
+                        .font(.caption)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(Theme.warning.opacity(0.06), in: .rect(cornerRadius: 8))
             }
             Section2(title: "Estimated startup costs (first year)", symbol: "banknote.fill") {
                 SpecRow(label: "Payroll: founders + 6 hires, with on-costs", value: Fmt.money(one.payroll), estimated: true)
@@ -313,7 +376,11 @@ private struct CountryDetails: View {
                 }
             }
             Section2(title: "Suggested strategies", symbol: "lightbulb.fill") {
-                ForEach(country.strategies, id: \.self) { Label($0, systemImage: "arrow.right.circle").font(.caption) }
+                ForEach(country.strategies, id: \.self) {
+                    Label($0, systemImage: "arrow.right.circle")
+                        .font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Text("Sources: \(country.sources) Statutory rates are real 2024 rules; values marked \"game estimate\" are rounded simplifications.")
                 .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
@@ -386,6 +453,7 @@ private struct CountryComparison: View {
 
     private struct Metric {
         let label: String
+        let help: String
         let value: (HQCountry, HQCity) -> Double
         let text: (HQCountry, HQCity) -> String
         /// Lower is better.
@@ -394,16 +462,16 @@ private struct CountryComparison: View {
 
     private var metrics: [Metric] {
         [
-            Metric(label: "Tax", value: { c, _ in c.corporateTax }, text: { c, _ in Fmt.pct(c.corporateTax, decimals: 1) }, lower: true),
-            Metric(label: "Lab pay", value: { c, city in c.pay(city) }, text: { c, city in "×\(Fmt.trim(c.pay(city), 2))" }, lower: true),
-            Metric(label: "Cost per hire", value: { c, city in c.netPayrollFactor(city) }, text: { c, city in "×\(Fmt.trim(c.netPayrollFactor(city), 2))" }, lower: true),
-            Metric(label: "Office", value: { c, city in c.id == "us" ? 1 : city.office }, text: { c, city in "×\(Fmt.trim(c.id == "us" ? 1 : city.office, 2))" }, lower: true),
-            Metric(label: "Candidates", value: { c, city in Double(c.candidates(city)) }, text: { c, city in "\(c.candidates(city))" }, lower: false),
-            Metric(label: "Poaching", value: { c, _ in c.brainDrain }, text: { c, _ in "×\(Fmt.trim(c.brainDrain, 2))" }, lower: true),
-            Metric(label: "DC power", value: { c, _ in c.location?.powerPrice ?? c.power }, text: { c, _ in "$\(Fmt.trim(c.location?.powerPrice ?? c.power, 3))" }, lower: true),
-            Metric(label: "Early rounds", value: { c, _ in c.investorDepth }, text: { c, _ in "×\(Fmt.trim(c.investorDepth, 2))" }, lower: false),
-            Metric(label: "Grants/yr", value: { c, _ in c.expectedGrantsAtStart(year) }, text: { c, _ in c.expectedGrantsAtStart(year) == 0 ? "—" : "≈\(Fmt.trim(c.expectedGrantsAtStart(year), 1))" }, lower: false),
-            Metric(label: "Year one", value: { c, city in let o = c.yearOne(city, year: year); return o.payroll + o.office },
+            Metric(label: "Tax", help: "Statutory corporate income tax rate (US: federal only)", value: { c, _ in c.corporateTax }, text: { c, _ in Fmt.pct(c.corporateTax, decimals: 1) }, lower: true),
+            Metric(label: "Lab pay", help: "Frontier-lab gross pay relative to San Francisco", value: { c, city in c.pay(city) }, text: { c, city in "×\(Fmt.trim(c.pay(city), 2))" }, lower: true),
+            Metric(label: "Cost per hire", help: "Gross pay plus employer social contributions vs San Francisco", value: { c, city in c.netPayrollFactor(city) }, text: { c, city in "×\(Fmt.trim(c.netPayrollFactor(city), 2))" }, lower: true),
+            Metric(label: "Office", help: "Office rent multiplier vs San Francisco", value: { c, city in c.id == "us" ? 1 : city.office }, text: { c, city in "×\(Fmt.trim(c.id == "us" ? 1 : city.office, 2))" }, lower: true),
+            Metric(label: "Candidates", help: "Available hiring candidates at once while small", value: { c, city in Double(c.candidates(city)) }, text: { c, city in "\(c.candidates(city))" }, lower: false),
+            Metric(label: "Poaching", help: "Foreign poaching pressure vs San Francisco baseline", value: { c, _ in c.brainDrain }, text: { c, _ in "×\(Fmt.trim(c.brainDrain, 2))" }, lower: true),
+            Metric(label: "DC power", help: "Home datacenter grid electricity price ($/kWh)", value: { c, _ in c.location?.powerPrice ?? c.power }, text: { c, _ in "$\(Fmt.trim(c.location?.powerPrice ?? c.power, 3))" }, lower: true),
+            Metric(label: "Early rounds", help: "Early-stage VC pricing multiplier vs Silicon Valley", value: { c, _ in c.investorDepth }, text: { c, _ in "×\(Fmt.trim(c.investorDepth, 2))" }, lower: false),
+            Metric(label: "Grants/yr", help: "Expected grant and public-compute offers per year at start", value: { c, _ in c.expectedGrantsAtStart(year) }, text: { c, _ in c.expectedGrantsAtStart(year) == 0 ? "—" : "≈\(Fmt.trim(c.expectedGrantsAtStart(year), 1))" }, lower: false),
+            Metric(label: "Year one", help: "Estimated founders + 6 hires payroll and office rent in year one", value: { c, city in let o = c.yearOne(city, year: year); return o.payroll + o.office },
                    text: { c, city in let o = c.yearOne(city, year: year); return Fmt.money(o.payroll + o.office) }, lower: true),
         ]
     }
@@ -421,6 +489,7 @@ private struct CountryComparison: View {
                     Text("City").font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 170, alignment: .leading)
                     ForEach(ms.indices, id: \.self) { i in
                         Text(ms[i].label).font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 78, alignment: .trailing)
+                            .help(ms[i].help)
                     }
                 }
                 Divider()
@@ -440,6 +509,8 @@ private struct CountryComparison: View {
                             .background(picked ? Color.accentColor.opacity(0.12) : Color.clear, in: .rect(cornerRadius: 6))
                         }
                         .buttonStyle(.plain)
+                        .help("Choose \(city.name), \(c.name)")
+                        .accessibilityAddTraits(picked ? .isSelected : [])
                         ForEach(ms.indices, id: \.self) { i in
                             let m = ms[i]
                             let isBest = m.value(c, city) == bests[i]
@@ -551,12 +622,34 @@ private enum CountryText {
         return "≈" + Fmt.money(monthly) + "/month at the start, sized to the home market (from mid-2023)"
     }
 
+    static func energyBadge(_ c: HQCountry) -> (label: String, symbol: String, color: Color, help: String) {
+        switch c.id {
+        case "dk": ("Wind · cool air", "wind", .green, "Cheap Nordic wind PPAs and free-air cooling (lowest PUE delta)")
+        case "fr": ("Nuclear PPAs", "atom", .teal, "Long-term Rhône Valley nuclear power contracts replacing ARENH")
+        case "ro": ("Hydro PPAs", "drop.fill", .blue, "Forward hydro contracts and lowest home datacenter build cost")
+        case "it": ("Dear grid · solar", "sun.max.fill", .orange, "High gas-indexed grid prices and long queue; solar PPAs help")
+        default: ("US grid mix", "bolt.fill", .secondary, "Baseline US industrial grid electricity ($0.085/kWh)")
+        }
+    }
+
+    static func talentBadge(_ c: HQCountry) -> (label: String, symbol: String, color: Color, help: String) {
+        switch c.id {
+        case "us": ("Deepest pool", "person.3.fill", .indigo, "Largest frontier AI talent pool (baseline poaching)")
+        case "fr": ("Deep EU pool", "person.3.fill", .indigo, "Largest AI research pool in continental Europe")
+        case "it": ("Mid talent pool", "person.2.fill", .blue, "Strong engineering universities; moderate poaching risk")
+        case "dk": ("Small, loyal pool", "person.2.fill", .green, "Smaller per-city pool, lowest poaching pressure in this list")
+        case "ro": ("Lean · high poach", "person.2.fill", .orange, "Strong low-cost engineers, smallest pool and highest poaching")
+        default: ("Talent pool", "person.2.fill", .secondary, "Local hiring pool")
+        }
+    }
+
     static func summary(_ s: GameState, _ c: HQCountry, _ city: HQCity) -> String {
         let won = s.hq.grants + s.hq.computeGrants + s.hq.rdCredits + s.hq.rebates
         let years = max(0.25, Double(GameCalendar.daysBetween(s.startDate, s.date)) / 365)
+        let yrText = Fmt.trim(years, 1)
         var t = city.name + " · tax " + Fmt.pct(c.corporateTax, decimals: 1) + " · pay ×" + Fmt.trim(c.pay(city), 2)
         if won > 0 { t += " · " + Fmt.money(won) + " from grants, R&D relief and build incentives" }
-        t += " · \(s.hq.grantOffers) grant offers in " + Fmt.trim(years, 1) + " years"
+        t += " · \(Fmt.plural(s.hq.grantOffers, "grant offer")) in \(yrText) \(yrText == "1" ? "year" : "years")"
         return t
     }
 
@@ -572,7 +665,7 @@ private enum CountryText {
         let rent = Double(o.seats) * HQ.seatRent(country: o.country, city: o.city)
         var t = "\(staff)/\(o.seats) desks · pay ×" + Fmt.trim(c.pay(c.city(o.city)), 2) + " · rent " + Fmt.money(rent) + "/mo"
         let count = candidates ?? s.candidates.filter { $0.office == key }.count
-        t += " · \(count) candidates"
+        t += " · \(Fmt.plural(count, "candidate"))"
         if o.country != s.hqCountry { t += " · outside the home R&D relief" }
         return t
     }
@@ -694,8 +787,9 @@ struct SatelliteOfficesCard: View {
         let selection = keys.contains(pick) ? pick : (keys.first ?? "")
         let chosen = choices.first { "\($0.0.id)|\($0.1.id)" == selection }
         Card {
+            let hqStaff = HQ.staffCount(s, office: "")
             CardHeader("Offices", symbol: "building.2.crop.circle",
-                       subtitle: "Headquarters in \(HQ.place(s)) with \(HQ.staffCount(s, office: "")) people. A satellite office hires from its own city's pool at local pay, that country's employer on-costs and local rent.")
+                       subtitle: "Headquarters in \(HQ.place(s)) with \(Fmt.plural(hqStaff, "person", "people")). A satellite office hires from its own city's pool at local pay, that country's employer on-costs and local rent.")
             if s.hq.satellites.isEmpty {
                 Text("No satellite offices yet.").font(.callout).foregroundStyle(.secondary)
             }
@@ -722,7 +816,7 @@ struct SatelliteOfficesCard: View {
                         .disabled(o.seats >= HQ.satelliteMaxSeats)
                         Button("Close…") { closing = o }   // 3.9: asks first
                             .buttonStyle(.borderless).font(.caption)
-                            .help(staff > 0 ? "Lets the \(staff) people there go with severance." : "Hands the desks back.")
+                            .help(staff > 0 ? "Lets the \(Fmt.plural(staff, "person", "people")) there go with severance." : "Hands the desks back.")
                     }
                 }
             }
@@ -758,8 +852,8 @@ struct SatelliteOfficesCard: View {
             if let o = closing {
                 let staff = s.employees.filter { $0.office == o.id.uuidString }
                 let hit = HQ.closureMoraleHit(laidOff: staff.count, remaining: s.employees.count - staff.count)
-                Text(staff.isEmpty ? "The \(o.seats) desks are handed back and the rent stops. Nobody works there."
-                     : "\(staff.count) people there are let go with three months' pay (\(Fmt.money(staff.reduce(0) { $0 + $1.salary * 0.25 })) in severance), and everyone else's morale drops about \(Int(hit.rounded())) points. The rent stops.")
+                Text(staff.isEmpty ? "The \(Fmt.plural(o.seats, "desk")) are handed back and the rent stops. Nobody works there."
+                     : "\(Fmt.plural(staff.count, "person", "people")) there \(staff.count == 1 ? "is" : "are") let go with three months' pay (\(Fmt.money(staff.reduce(0) { $0 + $1.salary * 0.25 })) in severance), and everyone else's morale drops about \(Int(hit.rounded())) points. The rent stops.")
             }
         }
     }
@@ -829,6 +923,7 @@ struct NationalPartnershipsCard: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(cost > s.cash)
+                .help(cost > s.cash ? "Not enough cash to sign this partnership" : "Co-fund this partnership in \(chosen.1.name), \(chosen.0.name)")
             }
         }
     }

@@ -50,9 +50,12 @@ enum CashFlowKind: String, CaseIterable, Sendable {
 }
 
 /// The company's books: every movement of cash is either on the income statement (`MonthRecord` revenue and cost
-/// lines), capex, or a categorised flow posted here. At each month close the books are reconciled: cash at the end
-/// less cash at the start must equal what they explain (`residual`). The cash-flow statement is built from these
-/// flows, and depreciation of owned accelerators and datacenter shells is charged here as a non-cash cost.
+/// lines), capex, or a categorised flow posted here. Non-cash cloud credits (startup, paper, or Indie contest awards
+/// and rental offsets) stay off the cash ledger—only cash rent hits `costRent`. Paper-sprint spend posts to
+/// `costOther`, garage power upgrades post to `capex`, and Indie/contest cash prizes post to `oneOffIncome`.
+/// At each month close the books are reconciled: cash at the end less cash at the start must equal what they explain
+/// (`residual`). The cash-flow statement is built from these flows, and depreciation of owned accelerators and
+/// datacenter shells is charged here as a non-cash cost.
 enum Books {
     /// Straight-line lives.
     static let hardwareLifeYears = 4.0
@@ -104,14 +107,14 @@ enum Books {
 
     /// How far off the books may be before it's a leak: a dollar, or a millionth of the cash pile (rounding over a
     /// month of daily postings on a large balance).
-    static func tolerance(_ cash: Double) -> Double { max(1, 1e-6 * abs(cash)) }
+    static func tolerance(_ cash: Double) -> Double { cash.isFinite ? max(1, 1e-6 * abs(cash)) : 1 }
 
     /// The largest residual over the closed months the ledger covers, with the month it happened in.
     static func worstResidual(_ s: GameState) -> (amount: Double, month: Date)? {
         var worst: (Double, Date)? = nil
         for r in s.history {
             guard let x = residual(r, cashEnd: r.cashEnd) else { continue }
-            if abs(x) > abs(worst?.0 ?? 0) || worst == nil { worst = (x, r.month) }
+            if worst == nil || (worst!.0.isFinite && (!x.isFinite || abs(x) > abs(worst!.0))) { worst = (x, r.month) }
         }
         return worst
     }
@@ -130,7 +133,8 @@ enum Books {
 
     /// The book value of `n` chips of a batch today (for the gain or loss when they're sold or seized).
     static func book(_ b: OwnedBatch, chips n: Int, at d: Date) -> Double {
-        b.count > 0 ? book(b, at: d) * Double(min(n, b.count)) / Double(b.count) : 0
+        guard b.count > 0, n > 0 else { return 0 }
+        return book(b, at: d) * Double(min(n, b.count)) / Double(b.count)
     }
 
     /// Owned accelerators at book value, plus chips paid for and still in transit at cost.

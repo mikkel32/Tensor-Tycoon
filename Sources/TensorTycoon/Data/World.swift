@@ -134,7 +134,7 @@ enum PowerDeal: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// The most one site can draw on this kind of power, before the location's grid comes into it.
+    /// The most one site can draw on this kind of power, before the location's grid comes into it (`0` = grid-limited only).
     var siteCapMW: Double {
         switch self {
         case .grid, .solar, .wind: 0
@@ -172,7 +172,7 @@ enum LocationCatalog {
     static let core: [Location] = [
         Location(id: "nova", name: "Ashburn, Virginia", region: "US East", powerPrice: 0.085, pueDelta: 0.0, buildSpeed: 0.8,
                  gridCapMW: 1_200, coloFee: 185, image: "dc_ashburn",
-                 blurb: "Data Center Alley — the densest datacenter market on Earth. Great connectivity, long grid queues.",
+                 blurb: "Data Center Alley — the densest datacenter market on Earth. Unmatched connectivity, but PJM capacity crunches and multi-year grid queues.",
                  photoShowsPlace: true),
         Location(id: "texas", name: "Abilene, Texas", region: "US South", powerPrice: 0.060, pueDelta: 0.03, buildSpeed: 1.25,
                  gridCapMW: 5_000, coloFee: 140, image: "loc_abilene",
@@ -180,11 +180,11 @@ enum LocationCatalog {
                  photoShowsPlace: true),
         Location(id: "iowa", name: "Council Bluffs, Iowa", region: "US Midwest", powerPrice: 0.068, pueDelta: -0.01, buildSpeed: 1.0,
                  gridCapMW: 2_000, coloFee: 130, image: "hyperscale_campus",
-                 blurb: "Wind-heavy grid, cool winters and hyperscaler neighbours.",
+                 blurb: "Wind-heavy grid, cool winters, affordable land and hyperscaler neighbours.",
                  photoShowsPlace: true),
         Location(id: "oregon", name: "The Dalles, Oregon", region: "US West", powerPrice: 0.055, pueDelta: -0.03, buildSpeed: 0.9,
                  gridCapMW: 1_000, coloFee: 150, image: "loc_the_dalles",
-                 blurb: "Columbia River hydropower: cheap, clean and constrained.",
+                 blurb: "Columbia River hydropower: cheap, carbon-free, and increasingly scarce for new interconnects.",
                  photoShowsPlace: true),
         Location(id: "arizona", name: "Phoenix, Arizona", region: "US Southwest", powerPrice: 0.075, pueDelta: 0.08, buildSpeed: 1.1,
                  gridCapMW: 3_000, coloFee: 150, image: "dc_cooling_tower",
@@ -192,15 +192,15 @@ enum LocationCatalog {
                  photoShowsPlace: true),
         Location(id: "quebec", name: "Montréal, Québec", region: "Canada", powerPrice: 0.045, pueDelta: -0.06, buildSpeed: 0.8,
                  gridCapMW: 800, coloFee: 140, image: "loc_quebec",
-                 blurb: "Some of the cheapest hydro power in the world and free cooling most of the year.",
+                 blurb: "Some of the cheapest hydro power on Earth and free cooling most of the year, though large new allocations are rationed.",
                  photoShowsPlace: true),
         Location(id: "iceland", name: "Reykjanes, Iceland", region: "Nordics", powerPrice: 0.040, pueDelta: -0.10, buildSpeed: 0.7,
                  gridCapMW: 300, coloFee: 160, image: "loc_reykjanes",
-                 blurb: "Geothermal power and arctic air. Small grid, far from users.",
+                 blurb: "Geothermal power and arctic air. Small grid, volcanic risk and far from users.",
                  photoShowsPlace: true),
         Location(id: "uae", name: "Abu Dhabi, UAE", region: "Middle East", powerPrice: 0.050, pueDelta: 0.10, buildSpeed: 1.35,
                  gridCapMW: 5_000, coloFee: 150, image: "uae_barakah",
-                 blurb: "Sovereign money, cheap gas power and very fast construction — if you can handle the heat.",
+                 blurb: "Sovereign money, cheap gas and nuclear power, and very fast construction — if you can handle the heat.",
                  photoShowsPlace: true),
     ]
 
@@ -257,7 +257,7 @@ enum DataCatalog {
                    blurb: "Scientific writing and LaTeX math."),
         DataSource(id: "shadow_books", name: "Shadow-library books (pirated)", available: 2010, upfront: 0, monthly: 0,
                    quality: 0.07, code: 0, reasoning: 0.02, arena: 5, legalRisk: 0.55, free: true,
-                   blurb: "Millions of pirated books. High quality, free... and in 2025 one lab paid a record $1.5B settlement over exactly this."),
+                   blurb: "Millions of pirated books. High quality, free… and in 2025 one lab paid a record $1.5B settlement over exactly this."),
         DataSource(id: "books_license", name: "Licensed book catalogue", available: 2023.8, upfront: 40_000_000, monthly: 0,
                    quality: 0.06, code: 0, reasoning: 0.02, arena: 5, legalRisk: 0, free: false,
                    blurb: "Buy and scan print books legally, or license from publishers."),
@@ -362,7 +362,7 @@ enum CompetitorCatalog {
                                  (YM(2025, 2), "Aria 3.7"), (YM(2025, 5), "Aria 4"), (YM(2025, 9), "Aria 4.5"), (YM(2025, 11), "Aria 4.5 Opus"),
                                  (YM(2026, 2), "Aria 4.6"), (YM(2026, 5), "Aria 5"), (YM(2026, 9), "Aria 5.1"),
                                  (YM(2026, 10), "Aria 5.5 Swift"), (YM(2026, 11), "Aria Fable 5.2")],
-                      prefix: "Aria ", nextVersion: 5.5, chatProduct: "Aria"),
+                      prefix: "Aria ", nextVersion: 6, chatProduct: "Aria"),
         CompetitorDef(id: "xenon", name: "Xenon AI", color: 0x8E8E93, symbol: "xmark.seal.fill",
                       archetype: "Builds giant clusters at record speed", founded: YM(2023, 7), firstModel: YM(2023, 11), hq: "Austin",
                       ceo: "Rex Calder",
@@ -373,7 +373,7 @@ enum CompetitorCatalog {
                                  (YM(2025, 11), "Xenon-4.1"), (YM(2026, 4), "Xenon-5")],
                       prefix: "Xenon-", nextVersion: 5.5, chatProduct: "Xenon"),
         CompetitorDef(id: "openweights", name: "OpenWeights Collective", color: 0x0866FF, symbol: "lock.open.fill",
-                      archetype: "Social-media giant giving models away", founded: YM(2013, 12), firstModel: YM(2023, 2), hq: "Menlo Park",
+                      archetype: "Social-media giant known for open weights", founded: YM(2013, 12), firstModel: YM(2023, 2), hq: "Menlo Park",
                       ceo: "Jordan Pike",
                       offsets: [(2017, -1.0), (2023.1, -0.8), (2023.5, -0.6), (2024.5, -0.33), (2025.3, -0.55), (2026.0, -0.45), (2030, -0.4)],
                       cadenceMonths: 8, priceMult: 0.15, tps: 120, brand: 50, openWeights: true, codeBonus: 0.0,
@@ -467,9 +467,12 @@ enum CompetitorCatalog {
     }
 
     /// Total "H100-equivalent" compute of a frontier-scale industry over time.
+    /// Growth eases after 2030 (matching `Macro.marketCurve` and `frontierLabValuation`) and clamps extreme inputs.
     static func industryCompute(_ y: Double) -> Double {
-        interpolateLog([(2016.5, 2_000), (2020, 30_000), (2023, 300_000), (2024, 1_000_000), (2025, 3_000_000),
-                        (2026, 8_000_000), (2028, 30_000_000), (2030, 80_000_000)], at: y, extrapolate: true)
+        let safeY = y.isFinite ? clamp(y, 2010, 2060) : 2026.96
+        return interpolateLog([(2016.5, 2_000), (2020, 30_000), (2023, 300_000), (2024, 1_000_000), (2025, 3_000_000),
+                               (2026, 8_000_000), (2028, 30_000_000), (2030, 80_000_000), (2035, 380_000_000),
+                               (2040, 1_000_000_000), (2050, 3_000_000_000)], at: safeY, extrapolate: true)
     }
 }
 

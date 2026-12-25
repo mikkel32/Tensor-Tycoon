@@ -315,7 +315,7 @@ enum Stars {
         let ps = s.stars.profiles
         var out: [(StarProfile, StarProfile, Double)] = []
         for i in ps.indices { for j in ps.indices where j > i { out.append((ps[i], ps[j], chemistry(s, ps[i], ps[j]))) } }
-        return out.sorted { abs($0.2) > abs($1.2) }
+        return out.sorted { (abs($0.2), $0.0.id, $0.1.id) > (abs($1.2), $1.0.id, $1.1.id) }
     }
 
     static func chemistrySum(_ s: GameState, _ p: StarProfile) -> Double {
@@ -423,9 +423,10 @@ enum Stars {
         let labs = rivals(s)
         guard !labs.isEmpty else { return }
         let era = s.year >= 2024.5 ? 1.5 : 1.0   // the 2025 talent wars
+        let retention = 1 - clamp(s.traits.retention, -0.5, 0.75)   // 3.9: culture & synergy retention
         for p in s.stars.profiles.sorted(by: { $0.id < $1.id }) where p.sabbaticalUntil == nil && p.lastOffer.map({ GameCalendar.daysBetween($0, s.date) >= 365 }) ?? true {
             guard let e = s.employees.first(where: { $0.id.uuidString == p.id }), e.talent != .loyal else { continue }
-            var risk = 0.03 * p.personality.poachability * (1 + p.renown / 60) * clamp(1.6 - e.morale / 100, 0.5, 1.4) * era
+            var risk = 0.03 * p.personality.poachability * (1 + p.renown / 60) * clamp(1.6 - e.morale / 100, 0.5, 1.4) * era * retention
             if recentAward(s, p) { risk *= 1.6 }
             if p.unmetMonths >= 3 { risk *= 1.3 }
             guard d.chance(risk) else { continue }
@@ -436,6 +437,7 @@ enum Stars {
 
     /// People.monthly's poaching roll landed on a star: instead of quietly leaving, they bring you the offer (true = handled).
     static func intercept(_ s: inout GameState, _ e: Employee) -> Bool {
+        if e.talent == .loyal { return true }   // loyal stars never walk out on a poaching roll
         if s.stars.offer?.star == e.id.uuidString { return true }   // already weighing an offer: they decide that first
         guard s.stars.offer == nil, let p = s.stars.profiles.first(where: { $0.id == e.id.uuidString }), p.sabbaticalUntil == nil,
               !s.decisions.contains(where: { $0.kind == offerKind || $0.kind == raidKind }) else { return false }
@@ -521,6 +523,7 @@ enum Stars {
         x += wantMet(s, p, e) ? 1.5 : -1.5
         if p.personality == .steady { x += 2 }
         if p.boomerang { x += 1.5 }
+        x += clamp(s.traits.retention, -0.5, 0.75) * 3   // 3.9: culture & synergy retention
         if p.fatigue >= 75 { x -= 2 }
         if !p.title.isEmpty { x += w(.title) * 1.5 }
         if p.computeBudget > 0 { x += w(.compute) * 1.5 }
@@ -572,7 +575,8 @@ enum Stars {
             ? "Match the money\(work.isEmpty ? "" : " and \(workText)"). Public appointments use salary, responsibility and research resources — never equity."
             : "Match the money, \(Fmt.money(equityValue(s, o, e))) in stock\(work.isEmpty ? "" : " and \(workText)")."
         options.append(DecisionOption(label: "Everything", detail: "\(everythingText) \(odds(everything))"))
-        options.append(DecisionOption(label: "Talk to them", detail: "No new money: remind them why they joined. \(odds([])) If not, \(lab) may come back with more."))
+        let talkTail = o.round < maxRounds ? "If not, \(lab) may come back with more." : "Final round: if not, they leave."
+        options.append(DecisionOption(label: "Talk to them", detail: "No new money: remind them why they joined. \(odds([])) \(talkTail)"))
         options.append(DecisionOption(label: "Let them go gracefully", detail: "A send-off and a reference. Gracious exits come back more often."))
         Events.addDecision(&s, kind: offerKind, title: "\(lab) is trying to hire \(p.name)\(round)", body: body, image: "sf_skyline", options: options, ref: o.star)
         let did = s.decisions.last?.id
@@ -589,7 +593,8 @@ enum Stars {
         guard let o = s.stars.offer else { return }
         let decided = o.decision.map { id in !s.decisions.contains { $0.id == id } } ?? true
         let gone = !o.outgoing && employeeIndex(s, o.star) == nil
-        if decided || gone {
+        let targetGone = o.outgoing && !s.cast.contains { $0.id == o.star && $0.active }
+        if decided || gone || targetGone {
             if let id = o.decision { s.decisions.removeAll { $0.id == id } }
             s.stars.offer = nil
             s.stars.lastOffer = s.date
@@ -828,10 +833,11 @@ enum Stars {
     static func castSpecialty(_ m: CastMember) -> StarSpecialty {
         let f = (m.focus + " " + m.role).lowercased()
         if f.contains("reason") || f.contains("rl") { return .reasoning }
-        if f.contains("interpret") || f.contains("safety") || f.contains("align") { return .interpretability }
+        if f.contains("interpret") || f.contains("safety") || f.contains("align") || f.contains("deception") || f.contains("probe") { return .interpretability }
+        if f.contains("chip") || f.contains("silicon") || f.contains("tpu") || f.contains("optic") || f.contains("cpo") { return .chips }
         if f.contains("infra") || f.contains("system") || f.contains("kernel") { return .systems }
-        if f.contains("vision") || f.contains("multimodal") || f.contains("video") || f.contains("audio") { return .multimodal }
-        if f.contains("agent") { return .agents }
+        if f.contains("vision") || f.contains("multimodal") || f.contains("video") || f.contains("audio") || f.contains("world") { return .multimodal }
+        if f.contains("agent") || f.contains("robot") { return .agents }
         if f.contains("science") || f.contains("bio") { return .science }
         if f.contains("data") { return .data }
         return .scaling
@@ -906,7 +912,11 @@ enum Stars {
     }
 
     static func landRaid(_ s: inout GameState, _ m: CastMember, cost: (salary: Double, signing: Double, equity: Double), levers: Set<StarLever>) {
-        guard let desk = freeDesk(s), let ci = s.cast.firstIndex(where: { $0.id == m.id }) else { return }
+        guard let desk = freeDesk(s) else {
+            Sim.news(&s, "No desk for \(m.name)", "Every office filled up before \(m.name) could start, so they stayed at \(labName(s, m.org)). Add desks on the Team page.", .company, good: false)
+            return
+        }
+        guard let ci = s.cast.firstIndex(where: { $0.id == m.id }) else { return }
         let lab = labName(s, m.org)
         s.cash -= cost.signing
         s.month.costPayroll += cost.signing
@@ -1070,15 +1080,22 @@ enum Stars {
         case burnoutKind:
             guard let i = index(s, d.ref), let ei = employeeIndex(s, d.ref) else { return }
             switch option {
-            case 0: startSabbatical(&s, i)
+            case 0:
+                if s.stars.offer?.star == d.ref {
+                    clearOffer(&s)
+                    beat(&s, i, "Put a rival offer on hold to take a sabbatical.")
+                }
+                startSabbatical(&s, i)
             case 1:
                 s.stars.profiles[i].fatigue = max(0, s.stars.profiles[i].fatigue - 25)
                 s.employees[ei].morale = min(100, s.employees[ei].morale + 5)
                 beat(&s, i, "Got a lighter load to recover.")
             default:
-                if dc.chance(0.35), let lab = rivals(s).sorted(by: { $0.brand > $1.brand }).first {
+                if dc.chance(0.35), let lab = rivals(s).sorted(by: { ($0.brand, $0.id) > ($1.brand, $1.id) }).first {
                     // They walk into the first lab that calls; any other war in progress carries on.
-                    let pending = s.stars.offer?.star == d.ref ? nil : s.stars.offer
+                    let sameOffer = s.stars.offer?.star == d.ref
+                    if sameOffer, let oldDecision = s.stars.offer?.decision { s.decisions.removeAll { $0.id == oldDecision } }
+                    let pending = sameOffer ? nil : s.stars.offer
                     let lastOffer = s.stars.lastOffer
                     s.stars.offer = StarOffer(star: d.ref, name: s.stars.profiles[i].name, lab: lab.id, salary: s.employees[ei].salary * 1.3, equity: 0, title: "", compute: false, started: s.date)
                     defect(&s, amicable: false, why: "burned out and fed up")

@@ -61,6 +61,9 @@ enum Agenda {
         case .inbox, .briefing, .milestone: return nil
         default: break
         }
+        // 3.9: runway advice uses id "runway" (not "cash") when cash is still positive, and retired-fleet advice uses "no-live-model".
+        if a.alertKind == .bankruptcySoon && adviceIDs.contains("runway") { return nil }
+        if a.alertKind == .noServing && a.body.contains("retired") && adviceIDs.contains("no-live-model") { return nil }
         // 3.9: "offer expiring" also warns about inbox offers and lease step-ups; only a term sheet's is covered by the
         // term-sheet advice (a waiting term sheet used to hide the others).
         if a.alertKind == .offerExpiring && !a.title.hasPrefix("A term sheet") { return a.critical ? 95 : 60 }
@@ -163,10 +166,32 @@ enum Agenda {
 
         for o in s.orders {
             let name = HardwareCatalog.get(o.accelID)?.name ?? o.accelID
+            let orderTitle = o.made != nil ? "First of \(Fmt.int(o.count))× \(name) arrive" : "\(Fmt.int(o.count))× \(name) \(o.count == 1 ? "arrives" : "arrive")"
             add(Upcoming(id: "order-\(o.id)", date: o.made != nil ? AlienFab.nextShipment(o, s) : o.arrives,
-                         title: o.made != nil ? "First of \(Fmt.int(o.count))× \(name) arrive" : "\(Fmt.int(o.count))× \(name) arrive",
+                         title: orderTitle,
                          detail: s.sites.first { $0.id == o.siteID }.map { "Delivered to \($0.name)" } ?? "Hardware order",
                          symbol: "shippingbox.fill", tone: .good, screen: .compute))
+        }
+
+        // 3.9: Paper Sprint cooldown reopening and Indie & Efficiency contests for small labs.
+        if let lastSprint = s.lastPaperSprintDate {
+            let readyDate = GameCalendar.addDays(lastSprint, ResearchLab.paperSprintCooldownDays)
+            if readyDate > today && readyDate <= end && !s.researchQueue.isEmpty {
+                let head = s.researchQueue.first.map(ResearchLab.entryName) ?? "your queue"
+                add(Upcoming(id: "papersprint-ready", date: readyDate, title: "Paper Sprint ready again",
+                             detail: "Fund ~\(Fmt.count(ResearchLab.paperSprintRP(s))) RP into \(head) for \(Fmt.money(ResearchLab.paperSprintCost(s)))",
+                             symbol: "bolt.badge.clock.fill", tone: .good, screen: .research))
+            }
+        }
+        if Progression.isSmallLab(s) {
+            let eligible = Contests.indieEligibleModel(s)
+            let cpNote = s.indieContestWins == 0 ? " · +1 CP first win" : " · \(s.indieContestWins) win\(s.indieContestWins == 1 ? "" : "s") so far"
+            for (c, date) in Contests.upcoming(s, count: 4) where date >= today && date <= end {
+                let detail = eligible.map { "\($0.name) qualifies (\(c.domain.label)) · $75K–$250K + $250K credits\(cpNote)" }
+                    ?? "\(c.domain.label) track · ship a model to compete for $75K–$250K + $250K credits\(cpNote)"
+                add(Upcoming(id: "indie-\(c.id)", date: date, title: "\(c.name) (Indie & Efficiency)",
+                             detail: detail, symbol: "trophy.fill", tone: eligible == nil ? .neutral : .good, screen: .events))
+            }
         }
 
         for site in s.sites {
@@ -268,9 +293,16 @@ enum Agenda {
         return a / b - 1
     }
 
-    /// "Runway 7.5 months", "Cash-flow positive", or how long until bankruptcy when cash is negative.
+    /// "Runway 7.5 months", "Cash-flow positive", or how long until bankruptcy / emergency appropriation when cash is negative.
     static func runwayText(_ s: GameState) -> String {
-        if s.cash < 0 { return "Out of cash: bankrupt in \(max(0, 60 - s.daysNegativeCash)) days" }
+        if s.cash < 0 {
+            if s.isPublicProgram {
+                let d = max(0, 14 - s.daysNegativeCash)
+                return "Out of reserves: emergency appropriation in \(d) day\(d == 1 ? "" : "s")"
+            }
+            let d = max(0, 60 - s.daysNegativeCash)
+            return "Out of cash: bankrupt in \(d) day\(d == 1 ? "" : "s")"
+        }
         guard let m = Treasury.runwayMonths(s) else { return s.history.isEmpty ? "First month: no burn yet" : "Cash-flow positive" }
         return m > 48 ? "Runway 4+ years" : "Runway \(Fmt.trim(m, 1)) months"
     }

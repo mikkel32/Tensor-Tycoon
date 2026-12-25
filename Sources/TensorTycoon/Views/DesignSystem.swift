@@ -53,7 +53,7 @@ extension Theme {
     /// A faint fill for inset panels inside a card (adapts to light and dark mode, unlike white or black at low opacity).
     static let insetFill = Color.primary.opacity(0.05)
     /// A faint outline for inset panels and unselected choices.
-    static let hairline = Color.primary.opacity(0.12)
+    static let hairline = Color.primary.opacity(0.14)
 
     /// Adaptive grid columns: as many as fit at `min` points wide. Works from a 1100pt window to a wide display.
     static func columns(min: CGFloat, spacing: CGFloat = Theme.gap) -> [GridItem] {
@@ -175,7 +175,7 @@ extension Fmt {
 
 // MARK: - Lightweight Bars
 
-/// Proportional bar fill layout with zero `GeometryReader` and zero `Canvas` backing store.
+/// Proportional bar fill layout with zero geometry proxy and zero `Canvas` backing store.
 struct BarFillLayout: Layout {
     var fraction: Double
 
@@ -194,7 +194,7 @@ struct BarFillLayout: Layout {
     }
 }
 
-/// Fast flat progress bar rendered with native vector capsules (no `GeometryReader`, no `Canvas`).
+/// Fast flat progress bar rendered with native vector capsules (no geometry proxy, no `Canvas`).
 struct StaticBar: View, Equatable {
     let value: Double
     var tint: Color = .accentColor

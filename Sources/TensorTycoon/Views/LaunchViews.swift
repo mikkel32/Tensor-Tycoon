@@ -2,6 +2,46 @@ import SwiftUI
 
 // MARK: - 3.7: launch plans and launch reports
 
+private struct LaunchBadge: Hashable {
+    let text: String
+    let color: Color
+    let symbol: String
+}
+
+private func launchBadges(for r: LaunchRecord, in s: GameState) -> [LaunchBadge] {
+    let model = s.models.first { $0.id == r.modelID }
+    let arch = r.report?.architecture ?? ""
+    var out: [LaunchBadge] = []
+    if r.plan.strategy == .openWeights || model?.openWeights == true || arch.contains("open weights") {
+        out.append(LaunchBadge(text: "Open weights", color: .blue, symbol: "lock.open.fill"))
+    }
+    if model?.design.mode == .finetune || arch.contains("fine-tune") {
+        out.append(LaunchBadge(text: "Fine-tune", color: .indigo, symbol: "slider.horizontal.3"))
+    }
+    if r.plan.strategy == .limitedAccess {
+        let ended = r.generalRelease.map { $0 <= s.date } ?? false
+        out.append(LaunchBadge(text: ended ? "General release" : "Limited access",
+                               color: ended ? .green : .orange,
+                               symbol: "person.badge.shield.checkmark.fill"))
+    }
+    return out
+}
+
+private func openCommunityBoostInfo(_ s: GameState) -> (text: String, tint: Color, symbol: String) {
+    let openTrait = s.traits.openCommunity.isFinite ? s.traits.openCommunity : 0
+    let targetMult = clamp(1 + openTrait, 0.5, 2.0)
+    let rateMult = clamp(1 + 0.5 * openTrait, 0.75, 1.5)
+    let eco = Int(s.marketMoves.devEcosystem.rounded())
+    let liftPct = Fmt.trim((Launches.ecosystemFactor(s) - 1) * 100, 1)
+    if abs(openTrait) > 0.005 {
+        let sign = openTrait > 0 ? "+" : ""
+        let text = "Ecosystem boost: \(sign)\(Fmt.pct(openTrait, decimals: 0)) open-community trait (×\(Fmt.trim(targetMult, 2)) open-weights pull, ×\(Fmt.trim(rateMult, 2)) build speed) · ecosystem \(eco)/100 (+\(liftPct)% API demand)."
+        return (text, openTrait > 0 ? .teal : .orange, "person.3.sequence.fill")
+    }
+    return ("Developer ecosystem: \(eco)/100 (+\(liftPct)% API demand, up to +15%). Open-weights launches build it faster with open-community traits.",
+            .blue, "person.3.sequence.fill")
+}
+
 /// Choose a launch plan — strategy, pricing stance, safety posture — and see what it will do, line by line.
 struct LaunchPlanPicker: View {
     @Environment(GameStore.self) private var store
@@ -13,6 +53,7 @@ struct LaunchPlanPicker: View {
 
     var body: some View {
         let s = state
+        let hypeScore = Int(s.hype.meter.rounded())
         VStack(alignment: .leading, spacing: 8) {
             Picker("Strategy", selection: $plan.strategy) {
                 ForEach(LaunchStyle.allCases) { l in
@@ -20,6 +61,7 @@ struct LaunchPlanPicker: View {
                     Label(locked ? "\(l.title) — \(Launches.requiredStage(l)?.title ?? "")" : l.title, systemImage: locked ? "lock.fill" : l.symbol).tag(l)
                 }
             }
+            .help(plan.strategy.detail)
             Text(plan.strategy.detail).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Picker("Price", selection: $plan.pricing) {
                 ForEach(PricingStance.allCases) { p in Text(p.title).tag(p) }
@@ -37,21 +79,32 @@ struct LaunchPlanPicker: View {
                             .font(.system(size: 7, weight: .bold))
                             .foregroundStyle(e.good == true ? Color.green : (e.good == false ? Color.red : Color.secondary))
                             .frame(width: 10)
+                            .accessibilityHidden(true)
                         Text("\(Text(e.label).bold()) \(e.text)").font(.caption).fixedSize(horizontal: false, vertical: true)
                     }
+                    .accessibilityElement(children: .combine)
                 }
             }
             .padding(8)
             .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
+            if plan.strategy == .openWeights {
+                let eco = openCommunityBoostInfo(s)
+                Label(eco.text, systemImage: eco.symbol)
+                    .font(.caption)
+                    .foregroundStyle(eco.tint)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             // 3.9: what the hype adds (a stealth drop or tester-only release keeps it for later).
             Label(plan.strategy == .stealth || plan.strategy == .limitedAccess
-                  ? "Hype \(Int(s.hype.meter)) (\(Hype.mood(s.hype.meter).lowercased())): kept for later — a quiet release doesn't spend it."
-                  : "Hype \(Int(s.hype.meter)) (\(Hype.mood(s.hype.meter).lowercased())): +\(Int((Hype.boostNow(s) * 100).rounded()))% day-one demand on top of the plan, if the model lives up to it.",
+                  ? "Hype \(hypeScore) (\(Hype.mood(s.hype.meter).lowercased())): kept for later — a quiet release doesn't spend it."
+                  : "Hype \(hypeScore) (\(Hype.mood(s.hype.meter).lowercased())): +\(Int((Hype.boostNow(s) * 100).rounded()))% day-one demand on top of the plan, if the model lives up to it.",
                   systemImage: "flame.fill")
                 .font(.caption).foregroundStyle(SpotlightStyle.heat(s.hype.meter))
+                .fixedSize(horizontal: false, vertical: true)
             let launchCost = Launches.cost(plan, s)
             if let e = Launches.blocker(plan, s), !plan.isDefault {
                 Label(e, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             } else if launchCost > 0 {
                 Text("Costs \(Fmt.money(launchCost)) on launch day.").font(.caption).foregroundStyle(.secondary)
             }
@@ -63,10 +116,13 @@ struct LaunchPlanPicker: View {
                         Button("Make this my default") { store.mutate { $0.setLaunchDefault(plan) } }
                             .buttonStyle(.link).font(.caption)
                             .help("One-click launches, the Chief of Staff's Launch it and the launch delegate use your default plan.")
+                            .accessibilityLabel("Make this launch plan my default")
                     }
                     Spacer()
                     if !plan.isDefault {
-                        Button("Plain release") { plan = LaunchPlan() }.buttonStyle(.link).font(.caption)
+                        Button("Plain release") { plan = LaunchPlan() }
+                            .buttonStyle(.link).font(.caption)
+                            .help("Reset to a blog post, market pricing and a standard system card.")
                     }
                 }
             }
@@ -88,6 +144,7 @@ struct LaunchPlanButton: View {
             Label(plan.summary, systemImage: plan.strategy.symbol).lineLimit(1)
         }
         .help("Choose how to launch: strategy, price and safety posture")
+        .accessibilityLabel("Launch plan: \(plan.summary)")
         .popover(isPresented: $open, arrowEdge: .top) {
             LaunchPlanPicker(plan: $plan, state: state, rank: rank)
                 .padding(14)
@@ -111,16 +168,20 @@ struct LaunchReportSheet: View {
         if let s = store.state, let r = s.launches.first(where: { $0.id == recordID }) {
             content(s, r)
         } else {
-            VStack(spacing: 12) {
-                Text("Launch not found").font(.headline)
-                Button("Close") { store.launchReportID = nil }
-            }
-            .padding(40)
+            EmptyStateView(symbol: "paperplane",
+                           title: "Launch not found",
+                           message: "This launch record is no longer in history.",
+                           actionTitle: "Close",
+                           action: { store.launchReportID = nil })
+                .padding(24)
+                .frame(minWidth: 380)
         }
     }
 
     private func content(_ s: GameState, _ r: LaunchRecord) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let badges = launchBadges(for: r, in: s)
+        let modelExists = s.models.contains { $0.id == r.modelID }
+        return VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .top) {
@@ -129,6 +190,20 @@ struct LaunchReportSheet: View {
                             Text(r.modelName).font(.largeTitle.weight(.bold))
                             Text("Launched \(r.date.gameLong) · \(r.plan.summary)\(r.by.isEmpty ? "" : " · by the \(r.by == "family" ? "family pipeline" : "launch delegate")")")
                                 .font(.callout).foregroundStyle(.secondary)
+                            if !badges.isEmpty || r.upstaged != nil || r.secondWave != nil {
+                                HStack(spacing: 6) {
+                                    ForEach(badges, id: \.self) { b in
+                                        Pill(text: b.text, color: b.color, symbol: b.symbol)
+                                    }
+                                    if r.secondWave != nil {
+                                        Pill(text: "Second wave", color: .purple, symbol: "waveform.path.ecg")
+                                    }
+                                    if r.upstaged != nil {
+                                        Pill(text: "Upstaged", color: .orange, symbol: "bolt.slash.fill")
+                                    }
+                                }
+                                .padding(.top, 2)
+                            }
                         }
                         Spacer()
                         if let rep = r.report {
@@ -142,6 +217,10 @@ struct LaunchReportSheet: View {
                         Card {
                             Label("The report arrives a week after launch (\(GameCalendar.addDays(r.date, 7).gameShort)).", systemImage: "clock")
                                 .foregroundStyle(.secondary)
+                            if r.plan.strategy == .limitedAccess {
+                                Text("Trusted-tester phase runs until about \(GameCalendar.addDays(r.date, Int(Launches.testingDays)).gameShort), with no public API sales yet.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                         planCard(s, r)
                     }
@@ -155,7 +234,8 @@ struct LaunchReportSheet: View {
                     store.open(.models)
                     store.launchReportID = nil
                 }
-                .disabled(!s.models.contains { $0.id == r.modelID })
+                .disabled(!modelExists)
+                .help(modelExists ? "Jump to \(r.modelName) in Models & Serving." : "\(r.modelName) is no longer listed in Models & Serving.")
                 Spacer()
                 Button("Done") { store.launchReportID = nil }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
@@ -166,25 +246,27 @@ struct LaunchReportSheet: View {
 
     @ViewBuilder
     private func report(_ s: GameState, _ r: LaunchRecord, _ rep: LaunchReport) -> some View {
+        let testerOnly = r.plan.strategy == .limitedAccess && rep.apiTokensDay <= 0 && rep.revenueDay <= 0
         Text(rep.verdictText).font(.callout).fixedSize(horizontal: false, vertical: true)
         KPIRow(minWidth: 150) {
-            StatTile(title: "Sign-ups (week)", value: (rep.signUps >= 0 ? "+" : "") + Fmt.count(rep.signUps),
+            StatTile(title: "Sign-ups (week)", value: (rep.signUps > 0 ? "+" : "") + Fmt.count(rep.signUps),
                      detail: "\(Fmt.count(rep.chatUsers)) chat users", symbol: "person.badge.plus", tint: .purple)
-            StatTile(title: "API traffic", value: "\(Fmt.count(rep.apiTokensDay))/day",
-                     detail: rep.tokensBefore > 1 ? "\(Fmt.trim(rep.tokensDay / rep.tokensBefore, 1))× your models' traffic before" : "first API traffic",
-                     symbol: "arrow.left.arrow.right", tint: .teal)
-            StatTile(title: "Revenue", value: "\(Fmt.money(rep.revenueDay))/day", detail: "served \(Fmt.pct(rep.servedShare, decimals: 0)) of demand",
-                     symbol: "dollarsign.circle", tint: rep.servedShare < 0.8 ? .orange : .green)
-            StatTile(title: "Leaderboard", value: "#\(rep.rank)", detail: "index \(Fmt.score(rep.index))\(rep.leads > 0 ? " · \(rep.leads) new lead\(rep.leads == 1 ? "" : "s")" : "")",
+            StatTile(title: "API traffic", value: testerOnly ? "Testing" : "\(Fmt.count(rep.apiTokensDay))/day",
+                     detail: testerOnly ? "trusted testers only" : (rep.tokensBefore > 1 ? "\(Fmt.trim(rep.tokensDay / rep.tokensBefore, 1))× your models' traffic before" : "first API traffic"),
+                     symbol: "arrow.left.arrow.right", tint: testerOnly ? .orange : .teal)
+            StatTile(title: "Revenue", value: "\(Fmt.money(rep.revenueDay))/day",
+                     detail: testerOnly ? "no public API sales yet" : "served \(Fmt.pct(rep.servedShare, decimals: 0)) of demand",
+                     symbol: "dollarsign.circle", tint: testerOnly ? .orange : (rep.servedShare < 0.8 ? .orange : .green))
+            StatTile(title: "Leaderboard", value: "#\(rep.rank)", detail: "index \(Fmt.score(rep.index))\(rep.leads > 0 ? " · \(Fmt.plural(rep.leads, "new lead"))" : "")",
                      symbol: "trophy", tint: .yellow)
         }
         // 3.8: the model as the market met it, and what the launch moved.
         if !rep.architecture.isEmpty {
             section("The model in the market", symbol: "cube.transparent") {
                 SpecRow(label: "Architecture", value: rep.architecture)
-                SpecRow(label: "Price / 1M tokens", value: rep.pricePerM > 0 ? Fmt.price(rep.pricePerM) : "not on the API")
+                SpecRow(label: "Price / 1M tokens", value: rep.pricePerM > 0 ? Fmt.price(rep.pricePerM) : (r.plan.strategy == .limitedAccess ? "trusted testers only" : "not on the API"))
                 SpecRow(label: "Serving cost / 1M", value: rep.servingPerM > 0 ? Fmt.price(rep.servingPerM) : "—")
-                SpecRow(label: "Tokens per second", value: rep.tokensPerSec > 0 ? "\(Int(rep.tokensPerSec.rounded()))" : "—")
+                SpecRow(label: "Tokens per second", value: rep.tokensPerSec > 0 ? "\(Fmt.int(Int(rep.tokensPerSec.rounded()))) tok/s" : "—")
                 SpecRow(label: "Your API share", value: "\(Fmt.pct(rep.apiShareBefore, decimals: 1)) → \(Fmt.pct(rep.apiShare, decimals: 1))")
                 if !rep.segments.isEmpty {
                     SpecRow(label: "API segments it wins", value: rep.segments.joined(separator: " · "))
@@ -208,7 +290,7 @@ struct LaunchReportSheet: View {
         }
         section("Rivals", symbol: "binoculars") {
             ForEach(Launches.rivalLines(s, r), id: \.self) { line in
-                Text(line).font(.callout).foregroundStyle(line.hasPrefix("Expected") ? .secondary : .primary).fixedSize(horizontal: false, vertical: true)
+                Text(line).font(.callout).foregroundStyle(line.hasPrefix("Expected") ? Color.secondary : Color.primary).fixedSize(horizontal: false, vertical: true)
             }
         }
         section("Stakeholders", symbol: "person.3") {
@@ -219,9 +301,25 @@ struct LaunchReportSheet: View {
     }
 
     private func planCard(_ s: GameState, _ r: LaunchRecord) -> some View {
-        Card {
-            CardHeader("The plan", symbol: r.plan.strategy.symbol, subtitle: "\(r.plan.summary) · launched at #\(r.rank) · brand \(r.brandGain >= 0 ? "+" : "")\(Fmt.trim(r.brandGain, 1))\(r.cost > 0 ? " · cost \(Fmt.money(r.cost))" : "")")
+        let model = s.models.first { $0.id == r.modelID }
+        let isOpen = r.plan.strategy == .openWeights || model?.openWeights == true || (r.report?.architecture.contains("open weights") == true)
+        return Card {
+            CardHeader("The plan", symbol: r.plan.strategy.symbol,
+                       subtitle: "\(r.plan.summary) · launched at #\(r.rank) · brand \(r.brandGain > 0 ? "+" : "")\(Fmt.trim(r.brandGain, 1))\(r.cost > 0 ? " · cost \(Fmt.money(r.cost))" : "")")
             Text("Aimed at \(Launches.goal(r.plan.strategy).text).").font(.callout).foregroundStyle(.secondary)
+            if isOpen {
+                let eco = openCommunityBoostInfo(s)
+                Label(eco.text, systemImage: eco.symbol)
+                    .font(.caption)
+                    .foregroundStyle(eco.tint)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if r.plan.strategy == .limitedAccess {
+                let note = r.generalRelease.map { $0 <= s.date ? "Went on general sale \($0.gameShort)." : "General release scheduled for \($0.gameShort)." }
+                    ?? "Trusted-tester phase runs for \(Fmt.plural(Int(Launches.testingDays), "day")) after launch."
+                Label(note, systemImage: "person.badge.shield.checkmark.fill")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -231,7 +329,9 @@ struct LaunchReportSheet: View {
                 Label(title, systemImage: symbol).font(.headline)
                 Spacer()
                 if let tone {
-                    Pill(text: tone >= 0.3 ? "Warm" : (tone <= -0.1 ? "Cool" : "Mixed"), color: tone >= 0.3 ? .green : (tone <= -0.1 ? .orange : .secondary))
+                    Pill(text: tone >= 0.3 ? "Warm" : (tone <= -0.1 ? "Cool" : "Mixed"),
+                         color: tone >= 0.3 ? .green : (tone <= -0.1 ? .orange : .secondary),
+                         symbol: tone >= 0.3 ? "hand.thumbsup.fill" : (tone <= -0.1 ? "hand.thumbsdown.fill" : "minus.circle"))
                 }
             }
             VStack(alignment: .leading, spacing: 6) { content() }
@@ -246,30 +346,78 @@ struct LaunchHistoryCard: View {
     var limit = 30
 
     var body: some View {
-        let list = Array(state.launches.filter { $0.by != "family" }.reversed().prefix(limit))
+        let all = state.launches.filter { $0.by != "family" }
+        let list = Array(all.reversed().prefix(limit))
+        let subtitle = all.isEmpty
+            ? "Each launch's plan and its report, a week after release."
+            : (all.count > list.count
+               ? "Showing latest \(Fmt.int(list.count)) of \(Fmt.plural(all.count, "launch", "launches")). Reports arrive a week after release."
+               : "\(Fmt.plural(all.count, "launch", "launches")). Reports arrive a week after release.")
         Card {
-            CardHeader("Launch history", symbol: "paperplane.fill", subtitle: "Each launch's plan and its report, a week after release.")
+            CardHeader("Launch history", symbol: "paperplane.fill", subtitle: subtitle)
             if list.isEmpty {
-                Text("No launches yet. Release a model from Models & Serving or a run's results screen, and pick a launch plan.")
-                    .font(.callout).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "paperplane",
+                               title: "No launches yet",
+                               message: "Release a model from Models & Serving or a run's results screen, and pick a launch plan.",
+                               actionTitle: "Open Models & Serving",
+                               action: { store.open(.models) },
+                               compact: true)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
-                    ForEach(list) { r in
-                        HStack(spacing: 10) {
-                            Image(systemName: r.plan.strategy.symbol).foregroundStyle(.secondary).frame(width: 18)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(r.modelName).font(.callout.weight(.semibold))
-                                Text("\(r.date.gameShort) · \(r.plan.summary) · #\(r.rank)").font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 10) {
+                        Spacer().frame(width: 18)
+                        Text("Model & plan").frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Date").frame(width: 78, alignment: .trailing)
+                        Text("Rank").frame(width: 48, alignment: .trailing)
+                        Text("Verdict").frame(width: 146, alignment: .trailing)
+                        Spacer().frame(width: 66)
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 6)
+                    Divider()
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(list) { r in
+                            let badges = launchBadges(for: r, in: state)
+                            HStack(spacing: 10) {
+                                Image(systemName: r.plan.strategy.symbol)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 18)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(r.modelName).font(.callout.weight(.semibold)).lineLimit(1)
+                                        ForEach(badges, id: \.self) { b in
+                                            Pill(text: b.text, color: b.color, symbol: b.symbol)
+                                        }
+                                    }
+                                    Text(r.plan.summary + (r.by == "delegate" ? " · launch delegate" : ""))
+                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(r.date.gameShort)
+                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    .frame(width: 78, alignment: .trailing)
+                                Text("#\(r.rank)")
+                                    .font(.callout.monospacedDigit().weight(.semibold))
+                                    .frame(width: 48, alignment: .trailing)
+                                Group {
+                                    if let rep = r.report {
+                                        Pill(text: rep.verdictTitle, color: rep.verdictColor, symbol: rep.verdictSymbol)
+                                    } else {
+                                        Pill(text: "Due \(GameCalendar.addDays(r.date, 7).gameShort)", color: .secondary, symbol: "clock")
+                                    }
+                                }
+                                .frame(width: 146, alignment: .trailing)
+                                Button("Report") { store.launchReportID = r.id }
+                                    .controlSize(.small)
+                                    .frame(width: 66, alignment: .trailing)
+                                    .help("Open launch report for \(r.modelName)")
+                                    .accessibilityLabel("Open launch report for \(r.modelName)")
                             }
-                            Spacer()
-                            if let rep = r.report {
-                                Pill(text: rep.verdictTitle, color: rep.verdictColor, symbol: rep.verdictSymbol)
-                            } else {
-                                Pill(text: "Report \(GameCalendar.addDays(r.date, 7).gameShort)", color: .secondary, symbol: "clock")
-                            }
-                            Button("Report") { store.launchReportID = r.id }.controlSize(.small)
+                            .padding(.vertical, 8)
+                            if r.id != list.last?.id { Divider() }
                         }
-                        .padding(.vertical, 2)
                     }
                 }
             }

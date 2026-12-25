@@ -25,11 +25,13 @@ enum Finance {
         // Public markets: daily share price random walk toward fundamentals.
         if s.isPublic {
             let fundamental = privateValue(s) / max(1, s.totalShares)
-            let gap = log(max(fundamental, 0.01) / max(s.sharePrice, 0.01))
-            let vol = 0.022 * s.market.hype
-            let r = gap * 0.02 + s.rng.gaussian() * vol
-            s.sharePrice = max(0.5, s.sharePrice * exp(r))
-            s.valuation = s.sharePrice * s.totalShares
+            if fundamental.isFinite && s.sharePrice.isFinite && s.sharePrice > 0 {
+                let gap = log(max(fundamental, 0.01) / max(s.sharePrice, 0.01))
+                let vol = clamp(0.022 * s.market.hype, 0.005, 0.08)
+                let r = clamp(gap * 0.02 + s.rng.gaussian() * vol, -0.35, 0.35)
+                s.sharePrice = max(0.5, s.sharePrice * exp(r))
+                s.valuation = s.sharePrice * s.totalShares
+            }
             if GameCalendar.components(s.date).day % 2 == 0 {
                 s.stock.append(StockPoint(date: s.date, price: s.sharePrice))
                 if s.stock.count > 1500 { s.stock.removeFirst(s.stock.count - 1500) }
@@ -45,26 +47,27 @@ enum Finance {
     }
 
     static func makeOffer(_ s: inout GameState) {
-        let v = privateValue(s)
+        let v = max(0, privateValue(s))
         let strategic = s.rng.chance(s.year > 2019 ? 0.3 : 0.1)
         // Investors price off where the company is marked (which moves slowly) and where its fundamentals say
         // it's heading. Lab identity and how much the board believes in you move the price. 3.8: an up-round reaches at
         // most 8× the current mark, and a crisis prices every round lower.
-        let anchor = s.valuation > 0 && !s.isPublic ? min((s.valuation * v).squareRoot(), s.valuation * 8) : v
+        let anchor = s.valuation > 0 && !s.isPublic ? min(max(0, s.valuation * v).squareRoot(), s.valuation * 8) : v
         var pre = anchor * s.rng.range(0.85, 1.2) * (strategic ? 1.15 : 1) * max(0.6, 1 + s.traits.valuation) * Board.valuationFactor(s) * HQ.investorFactor(s, value: anchor)
             * Crises.roundFactor(s)
         if s.valuation > 0 && !s.isPublic { pre = min(pre, s.valuation * 5.8) }   // 3.8: no round re-prices a company more than ~6× in one go (even after intra-month drift)
-        pre = max(pre, 2_000_000)
-        let f = s.raiseFraction
-        let cap = maxRaise(s.year) * s.rng.range(0.5, 1.0) * Crises.roundFactor(s)
-        let amount = min(pre * f / (1 - f), cap)
+        pre = pre.isFinite ? max(pre, 2_000_000) : 2_000_000
+        let f = clamp(s.raiseFraction.isFinite ? s.raiseFraction : 0.15, 0.01, 0.8)
+        let cap = max(0, maxRaise(s.year) * s.rng.range(0.5, 1.0) * Crises.roundFactor(s))
+        let rawAmount = min(pre * f / (1 - f), cap)
+        let amount = rawAmount.isFinite ? max(0, rawAmount) : 0
         let investor = strategic ? "Nimbus Cloud (strategic)" : s.rng.pick(NameBank.investors.filter { !$0.contains("strategic") })
         let credits = strategic ? amount * 0.4 : 0
         let offer = RaiseOffer(investor: investor, amount: amount, preMoney: pre, expires: GameCalendar.addDays(s.date, 14),
                                roundName: Economy.roundName(amount: amount, index: s.rounds.count), cloudCredits: credits)
         s.raiseOffers.append(offer)
         Sim.news(&s, "Term sheet: \(investor)",
-                 "\(Fmt.money(amount)) at \(Fmt.money(pre)) pre-money (\(Fmt.pct(amount / (pre + amount), decimals: 1)) dilution)\(strategic ? ", 40% paid as cloud credits" : ""). Expires in 14 days.",
+                 "\(Fmt.money(amount)) at \(Fmt.money(pre)) pre-money (\(Fmt.pct(amount / (pre + amount), decimals: 1)) dilution)\(strategic ? ", 40% paid as cloud credits (non-cash)" : ""). Expires in 14 days.",
                  .finance, image: "sf_skyline", important: true, good: true)
         Alerts.raise(&s, .termSheet, key: offer.id.uuidString, title: "Term sheet from \(investor)",
                      body: "\(Fmt.money(amount)) at \(Fmt.money(pre)) pre-money. It expires in 14 days.", screen: .funding, cooldown: 0)
@@ -86,8 +89,9 @@ enum Finance {
     }
 
     static func payLoans(_ s: inout GameState) {
+        var seizedIDs = Set<UUID>()
         for i in s.loans.indices {
-            let interest = s.loans[i].balance * s.loans[i].rate / 100 / 12
+            let interest = max(0, s.loans[i].balance * s.loans[i].rate / 100 / 12)
             var principal = min(s.loans[i].balance, s.loans[i].payment - interest)
             if s.loans[i].monthsLeft <= 1 { principal = s.loans[i].balance }
             principal = max(0, principal)
@@ -97,16 +101,17 @@ enum Finance {
             s.loans[i].balance -= principal
             s.loans[i].monthsLeft -= 1
             if s.cash < 0 {
-                s.creditScore -= 25
-                if s.loans[i].kind == .gpuBacked && s.daysNegativeCash > 20 {
+                s.creditScore = clamp(s.creditScore - 25, 300, 850)
+                if s.loans[i].kind == .gpuBacked && s.daysNegativeCash > 20 && s.loans[i].balance > 1 {
                     // 3.8: the lender takes chips for the balance: no cash moves, the difference to their book value is a gain or loss.
                     let book = seizeCollateral(&s, value: s.loans[i].balance)
                     s.month.assetGains += s.loans[i].balance - book
+                    seizedIDs.insert(s.loans[i].id)
                     s.loans[i].balance = 0
                 }
             }
         }
-        let paidOff = s.loans.filter { $0.balance <= 1 }
+        let paidOff = s.loans.filter { $0.balance <= 1 && !seizedIDs.contains($0.id) }
         s.loans.removeAll { $0.balance <= 1 }
         for l in paidOff {
             Sim.news(&s, "Loan repaid: \(l.kind.rawValue)", "You've paid off \(Fmt.money(l.principal)). Your credit score thanks you.", .finance, good: true)
@@ -116,21 +121,29 @@ enum Finance {
     /// Hands the lender chips worth `value` at resale; returns their book value.
     @discardableResult
     static func seizeCollateral(_ s: inout GameState, value: Double) -> Double {
-        var remaining = value
+        var remaining = max(0, value)
         var seized = 0
         var book = 0.0
         for i in s.owned.indices where remaining > 0 {
             guard let a = HardwareCatalog.get(s.owned[i].accelID) else { continue }
-            let unit = Economy.resaleValue(a, s, unitCost: s.owned[i].unitCost, purchased: s.owned[i].purchased)
-            let n = min(s.owned[i].count, Int(ceil(remaining / max(unit, 1))))
+            let unit = max(1, Economy.resaleValue(a, s, unitCost: s.owned[i].unitCost, purchased: s.owned[i].purchased))
+            let ratio = remaining / unit
+            let n = ratio >= Double(s.owned[i].count) ? s.owned[i].count : Int(ceil(ratio))
+            guard n > 0 else { continue }
             book += Books.book(s.owned[i], chips: n, at: s.date)
             s.owned[i].count -= n
             seized += n
             remaining -= Double(n) * unit
         }
         s.owned.removeAll { $0.count <= 0 }
-        Sim.news(&s, "Lender seizes \(Fmt.int(seized)) accelerators", "You defaulted on a GPU-backed loan. The collateral has been repossessed.",
-                 .finance, image: "gpu_cluster", important: true, good: false)
+        if seized > 0 {
+            let short = remaining > 1 ? " Collateral covered only part of the \(Fmt.money(value)) balance; the remainder was written off." : ""
+            Sim.news(&s, "Lender seizes \(Fmt.int(seized)) accelerators", "You defaulted on a GPU-backed loan. The collateral has been repossessed.\(short)",
+                     .finance, image: "gpu_cluster", important: true, good: false)
+        } else {
+            Sim.news(&s, "Default on GPU-backed loan", "You defaulted on a \(Fmt.money(value)) GPU-backed loan with no hardware left to seize; the lender wrote off the balance.",
+                     .finance, image: "gpu_cluster", important: true, good: false)
+        }
         return book
     }
 
@@ -159,7 +172,8 @@ enum Finance {
     static func monthlyRate(_ s: inout GameState) {
         if Macro.historicalRate(s.year) == nil {
             // After the real data ends, rates random-walk with mean reversion toward 3%.
-            var r = s.market.interestRate <= 1.0 ? 3.4 : s.market.interestRate
+            let r0 = s.market.interestRate
+            var r = (r0 <= 0 || !r0.isFinite || abs(r0 - 1.0) < 1e-9) ? 3.4 : r0
             r += (3.0 - r) * 0.04 + s.rng.gaussian() * 0.12
             s.market.interestRate = clamp(r, 0.1, 9)
         } else {
@@ -234,7 +248,7 @@ enum Monthly {
         // Brand drifts toward what your reach and quality "deserve"
         let bestReleased = s.releasedModels.map(\.c).max() ?? -10
         let quality = 30 * exp(1.5 * min(0, bestReleased - Macro.frontier(s.year)))
-        let reach = 9 * log10(1 + s.consumerUsers / 1e5) + 6 * log10(1 + (s.history.last?.revAPI ?? 0) / 1e5)
+        let reach = 9 * log10(1 + max(0, s.consumerUsers) / 1e5) + 6 * log10(1 + max(0, s.history.last?.revAPI ?? 0) / 1e5)
         let deserved = clamp(8 + quality + reach, 0, 92)
         s.brand += (deserved - s.brand) * 0.08
         s.brand = clamp(s.brand + marketingBoost * 0.5 + min(2, sales * 0.2) + leader + (s.reliability - 0.9) * 5 + s.traits.brand, 0, 100)

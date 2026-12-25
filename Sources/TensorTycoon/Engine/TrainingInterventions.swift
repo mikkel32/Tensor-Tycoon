@@ -45,22 +45,35 @@ enum TrainingInterventions {
 
     static let diagnoseCooldown = 21
 
+    /// Player-facing name for the main stage of a run (supports boutique LoRA fine-tunes and distillations).
+    static func phaseName(_ run: TrainingRun) -> String {
+        switch run.design.mode {
+        case .scratch: "pre-training"
+        case .finetune: "fine-tuning"
+        case .distill: "distillation"
+        }
+    }
+
     /// Cluster time and money a diagnostic sweep costs: a quarter of a day of the run's compute (the cluster runs the
     /// full eval suite and held-out analysis instead of training) plus the engineers' time.
     static func diagnoseCost(_ s: GameState, _ run: TrainingRun) -> (flops: Double, money: Double) {
         let perDay = Training.dailyFlops(run, state: s)
         let chipDay = Physics.dailyChipCost(run.design, state: s)   // 3.9: every chip group, helpers too
-        return (perDay * 0.25, max(25_000, chipDay * 0.1))
+        return (perDay.isFinite ? max(0, perDay * 0.25) : 0, max(25_000, chipDay.isFinite ? chipDay * 0.1 : 0))
     }
 
     static func diagnoseBlocker(_ s: GameState, _ run: TrainingRun) -> String? {
         guard run.kind == .full, run.status == .running || run.status == .postTraining else { return "Only a live run can be diagnosed." }
-        if run.progress < 0.05 { return "Too early: there's nothing to evaluate before 5% of pre-training." }
-        if let last = run.diagnosedAt, GameCalendar.daysBetween(last, s.date) < diagnoseCooldown {
-            return "The last sweep was \(GameCalendar.daysBetween(last, s.date)) days ago; run another after \(diagnoseCooldown) days."
+        if run.progress < 0.05 { return "Too early: there's nothing to evaluate before 5% of \(phaseName(run))." }
+        if let last = run.diagnosedAt {
+            let ago = GameCalendar.daysBetween(last, s.date)
+            if ago < diagnoseCooldown {
+                let left = diagnoseCooldown - ago
+                return "The last sweep was \(ago) day\(ago == 1 ? "" : "s") ago; run another in \(left) day\(left == 1 ? "" : "s")."
+            }
         }
         let cost = diagnoseCost(s, run)
-        if s.cash < cost.money { return "A sweep costs \(Fmt.money(cost.money))." }
+        if s.cash < cost.money { return "A sweep costs \(Fmt.money(cost.money)); you have \(Fmt.money(max(0, s.cash)))." }
         return nil
     }
 
@@ -68,13 +81,13 @@ enum TrainingInterventions {
     /// simulation uses, over the pre-training days left in the audit window).
     static func latentContamination(_ s: GameState, _ i: Int) -> Double {
         let run = s.runs[i]
-        guard !run.decided.contains("contamination"), run.progress < 0.75, !run.toy else { return 0 }
+        guard !run.decided.contains("contamination"), run.progress < 0.75, !run.toy, run.flopsTotal > 0 else { return 0 }
         let perDay = Training.dailyFlops(run, state: s)
-        guard perDay > 0 else { return 0 }
+        guard perDay > 0, perDay.isFinite else { return 0 }
         let preDays = run.flopsTotal / perDay
         let window = max(0, 0.75 - max(run.progress, 0.3)) * preDays
-        let daily = 0.012 * s.bonuses.contaminationKeep * Training.contaminationRisk(s, run)
-        return 1 - pow(1 - min(0.5, daily), window)
+        let daily = clamp(0.012 * s.bonuses.contaminationKeep * Training.contaminationRisk(s, run), 0, 0.5)
+        return clamp(1 - pow(1 - daily, window), 0, 1)
     }
 
     struct Finding: Hashable {
@@ -96,6 +109,7 @@ enum TrainingInterventions {
         if run.status == .running {
             TrainingExperience.rewound(&s, i, min(s.runs[i].flopsDone, cost.flops))
             s.runs[i].flopsDone = max(0, s.runs[i].flopsDone - cost.flops)
+            Training.creditLR(&s.runs[i])
         }
         var out: [Finding] = []
         // Silent bug: its signature is on the held-out loss once it has started.
@@ -128,14 +142,17 @@ enum TrainingInterventions {
         // Repetition.
         let rep = repetition(s.runs[i])
         if rep.epochs > 4 {
-            out.append(Finding(title: "Repeating data", detail: "\(Fmt.trim(rep.epochs, 1)) passes over \(Fmt.tokens(s.runs[i].uniqueT)) of unique data so far: held-out loss is \(Fmt.trim(rep.gap, 3)) above training loss. More unique data, or ending pre-training early, stops the waste.", tone: -1))
+            let phase = phaseName(s.runs[i])
+            out.append(Finding(title: "Repeating data", detail: "\(Fmt.trim(rep.epochs, 1)) passes over \(Fmt.tokens(s.runs[i].uniqueT)) of unique data so far: held-out loss is \(Fmt.trim(rep.gap, 3)) above training loss. More unique data, or ending \(phase) early, stops the waste.", tone: -1))
         } else if rep.epochs > 0 {
-            out.append(Finding(title: "Data is fresh", detail: "\(Fmt.trim(rep.epochs, 2)) passes over the unique data: no sign of overfitting.", tone: 1))
+            out.append(Finding(title: "Data is fresh", detail: "\(Fmt.trim(rep.epochs, 2)) \(rep.epochs == 1 ? "pass" : "passes") over the unique data: no sign of overfitting.", tone: 1))
         }
         // Where the run stands.
-        Training.observe(&s, i, frac: s.runs[i].progress)
-        let p = Training.projectedIndex(s, s.runs[i])
-        out.append(Finding(title: "Projected index \(Fmt.score(p.0))", detail: "80% range \(Fmt.score(p.1))–\(Fmt.score(p.2)) from today's evals.", tone: 0))
+        if s.runs[i].forecast != nil {
+            Training.observe(&s, i, frac: s.runs[i].progress)
+            let p = Training.projectedIndex(s, s.runs[i])
+            out.append(Finding(title: "Projected index \(Fmt.score(p.0))", detail: "80% range \(Fmt.score(p.1))–\(Fmt.score(p.2)) from today's evals.", tone: 0))
+        }
         Training.runLog(&s, i, "Diagnostic sweep: " + out.map(\.title).joined(separator: " · ") + ".")
         return out
     }
@@ -143,7 +160,7 @@ enum TrainingInterventions {
     // MARK: Instability investigation
 
     static func investigateBlocker(_ s: GameState, _ run: TrainingRun) -> String? {
-        guard run.status == .running else { return "Only a run in pre-training can be investigated." }
+        guard run.status == .running else { return "Only a run in \(phaseName(run)) can be investigated." }
         if run.spikes == 0 { return "No loss spikes to investigate yet." }
         if run.investigated { return "Already investigated." }
         return nil
@@ -175,6 +192,7 @@ enum TrainingInterventions {
         let perDay = Training.dailyFlops(s.runs[i], state: s)
         TrainingExperience.rewound(&s, i, min(s.runs[i].flopsDone, perDay * 0.5))
         s.runs[i].flopsDone = max(0, s.runs[i].flopsDone - perDay * 0.5)
+        Training.creditLR(&s.runs[i])
         s.runs[i].investigated = true
         s.runs[i].stabilised = true
         let (cause, fix) = instabilityCause(s.runs[i].design, s)
@@ -238,15 +256,15 @@ enum TrainingInterventions {
     }
 
     static func endEarlyBlocker(_ s: GameState, _ run: TrainingRun) -> String? {
-        guard run.kind == .full, run.status == .running else { return "Only a run in pre-training can end early." }
-        if run.progress < 0.3 { return "Too early: end pre-training after 30% at the soonest." }
+        guard run.kind == .full, run.status == .running else { return "Only a run in \(phaseName(run)) can end early." }
+        if run.progress < 0.3 { return "Too early: end \(phaseName(run)) after 30% at the soonest." }
         if run.progress > 0.9 { return "It's nearly done; let it finish." }
         if run.endedEarlyAt > 0 { return "Already ended early." }
         return nil
     }
 
     static func stopPreview(_ s: GameState, _ run: TrainingRun) -> StopPreview? {
-        guard run.kind == .full, run.status == .running, let fc = run.forecast else { return nil }
+        guard run.kind == .full, run.status == .running, run.forecast != nil else { return nil }
         let p = run.progress
         let plan = stopPlan(run, s)
         var partial = run.design
@@ -267,7 +285,6 @@ enum TrainingInterventions {
         let left = max(0, run.flopsTotal - run.flopsDone)
         let days = perDay > 0 ? left / perDay : .infinity
         let chipDay = Physics.dailyChipCost(run.design, state: s)
-        _ = fc
         return StopPreview(indexNow: now, indexPlanned: planned, indexLow: idx(c - 1.28 * sd, "stopl"), indexHigh: idx(c + 1.28 * sd, "stoph"),
                            c: c, sigma: sd, daysLeft: days, costLeft: days.isFinite ? days * chipDay : .infinity,
                            schedulePenalty: plan.penalty, decayShare: plan.decay)
@@ -310,7 +327,18 @@ enum TrainingInterventions {
             s.runs[i].bugOnset *= k
             if s.runs[i].bugOnset >= 1 { s.runs[i].bugPenalty = 0 }   // stopped before the bug would have struck
         }
-        s.runs[i].stages = Training.stages(s.runs[i].design, pretrain: newTotal, bonuses: b)
+        s.runs[i].stages = Training.stages(s.runs[i].design, pretrain: newTotal, bonuses: b, traits: s.traits)
+        if s.runs[i].redTeamed, let rIdx = s.runs[i].stages.firstIndex(where: { $0.name == "Reasoning RL" }) {
+            s.runs[i].stages[rIdx].flops *= 1.05
+        }
+        if s.runs[i].teacherInjected {
+            for idx in s.runs[i].stages.indices where !s.runs[i].stages[idx].isPre {
+                let name = s.runs[i].stages[idx].name
+                if name == "Reasoning RL" || name == "Agentic RL" {
+                    s.runs[i].stages[idx].flops *= 0.85
+                }
+            }
+        }
         s.runs[i].postTrainFlops = s.runs[i].stages.filter { !$0.isPre }.reduce(0) { $0 + $1.flops }
         // The forecast for what the run now is.
         let d = s.runs[i].design
@@ -341,13 +369,15 @@ enum TrainingInterventions {
         }
         Training.creditLR(&s.runs[i])
         let how = plan.decay > 0 ? "A \(Int(plan.decay * 100))% decay phase finishes it properly." : "The cosine schedule stops with its learning rate still high (×\(Fmt.trim(pow(10, -plan.penalty), 3)) quality)."
-        let text = "Pre-training ended at \(Int((p * 100).rounded()))%: \(Fmt.tokens(s.runs[i].design.tokensT)) tokens. \(how)"
+        let phase = phaseName(s.runs[i])
+        let label = phase.prefix(1).uppercased() + phase.dropFirst()
+        let text = "\(label) ended at \(Int((p * 100).rounded()))%: \(Fmt.tokens(s.runs[i].design.tokensT)) tokens. \(how)"
         Training.runLog(&s, i, text)
         return text
     }
 
     static func extendBlocker(_ s: GameState, _ run: TrainingRun, by x: Double) -> String? {
-        guard run.kind == .full, run.status == .running else { return "Only a run in pre-training can be extended." }
+        guard run.kind == .full, run.status == .running else { return "Only a run in \(phaseName(run)) can be extended." }
         if run.progress > 0.85 { return "Too late: the schedule is already decaying." }
         if run.endedEarlyAt > 0 { return "This run already ended early." }
         let cap = Physics.maxTokensT(run.design, state: s)
@@ -367,7 +397,9 @@ enum TrainingInterventions {
             s.runs[i].penaltySchedule += 0.01
         }
         Training.creditLR(&s.runs[i])
-        let text = "Pre-training extended by \(Int((x * 100).rounded()))% to \(Fmt.tokens(s.runs[i].design.tokensT)) tokens"
+        let phase = phaseName(s.runs[i])
+        let label = phase.prefix(1).uppercased() + phase.dropFirst()
+        let text = "\(label) extended by \(Int((x * 100).rounded()))% to \(Fmt.tokens(s.runs[i].design.tokensT)) tokens"
             + (wsd ? ": WSD carries on at its stable learning rate." : ": the cosine schedule was re-warmed (2% more compute, ×0.977 quality).")
         Training.runLog(&s, i, text)
         return text
@@ -391,6 +423,7 @@ enum TrainingInterventions {
         let rewound = min(s.runs[i].flopsDone, perDay)
         TrainingExperience.rewound(&s, i, rewound)
         s.runs[i].flopsDone = max(0, s.runs[i].flopsDone - rewound)
+        Training.creditLR(&s.runs[i])
         let remaining = max(0.05, 1.0 - s.runs[i].progress)
         let gain = remaining * 0.045 * s.bonuses.result("muon2")
         s.runs[i].design.optimizer = .muon2
@@ -410,7 +443,7 @@ enum TrainingInterventions {
         guard run.kind == .full, run.status == .running else { return "Only a run in pre-training can boost annealing." }
         guard s.bonuses.has(.curriculum) else { return "Research Annealing & Data Curriculum first." }
         if run.annealBoosted { return "High-density annealing already active." }
-        if run.progress < 0.72 { return "Available during the final 28% of pre-training (currently \(Int(run.progress * 100))%)." }
+        if run.progress < 0.72 { return "Available during the final 28% of \(phaseName(run)) (currently \(Int((run.progress * 100).rounded()))%)." }
         let cost = annealBoostCost(s, run)
         if s.cash < cost { return "Needs \(Fmt.money(cost)) for curated high-density data." }
         return nil
@@ -437,7 +470,7 @@ enum TrainingInterventions {
         let targetC = run.forecast?.baseC ?? 0
         return s.releasedModels
             .filter { $0.reasoning && $0.c >= targetC - 0.8 }
-            .max { $0.c < $1.c }
+            .max { $0.c != $1.c ? $0.c < $1.c : $0.id.uuidString > $1.id.uuidString }
     }
 
     static func teacherTraceCost(_ s: GameState, _ run: TrainingRun) -> Double {
@@ -448,9 +481,13 @@ enum TrainingInterventions {
         guard run.kind == .full, run.status == .running || run.status == .postTraining else { return "Only a live run can use teacher traces." }
         guard run.design.reasoning || run.design.agentRL else { return "Only reasoning or agentic runs benefit from teacher CoT traces." }
         if run.teacherInjected { return "Teacher reasoning traces already injected." }
-        guard bestTeacher(for: run, in: s) != nil else { return "Release a strong reasoning model first to act as teacher." }
+        if bestTeacher(for: run, in: s) == nil {
+            let hasAny = s.releasedModels.contains { $0.reasoning }
+            return hasAny ? "Release a stronger reasoning model (within 0.8 c of this run) to act as teacher."
+                          : "Release a strong reasoning model first to act as teacher."
+        }
         let cost = teacherTraceCost(s, run)
-        if s.cash < cost { return "Generating verified traces costs \(Fmt.money(cost))." }
+        if s.cash < cost { return "Generating verified traces costs \(Fmt.money(cost)); you have \(Fmt.money(max(0, s.cash)))." }
         return nil
     }
 
@@ -477,7 +514,8 @@ enum TrainingInterventions {
         }
         if saved > 0 { s.runs[i].postTrainFlops = max(0, s.runs[i].postTrainFlops - saved) }
         Achievements.unlock(&s, "midrun_surgeon")
-        let text = "Injected verified traces from \(teacher.name) (\(Fmt.money(cost))): +reasoning, +coding, −15% upcoming RL compute."
+        let rlNote = saved > 0 ? ", −15% upcoming RL compute." : "."
+        let text = "Injected verified traces from \(teacher.name) (\(Fmt.money(cost))): +reasoning & +coding\(rlNote)"
         Training.runLog(&s, i, text)
         return text
     }

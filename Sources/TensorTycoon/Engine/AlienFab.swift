@@ -198,8 +198,14 @@ enum AlienFab {
         }
         if s.cash < price * 3 { return OrderAdvice(count: 0, reason: "Not enough cash: one costs \(Fmt.money(price)) and orders are sized to a third of your cash.") }
         let (site, _) = s.bestSite(for: a, count: 1)
-        return OrderAdvice(count: 0, reason: site == nil ? "None of your sites can take \(Int(a.tdpW)) W parts. Lease a cage for them." : "No free power at your sites for \(a.name). Lease a cage or add capacity.",
-                           needsCage: true)
+        if site == nil {
+            let reason = s.sites.isEmpty
+                ? "You have no sites yet. Lease a colocation cage for \(a.name)."
+                : (a.liquid ? "None of your sites support liquid-cooled \(Int(a.tdpW)) W parts. Lease a liquid-cooled cage for them."
+                            : "None of your sites can take \(Int(a.tdpW)) W parts. Lease a cage for them.")
+            return OrderAdvice(count: 0, reason: reason, needsCage: true)
+        }
+        return OrderAdvice(count: 0, reason: "No free power at your sites for \(a.name). Lease a cage or add capacity.", needsCage: true)
     }
 
     /// 3.9: the monthly fee of the cage `leaseAlienCage` would sign for `chips` of this chip.
@@ -225,18 +231,18 @@ enum AlienFab {
     /// merchant foundry slots, because the agents design the line too.
     static func expansionCost(_ s: GameState, units: Double) -> Double {
         let refPrice = ChipBusiness.listPrice(Silicon.reference(s), s)
-        return units * (refPrice * 0.2 + unitCost(s) * 3) + 5e7
+        return max(0, units.isFinite ? units : 0) * (refPrice * 0.2 + unitCost(s) * 3) + 5e7
     }
 
     static func expansionDays(_ s: GameState) -> Int {
-        Int(75 * (XenoScience.megaDone(s, "xeno_foundry") ? 0.6 : 1) * (s.signatureAt(.forge, 5) ? 0.7 : 1))
+        max(1, Int(75 * (XenoScience.megaDone(s, "xeno_foundry") ? 0.6 : 1) * (s.signatureAt(.forge, 5) ? 0.7 : 1)))
     }
 
     /// Why the line can't expand right now, or nil.
     static func expansionBlocker(_ s: GameState, units: Double) -> String? {
         if !s.alienFab.exists { return "Your pilot line opens with your first alien chip, the day after an architecture is found." }
         if s.alienFab.pendingCapacity > 0 { return "An expansion is already ramping (online \(s.alienFab.pendingReady?.gameShort ?? "soon"))." }
-        if units < 1_000 { return "Expand by at least 1,000 chips a month." }
+        if !units.isFinite || units < 1_000 { return "Expand by at least 1,000 chips a month." }
         let cost = expansionCost(s, units: units)
         if cost > s.cash { return "Adding \(Fmt.count(units))/month costs \(Fmt.money(cost))." }
         return nil
@@ -273,7 +279,7 @@ enum AlienFab {
 
     /// Chance a finished revision needs one more spin.
     static func respinChance(_ a: AlienArch, _ s: GameState) -> Double {
-        0.3 * (1 - Xeno.legibility(a, s)) * (1 - 0.5 * s.swarmSilicon)
+        clamp(0.3 * (1 - Xeno.legibility(a, s)) * (1 - 0.5 * clamp(s.swarmSilicon, 0, 1)), 0, 1)
     }
 
     static func revisionBlocker(_ a: AlienArch, _ s: GameState) -> String? {
@@ -303,7 +309,7 @@ enum AlienFab {
                 s.alienArchs[i].reviseDaysLeft = 45
                 s.alienArchs[i].reviseTotal += 45
                 Sim.news(&s, "\(a.name) v\(a.chipVersion + 1) needs a respin",
-                         "First silicon boots, then computes something that isn't matrix multiplication. Nobody can say what — legibility \(Int(Xeno.legibility(a, s) * 100))%. Six more weeks.",
+                         "First silicon boots, then computes something that isn't matrix multiplication. Nobody can say what — legibility \(Int((Xeno.legibility(a, s) * 100).rounded()))%. Six more weeks.",
                          .hardware, image: "wafer", important: true, good: false)
                 continue
             }
@@ -487,14 +493,14 @@ enum AlienFab {
             } else {
                 let lost = burnOut(&s, ids: ids, share: 0.04)
                 s.safetyScore = max(0, s.safetyScore - 3)
-                Sim.news(&s, "Dissection went wrong", "Probing the behaviour tripped something: \(Fmt.int(lost)) alien chips are bricked. Safety −3.",
+                Sim.news(&s, "Dissection went wrong", "Probing the behaviour tripped something: \(lost > 0 ? "\(Fmt.int(lost)) alien chips are bricked." : "no chips were left to lose.") Safety −3.",
                          .hardware, important: true, good: false)
             }
         default:
             if s.rng.chance(0.5) {
                 let lost = burnOut(&s, ids: ids, share: 0.02)
                 s.safetyScore = max(0, s.safetyScore - 2)
-                Sim.news(&s, "Ignored errata, lost chips", "Whatever \(a.name) was doing ended with \(Fmt.int(lost)) chips that no longer boot. Safety −2.", .hardware, good: false)
+                Sim.news(&s, "Ignored errata, lost chips", "Whatever \(a.name) was doing ended with \(lost > 0 ? "\(Fmt.int(lost)) chips that no longer boot." : "no chips left to lose.") Safety −2.", .hardware, good: false)
             }
         }
     }
@@ -520,7 +526,8 @@ enum AlienFab {
         for i in s.alienArchs.indices {
             var a = s.alienArchs[i]
             if a.fabbing && a.chipID != nil { a.fabbing = false; a.fabDaysLeft = 0 }
-            if a.revising && (!a.reviseDaysLeft.isFinite || a.reviseDaysLeft > 2_000) { a.reviseDaysLeft = 60 }
+            if a.revising && (!a.reviseDaysLeft.isFinite || a.reviseDaysLeft < 0 || a.reviseDaysLeft > 2_000) { a.reviseDaysLeft = 60 }
+            if a.revising && (!a.reviseTotal.isFinite || a.reviseTotal <= 0) { a.reviseTotal = max(60, a.reviseDaysLeft) }
             if let id = a.chipID {
                 if a.chipVersion == 0 { a.chipVersion = 1 }
                 if a.chipIDs.isEmpty { a.chipIDs = [id] }
@@ -616,7 +623,7 @@ extension GameState {
         func rank(_ c: (site: Site, fits: Int)) -> (Int, Int) { (c.site.isReady(date) && c.fits >= count ? 2 : (c.fits >= count ? 1 : 0), c.fits) }
         for site in sites where (site.isReady(date) || site.kind == .datacenter || site.kind == .colo)
             && a.tdpW <= site.maxChipTDP && (!a.liquid || site.cooling.supportsLiquidChips) {
-            let freeKW = site.capacityKW - Economy.siteLoadKW(self, site.id)
+            let freeKW = Economy.siteCapacityKW(site, self) - Economy.siteLoadKW(self, site.id)
             let c = (site: site, fits: Int(max(0, freeKW) / max(0.001, Economy.chipKW(a))))
             if let b = best {
                 let (rc, rb) = (rank(c), rank(b))
@@ -631,7 +638,11 @@ extension GameState {
         guard let a = HardwareCatalog.get(chipID) else { return "That chip isn't in production yet." }
         if count < 1 { return "Pick how many chips." }
         let (site, fits) = bestSite(for: a, count: count)
-        guard let site else { return "None of your sites can take \(Int(a.tdpW)) W parts. Lease a cage for them first." }
+        guard let site else {
+            return sites.isEmpty ? "You have no sites yet. Lease a colocation cage first."
+                : (a.liquid ? "None of your sites support liquid-cooled \(Int(a.tdpW)) W parts. Lease a liquid-cooled cage first."
+                            : "None of your sites can take \(Int(a.tdpW)) W parts. Lease a cage for them first.")
+        }
         if fits < count {
             return fits == 0 ? "No free power at your sites for \(a.name) (\(Fmt.watts(Economy.chipKW(a) * 1000)) each). Lease a cage or build a datacenter."
                              : "Your sites have room for \(Fmt.int(fits)) more \(a.name) (most at \(site.name)). Lease a cage for the rest."
@@ -645,14 +656,14 @@ extension GameState {
         var pending: [(site: Site, fits: Int)] = []
         for site in sites where (site.isReady(date) || site.kind == .datacenter || site.kind == .colo)
             && a.tdpW <= site.maxChipTDP && (!a.liquid || site.cooling.supportsLiquidChips) {
-            let freeKW = site.capacityKW - Economy.siteLoadKW(self, site.id)
+            let freeKW = Economy.siteCapacityKW(site, self) - Economy.siteLoadKW(self, site.id)
             let fits = Int(max(0, freeKW) / max(0.001, Economy.chipKW(a)))
             if fits > 0 {
                 if site.isReady(date) { ready.append((site, fits)) } else { pending.append((site, fits)) }
             }
         }
-        ready.sort { $0.fits > $1.fits }
-        pending.sort { $0.fits > $1.fits }
+        ready.sort { $0.fits != $1.fits ? $0.fits > $1.fits : $0.site.id.uuidString < $1.site.id.uuidString }
+        pending.sort { $0.fits != $1.fits ? $0.fits > $1.fits : $0.site.id.uuidString < $1.site.id.uuidString }
         let readyTotal = ready.reduce(0) { $0 + $1.fits }
         let all = ready + pending
         return (readyTotal + pending.reduce(0) { $0 + $1.fits }, readyTotal, all)
@@ -668,7 +679,11 @@ extension GameState {
                 return st.buyHardware(chipID, count: count, siteID: site.id)
             }
             let cap = st.totalFitsAcrossSites(for: a)
-            guard !cap.breakdown.isEmpty else { return "None of your sites can take \(Int(a.tdpW)) W parts. Lease a cage for them first." }
+            guard !cap.breakdown.isEmpty else {
+                return st.sites.isEmpty ? "You have no sites yet. Lease a colocation cage first."
+                    : (a.liquid ? "None of your sites support liquid-cooled \(Int(a.tdpW)) W parts. Lease a liquid-cooled cage first."
+                                : "None of your sites can take \(Int(a.tdpW)) W parts. Lease a cage for them first.")
+            }
             guard cap.total >= count else {
                 return "Your sites together have room for \(Fmt.int(cap.total)) more \(a.name). Lease a cage or build a datacenter for the rest."
             }
@@ -687,8 +702,8 @@ extension GameState {
     mutating func cancelOwnChipOrder(_ id: UUID) -> String? {
         guard let i = orders.firstIndex(where: { $0.id == id }), AlienFab.isAlienChip(orders[i].accelID) else { return "Not found." }
         let o = orders[i]
-        let made = min(o.count, Int(o.made ?? 0))
-        let refund = Double(o.count - made) * o.unitCost
+        let made = max(0, min(o.count, Int(o.made ?? 0)))
+        let refund = Double(max(0, o.count - made)) * o.unitCost
         if made > 0 { owned.append(OwnedBatch(accelID: o.accelID, count: made, siteID: o.siteID, purchased: date, unitCost: o.unitCost)) }
         orders.remove(at: i)
         cash += refund

@@ -31,9 +31,10 @@ struct SemVer: Comparable, Hashable, CustomStringConvertible, Sendable {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if s.first == "v" || s.first == "V" { s.removeFirst() }
         let parts = s.split(separator: "-", maxSplits: 1).map(String.init)
-        guard let core = parts.first, !core.isEmpty else { return nil }
+        guard let core = parts.first, !core.isEmpty,
+              core.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ".") }) else { return nil }
         let nums = core.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
-        guard !nums.isEmpty, nums.allSatisfy({ $0 != nil }) else { return nil }
+        guard !nums.isEmpty, nums.allSatisfy({ ($0 ?? -1) >= 0 }) else { return nil }
         numbers = nums.compactMap { $0 }
         prerelease = parts.count > 1 ? parts[1] : nil
     }
@@ -93,6 +94,7 @@ enum UpdateError: LocalizedError {
     case offline
     case rateLimited(Date?)
     case server(Int)
+    case invalidResponse
     case noAsset
     case missingSignature
     case sizeMismatch
@@ -108,22 +110,33 @@ enum UpdateError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .offline: "Couldn't reach GitHub. Check your internet connection."
+        case .offline: return "Couldn't reach GitHub. Check your internet connection and try again."
         case .rateLimited(let reset):
-            "GitHub is rate-limiting update checks" + (reset.map { " until \($0.formatted(date: .omitted, time: .shortened))" } ?? "") + ". Try again later."
-        case .server(let code): "GitHub answered with an error (HTTP \(code))."
-        case .noAsset: "The newest release has no downloadable app."
-        case .missingSignature: "The release isn't signed, so it was not installed."
-        case .sizeMismatch: "The download is incomplete. Try again."
-        case .checksumMismatch: "The download is corrupted (checksum mismatch). Try again."
-        case .badSignature: "The update's signature is invalid. It was not installed."
-        case .unpackFailed(let why): "Couldn't unpack the update: \(why)"
-        case .wrongApp: "The download doesn't contain Tensor Tycoon."
-        case .versionMismatch(let v): "The download contains version \(v), not the one advertised."
-        case .needsNewerMacOS(let v): "This update needs macOS \(v) or newer."
-        case .wrongArchitecture: "This update doesn't support this Mac's processor."
-        case .codeSignature(let why): "The app inside the update is damaged: \(why)"
-        case .installFailed(let why): "Couldn't install the update: \(why)"
+            if let reset, reset > Date() {
+                return "GitHub is rate-limiting update checks until \(reset.formatted(date: .omitted, time: .shortened)). Try again after that."
+            }
+            return "GitHub is temporarily rate-limiting update checks. Try again in a few minutes."
+        case .server(let code):
+            if (500...599).contains(code) {
+                return "GitHub is temporarily unavailable (HTTP \(code)). Try again shortly."
+            }
+            return "GitHub answered with an unexpected error (HTTP \(code))."
+        case .invalidResponse: return "Received an unexpected response from GitHub. Try again later."
+        case .noAsset: return "The newest release doesn't include a downloadable macOS app yet."
+        case .missingSignature: return "The release isn't signed with a release signature, so it was not installed."
+        case .sizeMismatch: return "The downloaded update was incomplete or cut short. Try downloading it again."
+        case .checksumMismatch: return "The downloaded update appears corrupted (SHA-256 checksum mismatch). Try downloading it again."
+        case .badSignature: return "The update's signature is invalid, so it was not installed."
+        case .unpackFailed(let why):
+            return why.isEmpty ? "Couldn't unpack the downloaded update archive. Try again." : "Couldn't unpack the update: \(why)"
+        case .wrongApp: return "The downloaded archive doesn't contain a valid Tensor Tycoon app."
+        case .versionMismatch(let v): return "The download contains version \(v), which doesn't match the release advertised."
+        case .needsNewerMacOS(let v): return "This update requires macOS \(v) or newer."
+        case .wrongArchitecture: return "This update doesn't support this Mac's processor architecture."
+        case .codeSignature(let why):
+            return why.isEmpty ? "The app inside the update failed integrity verification." : "The app inside the update is damaged: \(why)"
+        case .installFailed(let why):
+            return why.isEmpty ? "Couldn't replace the installed app. Check that Tensor Tycoon isn't on a read-only disk." : "Couldn't install the update: \(why)"
         }
     }
 }
@@ -145,6 +158,16 @@ enum UpdateEngine {
 
     /// Every published, non-draft, non-prerelease release that ships an app zip, newest first.
     /// Uses an ETag so repeat checks are answered with "304 Not Modified" and don't eat into GitHub's rate limit.
+    static func rateLimitReset(from http: HTTPURLResponse?) -> Date? {
+        if let raw = http?.value(forHTTPHeaderField: "X-RateLimit-Reset"), let epoch = Double(raw) {
+            return Date(timeIntervalSince1970: epoch)
+        }
+        if let raw = http?.value(forHTTPHeaderField: "Retry-After"), let seconds = Double(raw), seconds > 0 {
+            return Date().addingTimeInterval(seconds)
+        }
+        return nil
+    }
+
     static func fetchReleases() async throws -> [AppRelease] {
         let feed = UpdateConfig.feedOverride ?? URL(string: "https://api.github.com/repos/\(UpdateConfig.repository)/releases?per_page=20")!
         var request = URLRequest(url: feed)
@@ -168,26 +191,35 @@ enum UpdateEngine {
         }
         let http = response as? HTTPURLResponse
         let body: Data
+        let shouldCache: Bool
         switch http?.statusCode ?? 200 {
         case 200:
             body = data
-            if UpdateConfig.feedOverride == nil {
-                try? FileManager.default.createDirectory(at: updatesDirectory, withIntermediateDirectories: true)
-                try? data.write(to: releasesCache, options: .atomic)
-                defaults.set(http?.value(forHTTPHeaderField: "ETag"), forKey: "update.etag")
-            }
+            shouldCache = UpdateConfig.feedOverride == nil
         case 304:
             guard let cached else { throw UpdateError.server(304) }
             body = cached
+            shouldCache = false
         case 403, 429:
-            let reset = http?.value(forHTTPHeaderField: "X-RateLimit-Reset").flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
-            throw UpdateError.rateLimited(reset)
+            throw UpdateError.rateLimited(rateLimitReset(from: http))
         case 404:
             return []
         case let code:
             throw UpdateError.server(code)
         }
-        return try parse(body)
+        let releases: [AppRelease]
+        do {
+            releases = try parse(body)
+        } catch {
+            throw UpdateError.invalidResponse
+        }
+        // Cache only after successful parsing so a captive-portal/corrupt 200 never poisons the ETag.
+        if shouldCache {
+            try? FileManager.default.createDirectory(at: updatesDirectory, withIntermediateDirectories: true)
+            try? data.write(to: releasesCache, options: .atomic)
+            defaults.set(http?.value(forHTTPHeaderField: "ETag"), forKey: "update.etag")
+        }
+        return releases
     }
 
     static func parse(_ data: Data) throws -> [AppRelease] {
@@ -230,8 +262,16 @@ enum UpdateEngine {
         var request = URLRequest(url: url)
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 20
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch let error as URLError where error.code != .cancelled {
+            throw UpdateError.offline
+        }
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 200
+        if status == 403 || status == 429 { throw UpdateError.rateLimited(rateLimitReset(from: http)) }
         guard status == 200 else { throw UpdateError.server(status) }
         return data
     }
@@ -373,7 +413,9 @@ enum UpdateEngine {
         let folder = backups.appendingPathComponent("\(stamp) \(label)", isDirectory: true)
         try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
         for f in files { try? fm.copyItem(at: f, to: folder.appendingPathComponent(f.lastPathComponent)) }
-        let all = ((try? fm.contentsOfDirectory(at: backups, includingPropertiesForKeys: nil)) ?? []).sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let all = ((try? fm.contentsOfDirectory(at: backups, includingPropertiesForKeys: nil)) ?? [])
+            .filter(\.hasDirectoryPath)
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
         for old in all.dropLast(5) { try? fm.removeItem(at: old) }
     }
 }
@@ -386,6 +428,7 @@ final class UpdateDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sen
     private let onProgress: @Sendable (Int64, Int64) -> Void
     private var continuation: CheckedContinuation<Void, Error>?
     private var task: URLSessionDownloadTask?
+    private var cancelled = false
     private var lastReport = Date.distantPast
     private let lock = NSLock()
 
@@ -397,14 +440,29 @@ final class UpdateDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sen
     func run(_ url: URL) async throws {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                lock.withLock { continuation = cont }
+                let alreadyCancelled = lock.withLock { () -> Bool in
+                    if cancelled { return true }
+                    continuation = cont
+                    return false
+                }
+                if alreadyCancelled {
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
                 let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
                 var request = URLRequest(url: url)
                 request.setValue(UpdateEngine.userAgent, forHTTPHeaderField: "User-Agent")
                 request.timeoutInterval = 60
                 let t = session.downloadTask(with: request)
-                lock.withLock { task = t }
-                t.resume()
+                let cancelNow = lock.withLock { () -> Bool in
+                    task = t
+                    return cancelled
+                }
+                if cancelNow {
+                    t.cancel()
+                } else {
+                    t.resume()
+                }
             }
         } onCancel: {
             cancel()
@@ -412,7 +470,11 @@ final class UpdateDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sen
     }
 
     func cancel() {
-        lock.withLock { task }?.cancel()
+        let toCancel = lock.withLock { () -> URLSessionDownloadTask? in
+            cancelled = true
+            return task
+        }
+        toCancel?.cancel()
     }
 
     private func finish(_ result: Result<Void, Error>) {
@@ -426,15 +488,23 @@ final class UpdateDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sen
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         let now = Date()
-        guard now.timeIntervalSince(lastReport) > 0.1 || totalBytesWritten == totalBytesExpectedToWrite else { return }
-        lastReport = now
+        let shouldReport = lock.withLock { () -> Bool in
+            guard now.timeIntervalSince(lastReport) > 0.1 || totalBytesWritten == totalBytesExpectedToWrite else { return false }
+            lastReport = now
+            return true
+        }
+        guard shouldReport else { return }
         onProgress(totalBytesWritten, totalBytesExpectedToWrite)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         // The temporary file disappears when this method returns, so move it now.
         if let http = downloadTask.response as? HTTPURLResponse, http.statusCode != 200 {
-            finish(.failure(UpdateError.server(http.statusCode)))
+            if http.statusCode == 403 || http.statusCode == 429 {
+                finish(.failure(UpdateError.rateLimited(UpdateEngine.rateLimitReset(from: http))))
+            } else {
+                finish(.failure(UpdateError.server(http.statusCode)))
+            }
             return
         }
         do {
@@ -448,8 +518,20 @@ final class UpdateDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sen
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error {
-            let cancelled = (error as? URLError)?.code == .cancelled
-            finish(.failure(cancelled ? CancellationError() : UpdateError.offline))
+            if let urlError = error as? URLError {
+                switch urlError.code {
+                case .cancelled:
+                    finish(.failure(CancellationError()))
+                case .notConnectedToInternet, .networkConnectionLost, .timedOut,
+                     .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
+                     .dataNotAllowed, .internationalRoamingOff, .resourceUnavailable:
+                    finish(.failure(UpdateError.offline))
+                default:
+                    finish(.failure(urlError))
+                }
+            } else {
+                finish(.failure(error))
+            }
         }
         session.finishTasksAndInvalidate()
     }
@@ -634,7 +716,7 @@ final class Updater {
             download = job
             try await job.run(release.zip.url)
             download = nil
-            steps.append("Downloaded \(ByteCountFormatter.string(fromByteCount: release.zip.size, countStyle: .file)) from GitHub")
+            steps.append("Downloaded \(ByteCountFormatter.string(fromByteCount: received > 0 ? received : release.zip.size, countStyle: .file)) from GitHub")
             guard let sigAsset = release.signature else { throw UpdateError.missingSignature }
             let signature = try await UpdateEngine.fetchSmall(sigAsset.url)
             phase = .verifying
@@ -677,9 +759,9 @@ final class Updater {
     private func progress(_ got: Int64, _ total: Int64) {
         guard phase == .downloading else { return }
         received = got
-        if total > 0 { expected = total }
+        if total > 0 { expected = total } else if got > expected { expected = got }
         let elapsed = Date().timeIntervalSince(downloadStarted)
-        if elapsed > 0.3 { bytesPerSecond = Double(got) / elapsed }
+        if elapsed > 0.3 && got > 0 { bytesPerSecond = Double(got) / elapsed }
     }
 
     // MARK: Install
@@ -687,6 +769,7 @@ final class Updater {
     /// Saves the game, backs up saves, swaps in the new app and relaunches straight back into the game.
     func installAndRelaunch() {
         guard let release = latest, let staged = stagedApp else { return }
+        installWhenReady = false
         phase = .installing
         let resume = prepareForRelaunch?()
         let target = UpdateEngine.installTarget(for: Bundle.main.bundleURL)
@@ -708,7 +791,7 @@ final class Updater {
         do {
             try relauncher.run()
         } catch {
-            phase = .failed("Installed, but couldn't relaunch. Open Tensor Tycoon again.")
+            phase = .failed("Update installed, but Tensor Tycoon couldn't relaunch automatically. Reopen the app to finish updating.")
             return
         }
         // AppKit won't quit while a sheet is open, so close ours first and quit on a later turn of the run loop.

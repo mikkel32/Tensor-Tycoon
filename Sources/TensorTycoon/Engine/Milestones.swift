@@ -48,13 +48,21 @@ enum Milestones {
     /// How close scores are to a milestone, 0–1 (the weakest requirement decides).
     static func closeness(_ v: DomainScores?, _ m: MilestoneDef) -> Double {
         guard let v else { return 0 }
-        return m.needs.map { clamp(1 - ($0.1 - v[$0.0]) / span, 0, 1) }.min() ?? 0
+        return m.needs.map {
+            let s = v[$0.0]
+            guard s.isFinite, $0.1.isFinite else { return 0.0 }
+            return clamp(1 - ($0.1 - s) / span, 0, 1)
+        }.min() ?? 0
     }
 
     /// Capability points still missing (the largest gap over the requirements).
     static func gap(_ v: DomainScores?, _ m: MilestoneDef) -> Double {
         guard let v else { return .infinity }
-        return m.needs.map { max(0, $0.1 - v[$0.0]) }.max() ?? 0
+        return m.needs.map {
+            let s = v[$0.0]
+            guard s.isFinite, $0.1.isFinite else { return .infinity }
+            return max(0, $0.1 - s)
+        }.max() ?? 0
     }
 
     /// Every released model, yours and the rivals', with its scores.
@@ -95,7 +103,10 @@ enum Milestones {
             pool.append(Contender(labID: "player", lab: s.companyName, model: m.name, date: s.date, scores: v, modelID: m.id.uuidString))
         }
         guard !pool.isEmpty else { return }
-        pool.sort { $0.date != $1.date ? $0.date < $1.date : $0.labID < $1.labID }
+        pool.sort {
+            if $0.date != $1.date { return $0.date < $1.date }
+            return $0.labID != $1.labID ? $0.labID < $1.labID : $0.modelID < $1.modelID
+        }
         for ms in open {
             guard let first = pool.first(where: { meets($0.scores, ms) }) else { continue }
             record(&s, ms, first, history: false, announce: announce)
@@ -105,18 +116,21 @@ enum Milestones {
     /// New games and older saves: credit every milestone already reached to the first model that met it.
     static func replayHistory(_ s: inout GameState) {
         let reached = won(s)
-        let pool = contenders(s).sorted { $0.date != $1.date ? $0.date < $1.date : $0.labID < $1.labID }
+        let pool = contenders(s).sorted {
+            if $0.date != $1.date { return $0.date < $1.date }
+            return $0.labID != $1.labID ? $0.labID < $1.labID : $0.modelID < $1.modelID
+        }
         for ms in MilestoneCatalog.all where !reached.contains(ms.id) {
             guard let first = pool.first(where: { meets($0.scores, ms) }) else { continue }
             s.milestoneWins.append(MilestoneWin(id: ms.id, labID: first.labID, lab: first.lab, model: first.model, date: first.date,
                                                 history: first.date < s.startDate, modelID: first.modelID))
         }
-        s.milestoneWins.sort { $0.date < $1.date }
+        s.milestoneWins.sort { $0.date != $1.date ? $0.date < $1.date : $0.id < $1.id }
     }
 
     private static func record(_ s: inout GameState, _ ms: MilestoneDef, _ c: Contender, history: Bool, announce: Bool) {
         s.milestoneWins.append(MilestoneWin(id: ms.id, labID: c.labID, lab: c.lab, model: c.model, date: c.date, history: history, modelID: c.modelID))
-        s.milestoneWins.sort { $0.date < $1.date }
+        s.milestoneWins.sort { $0.date != $1.date ? $0.date < $1.date : $0.id < $1.id }
         guard announce else { return }
         // Kept small: the player wins many of these, and brand feeds valuation.
         let bump = [0, 0.25, 0.5, 1.0][min(3, max(1, ms.tier))]
@@ -150,7 +164,10 @@ enum Milestones {
         let alive = Set(s.competitors.filter(\.alive).map(\.id)).union(["player"])
         let racing = s.labDomains.filter { alive.contains($0.key) }.map(\.value)
         let best = open.map { ms in (ms, racing.map { closeness($0, ms) }.max() ?? 0) }
-        return best.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.year < $1.0.year }.prefix(count).map(\.0)
+        return best.sorted {
+            if $0.1 != $1.1 { return $0.1 > $1.1 }
+            return $0.0.year != $1.0.year ? $0.0.year < $1.0.year : $0.0.id < $1.0.id
+        }.prefix(count).map(\.0)
     }
 
     /// Labs nearest to a milestone: (lab ID, name, closeness 0–1), you included when you have a model out.

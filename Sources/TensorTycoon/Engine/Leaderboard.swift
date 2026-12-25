@@ -96,7 +96,8 @@ enum Leaderboard {
         let set = set ?? indexSet(s)
         let live = Arena.liveRatings(s)   // 3.9: the live arena's rating where a model has played
         var out: [Entry] = []
-        out.reserveCapacity(120)
+        let expected = s.competitors.reduce(s.models.count) { $0 + $1.models.count + $1.openModels.count }
+        out.reserveCapacity(expected)
         for comp in s.competitors {
             let def = comp.def
             for m in comp.models + comp.openModels {
@@ -107,7 +108,7 @@ enum Leaderboard {
                                  open: m.open, isPlayer: false, reasoning: m.reasoning, released: true, paramsB: m.paramsB))
             }
         }
-        for m in s.models where (includeUnreleased || m.released) && !m.preview || (m.preview && m.released) {
+        for m in s.models where m.released || (includeUnreleased && !m.preview) {
             let p = profile(m)
             out.append(Entry(id: m.id.uuidString, lab: s.companyName, labID: "player", model: m.name, date: m.created, c: m.c, profile: p,
                              index: BenchmarkCatalog.index(p, set: set), arena: live[m.id.uuidString] ?? playerArena(m),
@@ -115,7 +116,11 @@ enum Leaderboard {
                              tps: m.tps > 0 ? m.tps : nil, open: m.openWeights, isPlayer: true, reasoning: m.reasoning,
                              released: m.released, paramsB: m.design.paramsB))
         }
-        return out.sorted { $0.c > $1.c }
+        return out.sorted {
+            if $0.c != $1.c { return $0.c > $1.c }
+            if $0.index != $1.index { return $0.index > $1.index }
+            return $0.id < $1.id
+        }
     }
 
     /// World rank of one of your models (see `labRank`).
@@ -170,11 +175,19 @@ enum Leaderboard {
             byLab[e.labID, default: []].append(e)
         }
         var rows: [LabRow] = []
+        rows.reserveCapacity(order.count)
         var then: [Double?] = []
+        then.reserveCapacity(order.count)
         for id in order {
-            let models = (byLab[id] ?? []).sorted { $0.date > $1.date }
+            let models = (byLab[id] ?? []).sorted { $0.date != $1.date ? $0.date > $1.date : $0.id < $1.id }
             let released = models.filter(\.released)
-            guard let flagship = released.max(by: { $0.index < $1.index }) ?? models.max(by: { $0.index < $1.index }) else { continue }
+            let byIndex: (Entry, Entry) -> Bool = {
+                if $0.index != $1.index { return $0.index < $1.index }
+                if $0.capability != $1.capability { return $0.capability < $1.capability }
+                if $0.date != $1.date { return $0.date < $1.date }
+                return $0.id > $1.id
+            }
+            guard let flagship = released.max(by: byIndex) ?? models.max(by: byIndex) else { continue }
             let old = released.filter { $0.date <= quarterAgo }
             rows.append(LabRow(labID: id, lab: flagship.lab, isPlayer: flagship.isPlayer, flagship: flagship, models: models, rank: 0,
                                rankQuarterAgo: nil, capabilityQuarterAgo: old.map(\.capability).max(),
@@ -183,9 +196,16 @@ enum Leaderboard {
         }
         let racing = rows.indices.filter { !rows[$0].gone && rows[$0].flagship.released }
         for i in racing {
-            rows[i].rank = 1 + racing.filter { rows[$0].flagship.index > rows[i].flagship.index }.count
+            let idx = rows[i].flagship.index
+            var ahead = 1
+            for j in racing where rows[j].flagship.index > idx { ahead += 1 }
+            rows[i].rank = ahead
             if let v = then[i] {
-                rows[i].rankQuarterAgo = 1 + racing.filter { (then[$0] ?? -1) > v }.count
+                var oldAhead = 1
+                for j in racing {
+                    if let prev = then[j], prev > v { oldAhead += 1 }
+                }
+                rows[i].rankQuarterAgo = oldAhead
             }
         }
         return rows
@@ -273,9 +293,9 @@ extension Leaderboard {
             return Standing(rank: nil, labs: racing.count + 1, headline: "You haven't entered the race yet",
                             detail: "Train a model in the Model Lab and release it: it lands here, ranked against every lab's flagship.", ready: nil)
         }
-        let mine = me.models.filter(\.released).max { $0.index < $1.index }
+        let mine = me.models.filter(\.released).max { ($0.index, $0.capability, $1.id) < ($1.index, $1.capability, $0.id) }
         var ready: String? = nil
-        if let u = me.models.filter({ !$0.released }).max(by: { $0.index < $1.index }), u.index > (mine?.index ?? -1) {
+        if let u = me.models.filter({ !$0.released }).max(by: { ($0.index, $0.capability, $1.id) < ($1.index, $1.capability, $0.id) }), u.index > (mine?.index ?? -.infinity) {
             ready = "Ready to ship: \(u.model) would rank #\(labRank(index: u.index, board: board, gone: gone)) "
                 + "(index \(Fmt.score(u.index)), capability \(Int(u.capability.rounded())))."
         }
@@ -284,7 +304,11 @@ extension Leaderboard {
                             detail: "Release a model to take your place in the race.", ready: ready)
         }
         let rivals = racing.filter { !$0.isPlayer }
-            .sorted { $0.rank != $1.rank ? $0.rank < $1.rank : $0.flagship.capability > $1.flagship.capability }
+            .sorted {
+                if $0.rank != $1.rank { return $0.rank < $1.rank }
+                if $0.flagship.capability != $1.flagship.capability { return $0.flagship.capability > $1.flagship.capability }
+                return $0.labID < $1.labID
+            }
         let n = racing.count
         guard let first = rivals.first else {
             return Standing(rank: me.rank, labs: n, headline: "You're the only lab in the race", detail: "No rival has a model out yet.", ready: ready)
@@ -303,7 +327,9 @@ extension Leaderboard {
             }
             return Standing(rank: 1, labs: n, headline: "You lead the race", detail: detail, ready: ready)
         }
-        let leader = racing.filter { $0.rank == 1 }.max { $0.flagship.capability < $1.flagship.capability } ?? first
+        let leader = racing.filter { $0.rank == 1 }.max {
+            ($0.flagship.capability, $1.labID) < ($1.flagship.capability, $0.labID)
+        } ?? first
         let gap = leader.flagship.capability - mine.capability
         var detail: String
         if gap >= 0.5 {
@@ -314,7 +340,7 @@ extension Leaderboard {
             detail = "\(possessive(leader.lab)) \(leader.flagship.model) tops the index, yet your \(mine.model) is about as capable overall: "
                 + "its edge is the skills today's benchmarks weigh most."
         }
-        if me.rank > 2, let next = rivals.filter({ $0.rank < me.rank }).max(by: { $0.rank < $1.rank }) {
+        if me.rank > 2, let next = rivals.filter({ $0.rank < me.rank }).max(by: { ($0.rank, $1.labID) < ($1.rank, $0.labID) }) {
             let g = next.flagship.capability - mine.capability
             detail += " Next up: #\(next.rank) \(next.lab), " + (g > 0 ? "\(capabilityText(g)) ahead." : "within reach on capability.")
         }
@@ -341,12 +367,14 @@ extension Leaderboard {
     /// The best capability each leading lab (and you) had released, as step lines over the last `months`.
     static func race(_ labs: [LabRow], today: Date, months: Int = 48, top: Int = 5) -> (points: [RacePoint], series: [RaceSeries]) {
         let from = GameCalendar.addMonths(today, -months)
-        var chosen = Array(labs.filter { $0.rank > 0 && !$0.isPlayer }.sorted { $0.rank < $1.rank }.prefix(top))
+        var chosen = Array(labs.filter { $0.rank > 0 && !$0.isPlayer }.sorted {
+            $0.rank != $1.rank ? $0.rank < $1.rank : $0.labID < $1.labID
+        }.prefix(top))
         if let me = labs.first(where: \.isPlayer), me.models.contains(where: \.released) { chosen.append(me) }
         var points: [RacePoint] = []
         var series: [RaceSeries] = []
         for r in chosen {
-            let released = r.models.filter(\.released).sorted { $0.date < $1.date }
+            let released = r.models.filter(\.released).sorted { $0.date != $1.date ? $0.date < $1.date : $0.id < $1.id }
             func add(_ d: Date, _ v: Double) {
                 points.append(RacePoint(id: points.count, date: d, labID: r.labID, lab: r.lab, capability: v, isPlayer: r.isPlayer))
             }
@@ -463,7 +491,10 @@ enum BenchLife {
             var labs: [String: (score: Double, who: Contender)] = [:]
             for c in pool where exact || b.scoreBound(c.profile) >= b.saturation {
                 let v = BenchmarkCatalog.cachedScore(b, c.profile)
-                if v > (labs[c.labKey]?.score ?? -1) { labs[c.labKey] = (v, c) }
+                let cur = labs[c.labKey]
+                if cur == nil || v > cur!.score || (v == cur!.score && (c.date, c.name) < (cur!.who.date, cur!.who.name)) {
+                    labs[c.labKey] = (v, c)
+                }
             }
             let ranked = labs.values.sorted { $0.score != $1.score ? $0.score > $1.score : $0.who.labKey < $1.who.labKey }
             // Saturated once a second lab gets there: one runaway lab doesn't retire a test the rest of the field still needs.
@@ -520,7 +551,11 @@ enum BenchLife {
         while changed && guardCount < 40 {
             changed = false
             guardCount += 1
-            let pool = contenders(s).sorted { $0.date < $1.date }
+            let pool = contenders(s).sorted {
+                if $0.date != $1.date { return $0.date < $1.date }
+                if $0.labKey != $1.labKey { return $0.labKey < $1.labKey }
+                return $0.name < $1.name
+            }
             for b in s.benchmarks where s.benchSaturated[b.id] == nil && b.introduced <= s.date.ym {
                 var crossed = Set<String>()
                 var first: Contender? = nil

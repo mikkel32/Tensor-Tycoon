@@ -6,18 +6,27 @@ enum Acquisitions {
     static let premium = 1.35
 
     /// What it costs to buy the part of the lab you don't already own.
-    static func price(_ c: CompetitorState, _ s: GameState) -> Double { max(c.valuation, 2e8) * premium * (1 - (s.rivalStakes[c.id] ?? 0)) }
+    static func price(_ c: CompetitorState, _ s: GameState) -> Double {
+        max(c.valuation, 2e8) * premium * (1 - clamp(s.rivalStakes[c.id] ?? 0, 0, 1))
+    }
 
     static func blocker(_ c: CompetitorState, _ s: GameState) -> String? {
-        if c.acquired { return "\(c.def.name) has already been acquired." }
+        if c.acquired || s.acquiredLabs.contains(c.id) {
+            return c.acquiredBy == "player" || s.acquiredLabs.contains(c.id)
+                ? "You already own \(c.def.name)."
+                : "\(c.def.name) has already been acquired."
+        }
+        if c.bankrupt || !c.exitNote.isEmpty {
+            return "\(c.def.name) has already shut down\(c.exitNote.isEmpty ? "." : " (\(c.exitNote)).")"
+        }
         if s.year < c.def.founded.decimal { return "\(c.def.name) doesn't exist yet." }
         if let last = s.lastAntitrustBlock, GameCalendar.daysBetween(last, s.date) < 365 {
             return "Regulators blocked your last deal. Try again after \(GameCalendar.addDays(last, 365).gameShort)."
         }
         let giant = c.id == "prometheus" || c.id == "deepgrove"
-        let need = c.valuation * (giant ? 3 : 1.5)
+        let need = max(c.valuation, 2e8) * (giant ? 3 : 1.5)
         if s.valuation < need {
-            return "You need to be worth \(Fmt.money(need)) (\(giant ? "3" : "1.5")× \(c.def.name)) to buy it — you're at \(Fmt.money(s.valuation))."
+            return "You need to be worth \(Fmt.money(need)) (\(giant ? "3" : "1.5")× \(c.def.name)) to buy it — you're at \(Fmt.money(max(0, s.valuation)))."
         }
         return nil
     }
@@ -30,8 +39,8 @@ enum Acquisitions {
         let combined = max(mineAPI + c.apiShare, mineChat + c.consumerShare, s.agentShare + c.agentShare)
         var r = (combined - 0.2) * 2.5
         if c.valuation > s.valuation * 0.5 { r += 0.15 }
-        r -= s.traits.fines * 0.2
-        r *= 1 - s.politicalCapital / 200
+        r -= clamp(s.traits.fines, -0.9, 0.9) * 0.2
+        r *= 1 - clamp(s.politicalCapital, 0, 100) / 200
         return clamp(r, 0.02, 0.85)
     }
 
@@ -50,10 +59,12 @@ enum Acquisitions {
         let room = max(0, Economy.officeCapacity(s) - s.employees.count)
         let researchers = min(room, min(8, 2 + Int(3 * log10(max(c.valuation, 1e9) / 1e9))))
         let ref = Silicon.reference(s)
-        let chips = Int(min(500_000, c.computeH100e * 0.25 * HardwareCatalog.h100.bf16 / max(ref.bf16, 1)))
+        let rawChips = c.computeH100e * 0.25 * HardwareCatalog.h100.bf16 / max(ref.bf16, 1)
+        let chips = rawChips.isFinite ? Int(clamp(rawChips, 0, 500_000)) : 0
         let snap = Market.snapshot(s)
         return Haul(techs: techs, researchers: researchers, chips: chips, chipName: ref.name,
-                    users: snap.consumerUsersPool * c.consumerShare * 0.4, seats: snap.agentSeatsPool * c.agentShare * 0.4,
+                    users: max(0, snap.consumerUsersPool * c.consumerShare * 0.4),
+                    seats: max(0, snap.agentSeatsPool * c.agentShare * 0.4),
                     model: c.latest?.name)
     }
 
@@ -101,12 +112,13 @@ extension GameState {
         let c = competitors[i]
         if let why = Acquisitions.blocker(c, self) { return why }
         let price = priceOverride ?? Acquisitions.price(c, self)
-        let stock = (isPublicProgram ? 0 : clamp(stockShare, 0, 0.8)) * price
+        guard price.isFinite, price >= 0 else { return "Invalid acquisition price." }
+        let stock = (isPublicProgram || !stockShare.isFinite ? 0 : clamp(stockShare, 0, 0.8)) * price
         let cashPart = price - stock
         if cashPart > cash {
             return isPublicProgram
-                ? "This acquisition requires \(Fmt.money(cashPart)) in appropriated cash; you have \(Fmt.money(cash)). Public institutions cannot issue acquisition shares."
-                : "The cash part is \(Fmt.money(cashPart)); you have \(Fmt.money(cash)). Pay more in stock or raise money."
+                ? "This acquisition requires \(Fmt.money(cashPart)) in appropriated cash; you have \(Fmt.money(max(0, cash))). Public institutions cannot issue acquisition shares."
+                : "The cash part is \(Fmt.money(cashPart)); you have \(Fmt.money(max(0, cash))). Pay more in stock or raise money."
         }
         let risk = Acquisitions.antitrustRisk(c, self)
         if rng.chance(risk) {
@@ -121,7 +133,7 @@ extension GameState {
         }
         let haul = Acquisitions.haul(c, self)
         cash -= cashPart
-        month.capex += cashPart
+        Books.post(&self, .acquisitions, -cashPart)
         if stock > 0 {
             let perShare = isPublic ? sharePrice : valuation / max(1, totalShares)
             holdings.append(Holding(name: "Former \(c.def.name) shareholders", shares: stock / max(perShare, 0.01)))
@@ -165,7 +177,14 @@ extension GameState {
         valuation = Economy.valuation(self)
         Achievements.unlock(&self, "consolidator")
         Cast.labClosed(&self, id)   // 3.4: its people join you or move on
-        let body = "\(Fmt.money(cashPart)) in cash\(stock > 0 ? " and \(Fmt.money(stock)) in stock" : ""). You inherit \(haul.techs.count) secret technique\(haul.techs.count == 1 ? "" : "s"), \(haul.researchers) researchers, \(Fmt.int(haul.chips))× \(haul.chipName), \(Fmt.count(haul.users)) chat users\(haul.model.map { " and \($0)" } ?? "")."
+        var inherited: [String] = []
+        if !haul.techs.isEmpty { inherited.append("\(haul.techs.count) secret technique\(haul.techs.count == 1 ? "" : "s")") }
+        if haul.researchers > 0 { inherited.append("\(haul.researchers) researcher\(haul.researchers == 1 ? "" : "s")") }
+        if haul.chips > 0 { inherited.append("\(Fmt.int(haul.chips))× \(haul.chipName)") }
+        if haul.users > 0 { inherited.append("\(Fmt.count(haul.users)) chat users") }
+        if let m = haul.model { inherited.append(m) }
+        let gains = inherited.isEmpty ? "No active assets transferred." : "You inherit \(inherited.joined(separator: ", "))."
+        let body = "\(Fmt.money(cashPart)) in cash\(stock > 0 ? " and \(Fmt.money(stock)) in stock" : ""). \(gains)"
         Sim.news(&self, "\(companyName) acquires \(c.def.name) for \(Fmt.money(price))", body, .competitor, image: "nvidia_hq", important: true, good: true)
         RivalLifecycle.record(&self, .bought, lab: id, other: "player", title: "Bought by \(companyName)", body: body, amount: price)
         return nil

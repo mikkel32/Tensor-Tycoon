@@ -156,7 +156,7 @@ struct DomainScores: Codable, Hashable, Sendable {
     /// The average of a weighted mix of domains.
     func mix(_ w: [(CapDomain, Double)]) -> Double {
         let total = w.reduce(0) { $0 + $1.1 }
-        guard total > 0 else { return 0 }
+        guard total > 0, total.isFinite else { return 0 }
         return w.reduce(0) { $0 + self[$1.0] * $1.1 } / total
     }
 }
@@ -202,7 +202,10 @@ enum Capabilities {
 
     static func scores(_ p: ModelProfile, extra e: [Double], video: Bool) -> DomainScores {
         // Scores bottom out at 0: a 2017 text model simply can't see, hear or drive a robot.
-        DomainScores(xs(p, extra: e, video: video).map { (max(0, score($0)) * 10).rounded() / 10 })
+        DomainScores(xs(p, extra: e, video: video).map {
+            let s = score($0)
+            return s.isFinite ? (max(0, s) * 10).rounded() / 10 : 0
+        })
     }
 
     // MARK: Domain know-how from research
@@ -291,6 +294,22 @@ enum Capabilities {
         // 3.8: languages
         "tokenizers": [(.multilingual, 0.1)],
         "t5_c4": [(.multilingual, 0.03)],
+        // 3.9: modern 2024–2027 techniques (wetlab_antibody_loop lives in CapabilityResearch with .domain effects)
+        "radix_attention": [(.memory, 0.04)],
+        "snapkv": [(.memory, 0.04)],
+        "mid_training": [(.memory, 0.05), (.math, 0.03), (.coding, 0.03)],
+        "complete_p": [(.architecture, 0.05)],
+        "async_grpo": [(.reasoning, 0.04), (.reliability, 0.05)],
+        "c2pa_provenance": [(.calibration, 0.04)],
+        "deception_probes": [(.calibration, 0.10), (.reliability, 0.06)],
+        "repo_ast_agents": [(.coding, 0.08), (.agents, 0.06), (.reliability, 0.05)],
+        "mxfp4_activations": [(.hardware, 0.04)],
+        "scion_opt": [(.architecture, 0.04)],
+        "dual_path_attention": [(.memory, 0.12), (.architecture, 0.05)],
+        "climate_fm_v2": [(.science, 0.16), (.calibration, 0.04)],
+        "auto_rtl_verify": [(.hardware, 0.18), (.coding, 0.04)],
+        "block_diffusion_decode": [(.architecture, 0.04)],
+        "cpo_fabric": [(.hardware, 0.06)],
         // Unique breakthroughs (yours or a rival's)
         "x_titans": [(.memory, 0.15)],
         "x_infinite_context": [(.memory, 0.15)],
@@ -332,14 +351,14 @@ enum Capabilities {
 
     /// Domain know-how the whole field has published by `y`: cumulative steps per domain.
     private static let fieldSteps: [[(Double, Double)]] = {
-        var steps = [[(Double, Double)]](repeating: [], count: CapDomain.count)
+        var steps = [[(Double, String, Double)]](repeating: [], count: CapDomain.count)
         for item in ResearchCatalog.all where !item.isExotic {
             guard let fx = effectsByID[item.id] else { continue }
-            for (d, v) in fx { steps[d.index].append((item.year, v)) }
+            for (d, v) in fx { steps[d.index].append((item.year, item.id, v)) }
         }
         return steps.map { list in
             var acc = 0.0
-            return list.sorted { $0.0 < $1.0 }.map { acc += $0.1; return ($0.0, acc) }
+            return list.sorted { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }.map { acc += $0.2; return ($0.0, acc) }
         }
     }()
 
@@ -358,7 +377,7 @@ enum Capabilities {
     static func rivalDomains(_ s: GameState, lab: String, at y: Double) -> [Double] {
         var e = CapDomain.allCases.map { 0.85 * field($0, at: y - 0.25) }
         for (d, v) in specialty(lab) { e[d.index] += v }
-        for tech in s.rivalTech[lab] ?? [] {
+        for tech in (s.rivalTech[lab] ?? []).sorted() {
             guard let item = ResearchCatalog.byID[tech], item.year <= y + 0.3, let fx = effectsByID[tech] else { continue }
             for (d, v) in fx { e[d.index] += v }
         }
@@ -406,6 +425,7 @@ enum Capabilities {
     /// and (for reasoning models) the reasoning effort add on top.
     static func playerScores(_ m: AIModel, research e: [Double]) -> DomainScores {
         var x = m.knowHow.count >= CapDomain.count ? m.knowHow : e
+        if x.count < CapDomain.count { x += [Double](repeating: 0, count: CapDomain.count - x.count) }
         for (i, v) in m.domainBonus.enumerated() where i < x.count { x[i] += v }   // 3.5: model families
         if m.reasoning && m.effort != .medium {
             for d in ReasoningEffort.shiftedDomains { x[d.index] += m.effort.scoreShift }   // 3.8: test-time compute
@@ -429,6 +449,7 @@ enum Capabilities {
             let bonus = d.index < m.domainBonus.count ? m.domainBonus[d.index] : 0
             let effort = m.reasoning && ReasoningEffort.shiftedDomains.contains(d) ? m.effort.scoreShift : 0
             // A score at the floor only says the know-how was low enough; the inverted value keeps it there.
+            guard v.v[d.index].isFinite else { return older[d.index] }
             return capability(fromScore: v.v[d.index]) - base[d.index] - bonus - effort
         }
     }
@@ -467,9 +488,9 @@ enum Capabilities {
         var n = 0
         for c in s.competitors { n += c.models.count + c.openModels.count }
         for m in s.models {
-            n += 1000
-            if m.released { n += 1_000_000 }
-            if m.retired { n += 1_000_000_000 }   // 3.8: a retired model stops counting for the lab
+            n += 10_000
+            if m.released { n += 100_000_000 }
+            if m.retired { n += 1_000_000_000_000 }   // 3.8: a retired model stops counting for the lab
         }
         return n
     }
@@ -493,10 +514,12 @@ enum Capabilities {
     static func leadsEverywhere(_ s: GameState) -> Bool {
         guard let mine = s.labDomains["player"] else { return false }
         let alive = Set(s.competitors.filter(\.alive).map(\.id))
+        var sawRival = false
         for (lab, v) in s.labDomains where lab != "player" && alive.contains(lab) {
+            sawRival = true
             for d in CapDomain.allCases where v[d] >= mine[d] { return false }
         }
-        return true
+        return sawRival
     }
 
     /// Score every model that has no scores yet. Returns the IDs scored (rivals' and yours). A model of yours keeps the
@@ -630,20 +653,33 @@ enum Capabilities {
 
     /// Multiplier on a chip design's respin odds: a model that checks the RTL and the layout catches bugs before
     /// tape-out (0.7 at +10 points, 1.15 with no model that understands chips).
-    static func respinFactor(_ s: GameState) -> Double { clamp(exp(-0.035 * hardwareSkill(s)), 0.7, 1.15) }
+    static func respinFactor(_ s: GameState) -> Double {
+        let h = hardwareSkill(s)
+        guard h.isFinite else { return 1 }
+        return clamp(exp(-0.035 * h), 0.7, 1.15)
+    }
 
     /// Multiplier on a chip architecture's quality (0.95–1.1): the model explores more of the design space.
-    static func chipArchFactor(_ s: GameState) -> Double { clamp(1 + 0.01 * hardwareSkill(s), 0.95, 1.1) }
+    static func chipArchFactor(_ s: GameState) -> Double {
+        let h = hardwareSkill(s)
+        guard h.isFinite else { return 1 }
+        return clamp(1 + 0.01 * h, 0.95, 1.1)
+    }
 
     /// Reliability → agent organisations. Multiplier on a model's agent error rate: 0.6 for a model 12 points more
     /// reliable than the frontier reference, 1.4 for one 8 points less.
-    static func agentErrorFactor(_ m: AIModel, _ s: GameState) -> Double { clamp(exp(-0.04 * edge(m, .reliability, s)), 0.6, 1.4) }
+    static func agentErrorFactor(_ m: AIModel, _ s: GameState) -> Double {
+        let e = edge(m, .reliability, s)
+        guard e.isFinite else { return 1 }
+        return clamp(exp(-0.04 * e), 0.6, 1.4)
+    }
 
     /// Calibration → safety incidents. Multiplier on the odds of a misuse or jailbreak incident: models that know what
     /// they don't know make fewer confident mistakes, and models that went through limited-access testing (Launches)
     /// ship with their worst failure modes found.
     static func incidentFactor(_ s: GameState) -> Double {
-        let calibration = clamp(exp(-0.03 * edge(s, .calibration)), 0.6, 1.3)
+        let e = edge(s, .calibration)
+        let calibration = e.isFinite ? clamp(exp(-0.03 * e), 0.6, 1.3) : 1
         let live = s.models.filter { $0.released && !$0.retired }
         guard !live.isEmpty else { return calibration }
         let tested = Set(s.launches.filter { $0.plan.strategy == .limitedAccess }.map(\.modelID))
@@ -655,8 +691,10 @@ enum Capabilities {
     /// and test designs (up to +40%; twice the effect once Automated AI Research runs the experiments).
     static func researchSpeed(_ s: GameState, _ item: ResearchItem) -> Double {
         guard [.architecture, .optimization, .inference].contains(item.category), s.labDomains["player"] != nil else { return 1 }
+        let e = edge(s, .architecture)
+        guard e.isFinite else { return 1 }
         let k = s.researched.contains("auto_research") ? 0.04 : 0.02
-        return clamp(1 + k * edge(s, .architecture), 0.9, 1.4)
+        return clamp(1 + k * e, 0.9, 1.4)
     }
 
     /// Multilingual → regional demand. Share of API buyers who need more than English: the non-English regions' share
@@ -672,7 +710,7 @@ enum Capabilities {
             all += v
             if !english.contains(r) { other += v }
         }
-        return all > 0 ? 0.2 * other / all : 0.12
+        return all.isFinite && all > 0 ? 0.2 * other / all : 0.12
     }
 
     // MARK: 3.8: enterprise work by domain
@@ -705,7 +743,8 @@ enum Capabilities {
     /// goes to whoever has the best coder, not the best average.
     static func dealFit(_ s: GameState, title: String) -> Double {
         let best = s.models.filter { $0.released && !$0.retired }.map { dealFitPoints($0, title: title, s) }.max() ?? -10
-        return clamp(exp(0.15 * best), 0.3, 3)
+        guard best.isFinite else { return 1 }
+        return clamp(exp(clamp(0.15 * best, -20, 20)), 0.3, 3)
     }
 
     /// The best score any live rival lab has on a deal's domain mix: (lab ID, points).
@@ -715,7 +754,7 @@ enum Capabilities {
         var best: (String, Double)? = nil
         for (lab, v) in s.labDomains.sorted(by: { $0.key < $1.key }) where lab != "player" && alive.contains(lab) {
             let x = v.mix(mix)
-            if x > (best?.1 ?? -1) { best = (lab, x) }
+            if x.isFinite, best == nil || x > best!.1 { best = (lab, x) }
         }
         return best.map { (lab: $0.0, score: $0.1) }
     }

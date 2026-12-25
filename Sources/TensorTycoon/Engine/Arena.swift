@@ -172,6 +172,7 @@ enum Arena {
         for i in s.arena.entries.indices where s.arena.entries[i].active && !ids.contains(s.arena.entries[i].id) {
             s.arena.entries[i].active = false
             s.arena.entries[i].left = s.date
+            s.arena.ranks.removeValue(forKey: s.arena.entries[i].id)
         }
         var known: [String: Int] = [:]
         for (i, e) in s.arena.entries.enumerated() { known[e.id] = i }
@@ -181,6 +182,8 @@ enum Arena {
                     s.arena.entries[i].active = true
                     s.arena.entries[i].left = nil
                 }
+                if !s.arena.entries[i].anonymous { s.arena.entries[i].name = c.name }
+                s.arena.entries[i].open = c.open
                 continue
             }
             join(&s, c, &rng, settled: settled, announce: announce)
@@ -204,9 +207,12 @@ enum Arena {
         s.arena.entries.append(e)
         guard announce, c.labID == "player", codename.isEmpty else { return }
         let place = 1 + s.arena.entries.filter { $0.active && $0.id != e.id && $0.overall > e.overall }.count
-        Sim.news(&s, "\(c.name) joins \(name(s.year))",
-                 "Early votes place it #\(place) overall at a preliminary \(Int(e.overall.rounded())). It takes about ten battles for the rating to settle.",
-                 .company, good: place <= 3 ? true : nil)
+        let debut = place == 1
+            ? "Early votes put it straight at #1 overall at a preliminary \(Int(e.overall.rounded())). Ten battles will tell if it holds."
+            : (place <= 3
+               ? "Early votes place it #\(place) overall at a preliminary \(Int(e.overall.rounded())) — podium territory while the next ten battles settle the noise."
+               : "Early votes place it #\(place) overall at a preliminary \(Int(e.overall.rounded())). About ten battles will lock in the real score.")
+        Sim.news(&s, "\(c.name) joins \(name(s.year))", debut, .company, good: place <= 3 ? true : nil)
     }
 
     static func prune(_ s: inout GameState) {
@@ -222,6 +228,7 @@ enum Arena {
 
     static func pick(_ items: [Int], _ w: [Double], _ rng: inout GameRNG) -> Int {
         let total = w.reduce(0, +)
+        guard total > 0 else { return items[Int(rng.unit() * Double(items.count)) % items.count] }
         var r = rng.unit() * total
         for (k, x) in w.enumerated() {
             r -= x
@@ -230,14 +237,16 @@ enum Arena {
         return items[items.count - 1]
     }
 
-    /// The day's battles: 6 to 16 depending on how crowded the board is. New and preliminary models are sampled more
-    /// (as the real arena does), and opponents are picked near their own rating, where a vote tells the most.
+    /// The day's battles: 2 to 16 depending on how crowded the board is. New and preliminary models are sampled more
+    /// (as the real arena does), and opponents are picked near their own rating, where a vote tells the most. Repeat
+    /// pairings in the same category on the same day are downweighted so the battle feed stays varied.
     static func play(_ s: inout GameState, _ rng: inout GameRNG) {
         let active = s.arena.entries.indices.filter { s.arena.entries[$0].active }
         let cats = openCategories(s)
-        guard active.count >= 3, !cats.isEmpty else { return }
-        let n = min(16, 6 + active.count / 3)
+        guard active.count >= 2, !cats.isEmpty else { return }
+        let n = active.count < 4 ? active.count : min(16, 6 + active.count / 3)
         let base = baseVotes(s.year)
+        var seenPairs: Set<String> = []
         for _ in 0..<n {
             let cat = cats[pick(Array(cats.indices), cats.map(\.mix), &rng)]
             let pool = active.filter { s.arena.entries[$0].plays(cat) }
@@ -250,8 +259,11 @@ enum Arena {
             let others = pool.filter { $0 != a }
             let b = pick(others, others.map { i in
                 let e = s.arena.entries[i]
-                return exp(-abs(e.ratings[cat.index] - ra) / 160) * (e.provisional ? 2 : 1)
+                let pairKey = "\(min(a, i))|\(max(a, i))|\(cat.index)"
+                let novelty = seenPairs.contains(pairKey) ? 0.2 : 1.0
+                return exp(-abs(e.ratings[cat.index] - ra) / 160) * (e.provisional ? 2 : 1) * novelty
             }, &rng)
+            seenPairs.insert("\(min(a, b))|\(max(a, b))|\(cat.index)")
             battle(&s, a, b, cat, base, &rng)
         }
     }
@@ -267,11 +279,11 @@ enum Arena {
         let eo = expected(A.overall, B.overall)
         let kA = A.provisional ? 160.0 : 90, kB = B.provisional ? 160.0 : 90
         let dA = kA * (share - e)
-        s.arena.entries[a].ratings[k] += dA
-        s.arena.entries[b].ratings[k] -= kB * (share - e)
+        s.arena.entries[a].ratings[k] = max(1, s.arena.entries[a].ratings[k] + dA)
+        s.arena.entries[b].ratings[k] = max(1, s.arena.entries[b].ratings[k] - kB * (share - e))
         // Overall moves with every battle, so it takes smaller steps than a single category.
-        s.arena.entries[a].overall += 0.6 * kA * (share - eo)
-        s.arena.entries[b].overall -= 0.6 * kB * (share - eo)
+        s.arena.entries[a].overall = max(1, s.arena.entries[a].overall + 0.6 * kA * (share - eo))
+        s.arena.entries[b].overall = max(1, s.arena.entries[b].overall - 0.6 * kB * (share - eo))
         for i in [a, b] {
             s.arena.entries[i].matches += 1
             s.arena.entries[i].catMatches[k] += 1
@@ -287,16 +299,38 @@ enum Arena {
         if s.arena.feed.count > feedSize { s.arena.feed.removeLast(s.arena.feed.count - feedSize) }
         s.arena.matchCount += 1
         s.arena.votes += Double(votes)
-        // A giant-killing by one of your public models is a story; the reverse only shows in the feed.
-        guard upset, abs(gap) >= 70 else { return }
+        // A giant-killing or specialist triumph by one of your public models is a story; the reverse only shows in the feed.
         let (w, l, wShare) = share > 0.5 ? (A, B, share) : (B, A, 1 - share)
+        let catUpset = upset && abs(gap) >= 70
+        let specialistWin = (cat == .coding || cat == .math) && wShare >= 0.52 && (w.overall + 40 < l.overall)
+        guard catUpset || specialistWin else { return }
         guard w.isPlayer, !w.anonymous, !l.isPlayer else { return }
         if let last = s.arena.lastUpsetNews, GameCalendar.daysBetween(last, s.date) < 45 { return }
         s.arena.lastUpsetNews = s.date
-        Sim.news(&s, "Upset on \(name(s.year)): \(w.name) beats \(l.name) at \(cat.title.lowercased())",
-                 "\(w.name) took \(Fmt.pct(wShare, decimals: 0)) of \(Fmt.int(votes)) votes against \(Leaderboard.possessive(l.lab)) model, "
-                     + "rated \(Int(abs(gap).rounded())) points higher in \(cat.title.lowercased()). Developers share the side-by-sides.",
-                 .company, good: true)
+        let arenaName = name(s.year)
+        let catLower = cat.title.lowercased()
+        let pct = Fmt.pct(wShare, decimals: 0)
+        let voteText = Fmt.int(votes)
+        if !catUpset && specialistWin {
+            let overallGap = Int((l.overall - w.overall).rounded())
+            Sim.news(&s, "Specialist win on \(arenaName): \(w.name) outguns \(l.name) at \(catLower)",
+                     "\(w.name) trails \(Leaderboard.possessive(l.lab)) flagship by \(overallGap) points overall — and still took \(pct) of \(voteText) \(catLower) votes. Developers bookmark the side-by-sides.",
+                     .company, good: true)
+            return
+        }
+        let gapPts = Int(abs(gap).rounded())
+        let titles = [
+            "Upset on \(arenaName): \(w.name) beats \(l.name) at \(catLower)",
+            "Giant-killing on \(arenaName): \(w.name) takes down \(l.name) in \(catLower)",
+            "\(w.name) ambushes \(l.name) on \(arenaName) (\(catLower))",
+        ]
+        let bodies = [
+            "\(w.name) took \(pct) of \(voteText) votes against \(Leaderboard.possessive(l.lab)) model, rated \(gapPts) points higher in \(catLower). Developers share the side-by-sides.",
+            "Spotted in blind testing: \(w.name) won \(pct) of \(voteText) \(catLower) votes over \(l.name) despite a \(gapPts)-point deficit. Forums are already checking the prompt logs.",
+            "Blind voters preferred \(w.name) \(pct) of the time in \(voteText) \(catLower) matchups against \(Leaderboard.possessive(l.lab)) \(l.name) (\(gapPts) pts higher). Nobody had that on their bingo card.",
+        ]
+        let pick = s.arena.seq % titles.count
+        Sim.news(&s, titles[pick], bodies[pick], .company, good: true)
     }
 
     // MARK: Weekly table
@@ -389,16 +423,16 @@ enum Arena {
             }
             s.arena.bestRank = s.arena.bestRank == 0 ? r : min(s.arena.bestRank, r)
         }
-        if leaderIsMe {
+        if leaderIsMe && !quiet {
             s.arena.weeksAtTop += 1
             s.brand = min(100, s.brand + 0.2)
             // The first table only sets the stage: #1 is news once a week of real votes is in.
-            if s.arena.leaderLab != "player" && !quiet {
+            if s.arena.leaderLab != "player" {
                 offerPledge(&s, model: leader.name)
                 if s.arena.firstTop == nil { s.arena.firstTop = s.date }
                 Achievements.unlock(&s, "arena")
             }
-            if s.arena.leaderLab != "player" && !quiet && !recent(s.arena.lastTopNews, s) {
+            if s.arena.leaderLab != "player" && !recent(s.arena.lastTopNews, s) {
                 s.arena.lastTopNews = s.date
                 let rival = pub.first { !$0.isPlayer }.map { r -> String in
                     let gap = Int((leader.overall - r.overall).rounded())
@@ -411,19 +445,20 @@ enum Arena {
                 Alerts.raise(&s, .milestone, key: "arena_top_\(s.arena.weeks)", title: "#1 on \(arena)",
                              body: "\(leader.name) tops the overall table at \(Int(leader.overall.rounded())).", screen: .arena, celebrate: true, cooldown: 0)
             }
-        } else if let r = myRank, r <= 3 {
+        } else if !quiet, let r = myRank, r <= 3 {
             s.brand = min(100, s.brand + 0.1)
         }
         if !quiet && s.arena.leaderLab != leaderKey && !leaderIsMe && !recent(s.arena.lastLeaderNews, s) {
             if s.arena.leaderLab != "" { s.arena.lastLeaderNews = s.date }
             if s.arena.leaderLab == "player" {
+                let yours = (mine != nil && myRank != nil) ? "; your \(mine!.name) is #\(myRank!)." : "."
                 Sim.news(&s, "You lose #1 on \(arena)",
-                         "\(Leaderboard.possessive(leader.lab)) \(leader.name) now leads at \(Int(leader.overall.rounded())); your \(mine?.name ?? "best model") is #\(myRank ?? 0). "
+                         "\(Leaderboard.possessive(leader.lab)) \(leader.name) now leads at \(Int(leader.overall.rounded()))\(yours) "
                              + "A stronger release, or more preference tuning, is how labs win it back.",
                          .competitor, important: true, good: false)
             } else if s.arena.leaderLab != "" {
                 Sim.news(&s, "\(Leaderboard.possessive(leader.lab)) \(leader.name) takes #1 on \(arena)",
-                         "It leads the overall table at \(Int(leader.overall.rounded()))\(margin > 0 ? ", \(margin) points clear" : "")."
+                         "It leads the overall table at \(Int(leader.overall.rounded()))\(margin > 0 ? ", \(margin) point\(margin == 1 ? "" : "s") clear" : "")."
                              + (myRank.map { " Your best model is #\($0)." } ?? ""),
                          .competitor)
             }
@@ -434,7 +469,9 @@ enum Arena {
         p.weeksSeen += 1
         if leaderIsMe { p.weeksHeld += 1 }
         if p.weeksHeld >= p.weeksNeeded {
-            let paid = max(p.reward, Board.tranche(s) * 0.8)
+            let scaled = Board.tranche(s) * 0.8
+            let paid = max(p.reward, scaled)
+            let grew = paid > p.reward + 1 ? " (scaled with your latest round)" : ""
             s.cash += paid
             s.month.oneOffIncome += paid
             s.culturePoints += 1
@@ -442,14 +479,14 @@ enum Arena {
             s.arena.pledgesMet += 1
             s.arena.pledge = nil
             Sim.news(&s, "Board goal met: #1 on \(arena)",
-                     "You topped \(p.weeksHeld) of the last \(p.weeksSeen) weekly tables. Investors release a \(Fmt.money(paid)) tranche; +1 culture point, board confidence up.",
+                     "You held #1 on \(p.weeksHeld) of \(p.weeksSeen) weekly tables. Investors release a \(Fmt.money(paid)) tranche\(grew), +1 culture point, and +\(Int(p.confidence)) board confidence.",
                      .finance, important: true, good: true)
         } else if p.weeksSeen - p.weeksHeld > p.weeksTotal - p.weeksNeeded {
             s.boardConfidence = clamp(s.boardConfidence - 5, 0, 100)
             s.arena.pledgesMissed += 1
             s.arena.pledge = nil
             Sim.news(&s, "Missed a board goal: #1 on \(arena)",
-                     "You've lost the top spot on too many weekly tables to make \(p.weeksNeeded) of \(p.weeksTotal). Board confidence falls 5 points.",
+                     "At \(p.weeksHeld) of \(p.weeksNeeded) needed across \(p.weeksSeen) of \(p.weeksTotal) tables, the target is out of reach. Board confidence falls 5 points.",
                      .finance, important: true, good: false)
         } else {
             s.arena.pledge = p
@@ -495,7 +532,7 @@ enum Arena {
                            body: "\(model) tops the arena. The directors would like to see it stay there: a public #1 is the easiest story to sell to customers and the next round's investors.",
                            image: "sf_skyline",
                            options: [DecisionOption(label: "Make it a board goal",
-                                                    detail: "Top \(name(s.year)) on 6 of the next 10 weekly tables: a \(Fmt.money(reward)) tranche, +6 board confidence and a culture point. Miss it: −5 confidence."),
+                                                    detail: "Top \(name(s.year)) on 6 of the next 10 weekly tables: at least \(Fmt.money(reward)) tranche (scales if you grow), +6 board confidence, and +1 culture point. Miss it: −5 confidence."),
                                      DecisionOption(label: "Enjoy it, promise nothing", detail: "No goal and no risk.")],
                            amount: reward, ref: model)
     }
@@ -504,7 +541,7 @@ enum Arena {
         guard option == 0, s.arena.pledge == nil else { return }
         s.arena.pledge = ArenaPledge(started: s.date, model: d.ref, weeksNeeded: 6, weeksTotal: 10, reward: d.amount, confidence: 6)
         Sim.news(&s, "Board goal: stay #1 on \(name(s.year))",
-                 "Top the overall table on 6 of the next 10 weekly tables for a \(Fmt.money(d.amount)) tranche. Track it on the Arena page.", .finance)
+                 "Top the overall table on 6 of the next 10 weekly tables for at least \(Fmt.money(d.amount)), +6 board confidence, and +1 culture point. Track it on the Arena page.", .finance)
     }
 
     // MARK: Effects and lookups
@@ -514,9 +551,11 @@ enum Arena {
     static func pull(_ s: GameState, _ id: UUID) -> Double {
         guard var r = s.arena.ranks[id.uuidString] else { return 1 }
         // Buyers compare what they can buy: your own anonymous tests ahead of it don't push it down.
-        r -= s.arena.entries.filter { $0.active && $0.anonymous && (s.arena.ranks[$0.id] ?? Int.max) < r }.count
+        if r > 1 {
+            r -= s.arena.entries.filter { $0.active && $0.anonymous && (s.arena.ranks[$0.id] ?? Int.max) < r }.count
+        }
         switch r {
-        case 1: return 1.06
+        case ...1: return 1.06
         case 2...3: return 1.04
         case 4...10: return 1.02
         case 11...20: return 1
@@ -608,7 +647,7 @@ enum Arena {
             return
         }
         if s.arena.lastWeekly == s.date {
-            let mine = s.arena.entries.filter { $0.active && $0.isPlayer }.sorted { $0.overall > $1.overall }
+            let mine = s.arena.entries.filter { $0.active && $0.isPlayer }.sorted { ($0.overall, $0.id) > ($1.overall, $1.id) }
             print("    ARENA week \(s.arena.weeks) (open since \(opened.gameShort), \(s.arena.entries.filter(\.active).count) models, \(Fmt.int(s.arena.matchCount)) battles, \(Fmt.count(s.arena.votes)) votes, categories \(openCategories(s).map(\.title).joined(separator: "/"))):")
             for t in s.arena.top10 {
                 print("      #\(t.rank) \(t.prev == 0 ? "new" : (t.prev > t.rank ? "↑\(t.prev - t.rank)" : (t.prev < t.rank ? "↓\(t.rank - t.prev)" : "=")))  \(t.name) (\(t.lab)) \(Int(t.rating))\(t.labID == "player" ? "  ← YOU" : "")")
@@ -646,6 +685,7 @@ extension GameState {
             arena.entries[i].active = true
             arena.entries[i].left = nil
             arena.entries[i].codename = code
+            arena.entries[i].leaked = false
         } else {
             var r = GameRNG(seed: rng.next())
             Arena.join(&self, Arena.Candidate(id: id.uuidString, name: m.name, labID: "player", lab: companyName, open: false, source: .player(mi)),

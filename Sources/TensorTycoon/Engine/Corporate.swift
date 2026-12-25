@@ -40,7 +40,7 @@ enum Corporate {
     /// 3.9: keeps the credit score inside the band of the agencies' letter, so the Finance and Corporate pages agree.
     static func alignCreditScore(_ s: inout GameState) {
         guard s.corp.engaged, s.corp.notch >= 0 else { return }
-        let n = s.corp.notch
+        let n = min(max(0, s.corp.notch), ratings.count - 1)
         let lo = n < creditBands.count ? creditBands[n] : 300
         let hi = n == 0 ? 850 : (n - 1 < creditBands.count ? creditBands[n - 1] - 1 : 544)
         s.creditScore = clamp(s.creditScore, lo, max(lo, hi))
@@ -123,11 +123,12 @@ enum Corporate {
         let ramp = capacity * 0.04 * q * room
         var revenue = max(0, sub.revenue * (1 + g) + ramp)
         revenue = min(revenue, capacity, cap)
-        revenue *= 1 - sub.shake
+        revenue *= 1 - clamp(sub.shake, 0, 0.9)
         sub.shake = 0
 
         // Hiring follows revenue: a growth strategy hires ahead of it, a cash strategy just behind it.
-        var target = max(k.baseTeam, Int(revenue / rph * (1.05 + 0.6 * sub.strategy)))
+        let rawTarget = rph > 0 ? revenue / rph * (1.05 + 0.6 * sub.strategy) : Double(k.baseTeam)
+        var target = max(k.baseTeam, rawTarget.isFinite ? Int(clamp(rawTarget, 0, 1_000_000)) : k.baseTeam)
         if starved { target = min(target, sub.headcount) }
         let diff = target - sub.headcount
         var move = Int((Double(diff) * 0.2).rounded())
@@ -152,7 +153,7 @@ enum Corporate {
     static func growthAndMargin(_ sub: Subsidiary) -> (growth: Double, margin: Double) {
         let h = sub.history.suffix(3)
         let back = sub.history.count >= 4 ? sub.history[sub.history.count - 4].revenue : 0
-        let growth = back > 0 ? clamp(pow(max(sub.revenue, 0) / back, 4) - 1, -0.5, 3) : (sub.revenue > 0 ? 0.4 : 0)
+        let growth = back > 0 ? clamp(pow(min(max(sub.revenue, 0) / back, 10), 4) - 1, -0.5, 3) : (sub.revenue > 0 ? 0.4 : 0)
         let rev = h.reduce(0) { $0 + $1.revenue }
         // Bought startups arrive with revenue but no cost history: assume break-even until their own months come in.
         let known = h.contains { $0.costs > 0 }
@@ -171,7 +172,7 @@ enum Corporate {
 
     /// The kind's typical multiple in this era, adjusted for the CEO.
     static func baseMultiple(_ sub: Subsidiary, _ s: GameState) -> Double {
-        sub.kind.multiple * (Macro.revenueMultiple(s.year) / 25).squareRoot() * (0.85 + 0.3 * sub.ceoSkill / 100)
+        sub.kind.multiple * max(0, Macro.revenueMultiple(s.year) / 25).squareRoot() * (0.85 + 0.3 * sub.ceoSkill / 100)
     }
 
     /// What a subsidiary's business is worth on its numbers: revenue × its kind's multiple, moved by growth and margin,
@@ -437,15 +438,15 @@ enum Corporate {
         guard ltm > 0 else { return ("No EBITDA to measure the covenant against.", true) }
         let lev = after / ltm
         let breach = after > 4 * min(ltm, safeEbitda(s) > 0 ? safeEbitda(s) : ltm)
-        return ("Debt would be \(Fmt.trim(lev, 1))× EBITDA (covenant limit 4×); \(Fmt.money(max(0, 4 * ltm - after))) of headroom left."
-                + (breach ? " Would breach the covenant." : (lev > 3.4 ? " Close to the limit." : "")), breach)
+        let warn = after > 4 * ltm ? " Would breach the covenant." : (breach ? " Would risk breaching if recent earnings persist." : (lev > 3.4 ? " Close to the limit." : ""))
+        return ("Debt would be \(Fmt.trim(lev, 1))× EBITDA (covenant limit 4×); \(Fmt.money(max(0, 4 * ltm - after))) of headroom left." + warn, breach)
     }
 
     static func quotes(_ s: GameState) -> [Quote] {
         let m = metrics(s)
         let notch = m.notch == 7 ? 7 : (s.corp.notch >= 0 ? s.corp.notch : m.notch)
         let fed = max(0.25, Economy.fedRate(s) - s.traits.loanRate)
-        let spread = spreads[notch] + Crises.spreadAdd(s)   // 3.8: a credit crunch widens every spread
+        let spread = spreads[min(max(0, notch), spreads.count - 1)] + Crises.spreadAdd(s)   // 3.8: a credit crunch widens every spread
         let crunch = Crises.crunchSeverity(s) > 0
         var out: [Quote] = []
         // Term loan: banks lend against cash flow.
@@ -457,7 +458,9 @@ enum Corporate {
         out.append(Quote(kind: .termLoan, max: termMax, rate: fed + spread, term: 60, available: termMax > 1e6 && notch <= 5 && !termShut && stageWhy == nil,
                          reason: stageWhy ?? (m.ebitda <= 0 ? "Banks lend against EBITDA — you need to be making money first."
                              : (termShut ? "Credit crunch: banks only lend to investment-grade borrowers (BBB or better) until it passes."
-                                : (notch > 5 ? "Your rating is too low for a bank to lend." : "Up to 3× recent EBITDA less everything you owe, convertibles included. Cheaper than venture debt, but it comes with covenants."))),
+                                : (notch > 5 ? "Your rating is too low for a bank to lend."
+                                   : (termMax <= 1e6 ? "Remaining borrowing room (\(Fmt.money(termMax))) is below the $1M minimum for a term loan."
+                                      : "Up to 3× recent EBITDA less everything you owe, convertibles included. Cheaper than venture debt, but it comes with covenants.")))),
                          covenants: "Debt ≤ 4× last-twelve-months EBITDA, EBITDA ≥ 2× interest, tested monthly", room: room))
         // Convertible note: cheap coupon, converts into shares if the company does well.
         let raised = !s.rounds.isEmpty || s.isPublic
@@ -466,10 +469,20 @@ enum Corporate {
         var convMax = raised && !s.isPublicProgram ? max(0, min(s.valuation * 0.15, Finance.maxRaise(s.year) * 0.5) * (crunch ? 0.5 : 1) - notes) : 0
         if s.corp.debts.contains(where: { $0.maxLeverage > 0 }) { convMax = min(convMax, room) }   // 3.9: the leverage covenant (a green bond's cash floor isn't one)
         let price = pricePerShare(s)
-        out.append(Quote(kind: .convertible, max: convMax, rate: max(0.5, fed - 1), term: 48, available: convMax > 1e6,
-                         reason: s.isPublicProgram ? "Public programmes cannot issue notes that convert into ownership."
-                             : (raised ? "A low coupon, repaid in 4 years — or turned into shares at \(Fmt.price(price * 1.25)) (25% above today's \(Fmt.price(price))) if they're worth more by then."
-                                       : "Needs a priced equity round first."),
+        let convReason: String
+        if s.isPublicProgram {
+            convReason = "Public programmes cannot issue notes that convert into ownership."
+        } else if !raised {
+            convReason = "Needs a priced equity round first."
+        } else if price <= 0 {
+            convReason = "Needs a positive share price before issuing convertible notes."
+        } else if convMax <= 1e6 {
+            convReason = "Remaining convertible note capacity (\(Fmt.money(convMax))) is below the $1M minimum."
+        } else {
+            convReason = "A low coupon, repaid in 4 years — or turned into shares at \(Fmt.price(price * 1.25)) (25% above today's \(Fmt.price(price))) if they're worth more by then."
+        }
+        out.append(Quote(kind: .convertible, max: convMax, rate: max(0.5, fed - 1), term: 48, available: convMax > 1e6 && price > 0,
+                         reason: convReason,
                          covenants: s.isPublicProgram ? "Unavailable to public programmes" : "None. Dilutes you if it converts", room: room))
         // Green bond: long, cheap money against datacenters, cheaper still on clean power.
         let dcs = s.sites.filter { $0.kind == .datacenter }
@@ -479,11 +492,14 @@ enum Corporate {
         let gMax = max(0, capex * 0.8 - issued)
         let cleanShare = capex > 0 ? green.reduce(0) { $0 + $1.capex } / capex : 0
         let bondShut = crunch && !investmentGrade(notch)
-        out.append(Quote(kind: .greenBond, max: gMax, rate: fed + spread - (cleanShare >= 0.5 ? 0.7 : 0.35), term: 120,
+        out.append(Quote(kind: .greenBond, max: gMax, rate: max(0.25, fed + spread - (cleanShare >= 0.5 ? 0.7 : 0.35)), term: 120,
                          available: gMax > 5e6 && notch <= 5 && s.year >= 2017 && !bondShut,
                          reason: dcs.isEmpty ? "Needs datacenters of your own to finance."
-                             : (bondShut ? "Credit crunch: bond buyers want investment grade (BBB or better) until it passes."
-                                : (notch > 5 ? "Your rating is too low for bond investors." : "Ten-year bond against your datacenters (80% of their cost). \(cleanShare >= 0.5 ? "Mostly clean power: the full green discount." : "Put datacenters on clean power for a bigger discount.")")),
+                             : (s.year < 2017 ? "Green bond markets open to AI datacenters from 2017."
+                                : (bondShut ? "Credit crunch: bond buyers want investment grade (BBB or better) until it passes."
+                                   : (notch > 5 ? "Your rating is too low for bond investors."
+                                      : (gMax <= 5e6 ? "Remaining bond capacity (\(Fmt.money(gMax))) is below the $5M minimum."
+                                         : "Ten-year bond against your datacenters (80% of their cost). \(cleanShare >= 0.5 ? "Mostly clean power: the full green discount." : "Put datacenters on clean power for a bigger discount.")")))),
                          covenants: "Keep 6 months of its interest in cash"))
         return out
     }
@@ -568,13 +584,14 @@ enum Corporate {
         }
         s.corp.debts.removeAll { $0.balance <= 1 }
         for line in done {
-            Sim.news(&s, line.capitalizedFirst, "Your corporate debt schedule moved on.", .finance)
+            Sim.news(&s, line.capitalizedFirst, "Your corporate debt schedule updated.", .finance)
             record(&s, line.capitalizedFirst)
         }
     }
 
     static func convert(_ s: inout GameState, _ d: inout CorpDebt) {
-        let shares = d.balance / max(d.conversionPrice, 0.01)
+        guard d.conversionPrice > 0, d.balance > 0 else { return }
+        let shares = d.balance / d.conversionPrice
         if let i = s.holdings.firstIndex(where: { $0.name == "Noteholders (converted)" }) {
             s.holdings[i].shares += shares
         } else {
@@ -594,7 +611,7 @@ enum Corporate {
         guard s.isPublic else { s.corp.dividendQuarterly = 0; return }
         if s.cash < q * 2 {
             s.corp.dividendQuarterly = 0
-            s.sharePrice *= 0.93
+            s.sharePrice = max(0.5, s.sharePrice * 0.93)
             s.valuation = s.sharePrice * s.totalShares
             Sim.news(&s, "Dividend suspended", "Cash is too thin to pay the \(Fmt.money(q)) quarterly dividend. The stock fell 7% on the news.",
                      .finance, image: "stock_exchange", important: true, good: false)
@@ -636,7 +653,7 @@ enum Corporate {
             // 3.8: a covenant breach this month already costs the board's trust once; the cut itself is capped.
             let inBreach = s.corp.debts.contains { !breaches($0, s, m).isEmpty }
             if !inBreach { s.boardConfidence = clamp(s.boardConfidence - min(6, 3 * Double(move)), 0, 100) }
-            if s.isPublic { s.sharePrice *= fallen ? 0.95 : 0.98; s.valuation = s.sharePrice * s.totalShares }
+            if s.isPublic { s.sharePrice = max(0.5, s.sharePrice * (fallen ? 0.95 : 0.98)); s.valuation = s.sharePrice * s.totalShares }
             record(&s, "Rating cut \(ratingName(old)) → \(ratingName(notch))")
             if !s.corp.debts.isEmpty && !s.decisions.contains(where: { $0.kind == "corp_downgrade" }) {
                 let debt = s.corp.debts.reduce(0) { $0 + $1.balance }
@@ -684,8 +701,8 @@ enum Corporate {
                 if d.covenanted { s.corp.debts[i].cleanMonths += 1 }
                 if d.penalty > 0 && s.corp.debts[i].cleanMonths >= 6 {
                     s.corp.debts[i].penalty = 0
-                    Sim.news(&s, "Penalty rate lifted on your \(d.kind.rawValue.lowercased())", "Six months inside the covenants: the lenders took the extra interest off.", .finance, good: true)
-                    record(&s, "Penalty rate lifted on the \(d.kind.rawValue.lowercased())")
+                    Sim.news(&s, "Penalty rate lifted on your \(d.kind.title.lowercased())", "Six months inside the covenants: the lenders took the extra interest off.", .finance, good: true)
+                    record(&s, "Penalty rate lifted on the \(d.kind.title.lowercased())")
                 }
             } else {
                 s.corp.debts[i].cleanMonths = 0
@@ -967,7 +984,7 @@ enum Corporate {
                     }
                     if debts[i].monthsLeft <= 1 && debts[i].kind != .convertible { p = debts[i].balance }
                     if debts[i].monthsLeft <= 1 && debts[i].kind == .convertible {
-                        if pricePerShare(s) < debts[i].conversionPrice { p = debts[i].balance } else { debts[i].balance = 0 }
+                        if debts[i].conversionPrice > 0 && pricePerShare(s) >= debts[i].conversionPrice { debts[i].balance = 0 } else { p = debts[i].balance }
                     }
                     p = min(p, debts[i].balance)
                     debts[i].balance -= p
@@ -1038,7 +1055,9 @@ enum Corporate {
             let rev = cap * pow(10, -2.2 + 1.4 * u("size"))
             let prev = rev / (1.15 + 0.35 * u("growth"))
             sub.revenue = rev
-            sub.headcount = Int(rev / revenuePerHeadMonth(kind, s.year) * 1.2) + kind.baseTeam / 2
+            let targetRPH = revenuePerHeadMonth(kind, s.year)
+            let rawHeadcount = targetRPH > 0 ? rev / targetRPH * 1.2 : 0
+            sub.headcount = (rawHeadcount.isFinite ? Int(clamp(rawHeadcount, 0, 1_000_000)) : 0) + kind.baseTeam / 2
             sub.cash = rev * (2 + 4 * u("cash"))
             sub.history = [SubMonth(month: GameCalendar.addMonths(s.month.month, -3), revenue: prev, costs: 0, license: 0, tax: 0, cash: 0, headcount: 0, valuation: 0),
                            SubMonth(month: GameCalendar.addMonths(s.month.month, -2), revenue: prev, costs: 0, license: 0, tax: 0, cash: 0, headcount: 0, valuation: 0),
@@ -1125,7 +1144,7 @@ enum Corporate {
             record(&s, "Repaid \(Fmt.money(paid - left)) after a downgrade")
         case ("corp_downgrade", 1):
             if s.corp.dividendQuarterly > 0 && s.isPublic {
-                s.sharePrice *= 0.95
+                s.sharePrice = max(0.5, s.sharePrice * 0.95)
                 s.valuation = s.sharePrice * s.totalShares
             }
             s.corp.dividendQuarterly = 0
@@ -1134,7 +1153,7 @@ enum Corporate {
             Sim.news(&s, "Payouts suspended", "No dividend or buybacks until the balance sheet recovers.", .finance)
             record(&s, "Suspended dividends and buybacks after a downgrade")
         case ("corp_audit", _):
-            guard let i = s.corp.subs.firstIndex(where: { $0.id == d.ref }) else { return }
+            guard let i = s.corp.subs.firstIndex(where: { $0.id == d.ref && $0.live }) else { return }
             var pay = d.amount
             var title = "Transfer-pricing audit settled"
             if option == 1 {
@@ -1160,7 +1179,7 @@ enum Corporate {
     }
 
     static func outsideRaise(_ s: inout GameState, _ d: Decision) {
-        guard let i = s.corp.subs.firstIndex(where: { $0.id == d.ref }) else { return }
+        guard let i = s.corp.subs.firstIndex(where: { $0.id == d.ref && $0.separate }) else { return }
         let sub = s.corp.subs[i]
         if sub.valuation >= d.amount * 1.5 {
             raise(&s, i, amount: d.amount, pre: sub.valuation * 0.8, investor: investorName(s, "\(sub.id)|\(monthKey(s.date))"))
@@ -1171,6 +1190,7 @@ enum Corporate {
 
     /// New money into a subsidiary at `pre` pre-money: everyone, you included, is diluted.
     static func raise(_ s: inout GameState, _ i: Int, amount: Double, pre: Double, investor: String) {
+        guard amount.isFinite, amount > 0, pre.isFinite, pre >= 0, pre + amount > 0 else { return }
         let f = pre / (pre + amount)
         s.corp.subs[i].stake *= f
         for h in s.corp.subs[i].holders.indices { s.corp.subs[i].holders[h].stake *= f }
@@ -1214,9 +1234,10 @@ extension GameState {
     /// Start a subsidiary with `seed` of your cash.
     mutating func startSubsidiary(_ kind: SubsidiaryKind, country: String, seed: Double) -> String? {
         if let why = subsidiaryBlocker(kind, country: country) { return why }
+        guard seed.isFinite, seed > 0 else { return "Pick a starting amount." }
         let need = Corporate.minSeed(kind, self, country: country)
         if seed + 1 < need { return "It needs at least \(Fmt.money(need)) to start." }
-        if seed > cash { return "You have \(Fmt.money(cash))." }
+        if seed > cash { return "It needs \(Fmt.money(seed)); you have \(Fmt.money(max(0, cash)))." }
         corp.counter += 1
         let id = "sub\(corp.counter)"
         let j = Corporate.jurisdiction(country)
@@ -1242,7 +1263,7 @@ extension GameState {
     mutating func acquireSubsidiary(_ targetID: String) -> String? {
         guard let t = Corporate.targets(self).first(where: { $0.id == targetID }) else { return "That company is no longer for sale." }
         if let why = subsidiaryBlocker(t.kind, country: t.country) { return why }
-        if t.price > cash { return "It costs \(Fmt.money(t.price)); you have \(Fmt.money(cash))." }
+        if t.price > cash { return "It costs \(Fmt.money(t.price)); you have \(Fmt.money(max(0, cash)))." }
         corp.counter += 1
         let id = "sub\(corp.counter)"
         var sub = Subsidiary(id: id, name: t.name, kind: t.kind, country: t.country, founded: date, ceo: t.ceo, ceoSkill: t.ceoSkill)
@@ -1270,20 +1291,20 @@ extension GameState {
     }
 
     mutating func setSubsidiaryStrategy(_ id: String, _ v: Double) {
-        guard let i = subIndex(id) else { return }
+        guard v.isFinite, let i = subIndex(id) else { return }
         corp.subs[i].strategy = clamp(v, 0, 1)
     }
 
     mutating func setTransferRate(_ id: String, _ v: Double) {
-        guard let i = subIndex(id), corp.subs[i].separate else { return }
+        guard v.isFinite, let i = subIndex(id), corp.subs[i].separate else { return }
         corp.subs[i].transferRate = clamp(v, 0, 0.5)
     }
 
     /// Put more of your cash in. With outside holders it's priced at the current mark, so your stake rises.
     mutating func injectSubsidiary(_ id: String, amount: Double) -> String? {
         guard let i = subIndex(id), corp.subs[i].separate else { return "Not found." }
-        guard amount > 0 else { return "Pick an amount." }
-        if amount > cash { return "You have \(Fmt.money(cash))." }
+        guard amount.isFinite, amount > 0 else { return "Pick an amount." }
+        if amount > cash { return "You need \(Fmt.money(amount)); you have \(Fmt.money(max(0, cash)))." }
         let sub = corp.subs[i]
         if !sub.holders.isEmpty {
             let v = max(sub.valuation, 1)
@@ -1307,9 +1328,11 @@ extension GameState {
         guard !isPublicProgram else { return "Public programmes cannot sell ownership stakes in their institutions." }
         guard let i = subIndex(id), corp.subs[i].separate else { return "Not found." }
         let sub = corp.subs[i]
+        guard fraction.isFinite, fraction > 0 else { return "Pick a stake to sell." }
         let f = min(fraction, sub.stake)
         guard f >= 0.01 else { return "Pick a stake to sell." }
         if !sub.isPublic && sub.revenue <= 0 { return "Investors want to see revenue first." }
+        guard sub.valuation > 0 else { return "\(sub.name) has no market value right now." }
         let proceeds = f * sub.valuation * (sub.isPublic ? 0.97 : 0.85)
         let basis = sub.basis * f / max(sub.stake, 0.0001)
         let buyer = sub.isPublic ? "Public float" : Corporate.investorName(self, "\(id)|\(Corporate.monthKey(date))|sell")
@@ -1331,9 +1354,10 @@ extension GameState {
             corp.subs[i].status = .sold
             corp.subs[i].statusDate = date
         }
-        Sim.news(&self, "You sell \(Fmt.pct(f, decimals: 0)) of \(sub.name)", "\(Fmt.money(proceeds)) from \(buyer) (\(gain >= 0 ? "a gain" : "a loss") of \(Fmt.money(abs(gain))) on what you put in). You keep \(Fmt.pct(corp.subs[i].stake)).",
-                 .finance, good: true)
-        Corporate.record(&self, "Sold \(Fmt.pct(f, decimals: 0)) of \(sub.name) for \(Fmt.money(proceeds))")
+        let pctDec = f < 0.1 ? 1 : 0
+        Sim.news(&self, "You sell \(Fmt.pct(f, decimals: pctDec)) of \(sub.name)", "\(Fmt.money(proceeds)) from \(buyer) (\(gain >= 0 ? "a gain" : "a loss") of \(Fmt.money(abs(gain))) on what you put in). You keep \(Fmt.pct(corp.subs[i].stake)).",
+                 .finance, good: gain >= 0)
+        Corporate.record(&self, "Sold \(Fmt.pct(f, decimals: pctDec)) of \(sub.name) for \(Fmt.money(proceeds))")
         return nil
     }
 
@@ -1342,7 +1366,9 @@ extension GameState {
         guard !isPublicProgram else { return "Public institutions raise appropriations, not outside equity." }
         guard let i = subIndex(id), corp.subs[i].separate else { return "Not found." }
         let sub = corp.subs[i]
+        guard amount.isFinite, amount > 0 else { return "Pick an amount to raise." }
         if sub.revenue <= 0 { return "Investors want to see revenue first." }
+        guard sub.valuation > 0 else { return "\(sub.name) has no positive valuation yet." }
         if amount > sub.valuation * 0.5 { return "Investors will put in at most half its value (\(Fmt.money(sub.valuation * 0.5)))." }
         Corporate.raise(&self, i, amount: amount, pre: sub.valuation * (sub.isPublic ? 0.95 : 0.9), investor: sub.isPublic ? "Public float" : Corporate.investorName(self, "\(id)|\(Corporate.monthKey(date))"))
         return nil
@@ -1352,6 +1378,7 @@ extension GameState {
         if isPublicProgram { return "Public institutions cannot be floated on a stock exchange." }
         if sub.isPublic { return "Already listed." }
         if GameCalendar.daysBetween(sub.founded, date) < 365 && !sub.acquired { return "Needs a year of results." }
+        if sub.valuation <= 0 { return "\(sub.name) has no positive valuation yet." }
         let minValue = max(3e8, Finance.maxRaise(year) * 0.01)
         if sub.valuation < minValue && sub.revenue * 12 < 5e7 { return "Needs a \(Fmt.money(minValue)) valuation or $50M of annual revenue." }
         return nil
@@ -1381,7 +1408,7 @@ extension GameState {
         guard let i = subIndex(id), corp.subs[i].separate else { return "Not found." }
         let sub = corp.subs[i]
         if !sub.isPublic && GameCalendar.daysBetween(sub.founded, date) < 365 { return "Spin-offs need a year of results or a listing." }
-        let value = sub.stake * sub.valuation
+        let value = sub.stake * max(0, sub.valuation)
         let mine = value * founderStake
         // 3.8: a distribution of shares, not cash. Your slice is taxed like any gain, and the company is worth what left
         // less: a listed parent's price drops by the value per share, a private mark (and its round floor) by the total.
@@ -1402,7 +1429,7 @@ extension GameState {
         return nil
     }
 
-    func foldInCost(_ sub: Subsidiary) -> Double { (1 - sub.stake) * sub.valuation * (sub.isPublic ? 1.25 : 1.1) }
+    func foldInCost(_ sub: Subsidiary) -> Double { (1 - sub.stake) * max(0, sub.valuation) * (sub.isPublic ? 1.25 : 1.1) }
 
     /// 3.8: a company you bought runs on its own for a year before it can be merged in (integration, earn-outs, the
     /// regulator), so a purchase can't be re-rated at once by folding it into your own books.
@@ -1432,7 +1459,8 @@ extension GameState {
         corp.subs[i].status = .folded
         corp.subs[i].statusDate = date
         corp.subs[i].transferRate = 0
-        Sim.news(&self, "\(sub.name) folded back in", "\(cost > 0 ? "You bought out the other holders for \(Fmt.money(cost)). " : "")Its \(Fmt.money(sub.cash)) of cash and its results are now part of the company's own books.",
+        let cashNote = sub.cash >= 0 ? "Its \(Fmt.money(sub.cash)) of cash" : "Its \(Fmt.money(-sub.cash)) cash shortfall"
+        Sim.news(&self, "\(sub.name) folded back in", "\(cost > 0 ? "You bought out the other holders for \(Fmt.money(cost)). " : "")\(cashNote) and its results are now part of the company's own books.",
                  .company, important: true)
         Corporate.record(&self, "Folded \(sub.name) back in\(cost > 0 ? " (buy-out \(Fmt.money(cost)))" : "")")
         return nil
@@ -1460,7 +1488,8 @@ extension GameState {
         corp.subs[i].statusDate = date
         corp.subs[i].cash = 0
         corp.subs[i].headcount = 0
-        Sim.news(&self, "\(sub.name) wound down", "\(sub.headcount) people let go with two months' pay. \(left >= 0 ? "You recovered \(Fmt.money(left))." : "Severance cost you \(Fmt.money(-left)).")",
+        let headNote = "\(sub.headcount) \(sub.headcount == 1 ? "person" : "people")"
+        Sim.news(&self, "\(sub.name) wound down", "\(headNote) let go with two months' pay. \(left >= 0 ? "You recovered \(Fmt.money(left))." : "Severance cost you \(Fmt.money(-left)).")",
                  .company, good: false)
         Corporate.record(&self, "Wound down \(sub.name)")
         return nil
@@ -1478,7 +1507,8 @@ extension GameState {
         corp.subs[i].ceoSkill = (40 + 58 * Corporate.unit(self, "skill|\(key)")).rounded()
         corp.subs[i].cash -= pay
         corp.subs[i].shake = 0.04
-        Sim.news(&self, "\(sub.name) has a new CEO", "\(corp.subs[i].ceo) replaces \(sub.ceo). The transition costs a month of momentum.", .company)
+        let sevNote = pay > 0 ? " Severance cost \(sub.name) \(Fmt.money(pay))." : ""
+        Sim.news(&self, "\(sub.name) has a new CEO", "\(corp.subs[i].ceo) replaces \(sub.ceo).\(sevNote) The transition costs a month of momentum.", .company)
         Corporate.record(&self, "\(sub.name): \(corp.subs[i].ceo) replaces \(sub.ceo)")
         return nil
     }
@@ -1487,28 +1517,32 @@ extension GameState {
 
     mutating func borrowCorporate(_ kind: CorpDebtKind, amount: Double) -> String? {
         guard !isPublicProgram || kind != .convertible else { return "Public programmes cannot issue convertible ownership notes." }
-        guard let q = Corporate.quotes(self).first(where: { $0.kind == kind }), q.available else { return "Not available." }
-        if amount <= 0 || amount > q.max + 1 { return "Up to \(Fmt.money(q.max))." }
+        guard let q = Corporate.quotes(self).first(where: { $0.kind == kind }) else { return "Unknown debt facility." }
+        guard q.available else { return q.reason }
+        guard amount.isFinite, amount > 0, amount <= q.max + 1 else { return "Borrow up to \(Fmt.money(q.max))." }
+        let principal = min(amount, q.max)
         let m = Corporate.metrics(self)
-        var d = CorpDebt(kind: kind, principal: amount, balance: amount, rate: q.rate, termMonths: q.term, monthsLeft: q.term, taken: date)
+        var d = CorpDebt(kind: kind, principal: principal, balance: principal, rate: q.rate, termMonths: q.term, monthsLeft: q.term, taken: date)
         d.notch = corp.notch >= 0 ? corp.notch : m.notch
         switch kind {
         case .termLoan:
             d.maxLeverage = 4
             d.minCoverage = 2
         case .convertible:
-            d.conversionPrice = Corporate.pricePerShare(self) * 1.25
+            let p = Corporate.pricePerShare(self)
+            guard p > 0 else { return "Needs a positive share price before issuing convertible notes." }
+            d.conversionPrice = p * 1.25
         case .greenBond:
-            d.minCash = amount * q.rate / 100 / 2
+            d.minCash = principal * q.rate / 100 / 2
         }
         corp.debts.append(d)
         if corp.notch < 0 { corp.notch = m.notch }
         corp.engaged = true
-        cash += amount
-        Books.post(&self, .borrowing, amount)   // 3.8
-        corp.flow.debtIn += amount
-        Sim.news(&self, "\(kind.title): \(Fmt.money(amount))", "\(Fmt.trim(q.rate, 2))% for \(q.term / 12) years. \(q.covenants).", .finance)
-        Corporate.record(&self, "Took a \(Fmt.money(amount)) \(kind.title.lowercased()) at \(Fmt.trim(q.rate, 2))%")
+        cash += principal
+        Books.post(&self, .borrowing, principal)   // 3.8
+        corp.flow.debtIn += principal
+        Sim.news(&self, "\(kind.title): \(Fmt.money(principal))", "\(Fmt.trim(q.rate, 2))% for \(q.term / 12) years. \(q.covenants).", .finance)
+        Corporate.record(&self, "Took a \(Fmt.money(principal)) \(kind.title.lowercased()) at \(Fmt.trim(q.rate, 2))%")
         return nil
     }
 
@@ -1517,7 +1551,7 @@ extension GameState {
         let d = corp.debts[i]
         // Bonds are called at a small premium.
         let cost = d.balance * (d.kind == .greenBond ? 1.02 : 1)
-        if cost > cash { return "Need \(Fmt.money(cost))." }
+        if cost > cash { return "Need \(Fmt.money(cost)); you have \(Fmt.money(max(0, cash)))." }
         cash -= cost
         if cost > d.balance { month.costInterest += cost - d.balance }
         Books.post(&self, .repayments, -d.balance)   // 3.8
@@ -1531,6 +1565,7 @@ extension GameState {
     mutating func convertNote(_ id: UUID) -> String? {
         guard !isPublicProgram else { return "Public programmes repay notes in cash; they cannot create ownership." }
         guard let i = corp.debts.firstIndex(where: { $0.id == id }), corp.debts[i].kind == .convertible else { return "Not found." }
+        guard corp.debts[i].conversionPrice > 0 else { return "This note has no valid conversion price and must be repaid in cash." }
         if Corporate.pricePerShare(self) < corp.debts[i].conversionPrice { return "Noteholders won't convert below \(Fmt.price(corp.debts[i].conversionPrice)) a share." }
         var d = corp.debts[i]
         Corporate.convert(&self, &d)
@@ -1543,8 +1578,9 @@ extension GameState {
 
     mutating func setDividend(quarterly: Double) -> String? {
         guard isPublic else { return "Dividends come after the IPO." }
+        guard quarterly.isFinite else { return "Pick a dividend amount." }
         let q = max(0, quarterly)
-        if q > 0 && q * 2 > cash { return "Keep at least twice the payout in cash." }
+        if q > 0 && q * 2 > cash { return "Keep at least twice the payout (\(Fmt.money(q * 2))) in cash; you have \(Fmt.money(max(0, cash)))." }
         let old = corp.dividendQuarterly
         corp.dividendQuarterly = q
         corp.engaged = true
@@ -1558,7 +1594,7 @@ extension GameState {
                 corp.lastDividendBump = date
             }
         } else if q < old * 0.95 {
-            sharePrice *= 1 - clamp(0.02 + 2 * abs(yieldMove), 0.02, 0.08)
+            sharePrice = max(0.5, sharePrice * (1 - clamp(0.02 + 2 * abs(yieldMove), 0.02, 0.08)))
         }
         valuation = sharePrice * totalShares
         Sim.news(&self, q == 0 ? "Dividend cancelled" : (old == 0 ? "First dividend declared" : "Dividend changed"),
@@ -1583,11 +1619,12 @@ extension GameState {
     /// Buy your own shares in the market at a 2% premium; they're cancelled.
     mutating func buyback(amount: Double) -> String? {
         if let why = buybackBlocker { return why }
-        guard amount > 0 else { return "Pick an amount." }
+        guard amount.isFinite, amount > 0 else { return "Pick an amount." }
+        guard cash > 0 else { return "You need cash on hand to buy back shares." }
         let price = sharePrice * 1.02
         let shares = min(amount / price, buybackRoom)
         let spend = shares * price
-        if spend > cash * 0.8 { return "Keep a cushion: spend at most \(Fmt.money(cash * 0.8))." }
+        if spend > cash * 0.8 { return "Keep a cushion: spend at most \(Fmt.money(max(0, cash * 0.8)))." }
         let capBefore = sharePrice * totalShares
         publicShares -= shares
         cash -= spend
@@ -1618,6 +1655,7 @@ extension GameState {
     /// Let employees sell part of their equity to new investors (a secondary): no cash for the company, a morale boost.
     mutating func tenderOffer(fraction: Double) -> String? {
         if let why = tenderBlocker { return why }
+        guard fraction.isFinite else { return "Pick a fraction to sell." }
         let f = clamp(fraction, 0.05, 0.3)
         let shares = employeePoolShares * f
         let price = valuation / max(1, totalShares) * 0.9

@@ -30,16 +30,26 @@ enum FunStyle {
         var out: [FunEvent] = []
         for (v, d) in Conferences.upcoming(s, count: 5) {
             let mine = s.fun.papers.first { $0.venue == v.id && $0.year == d.ym.year }
-            let status = mine.map { "Your paper: \($0.outcome.label.lowercased())" } ?? (s.publication == .secret ? "You don't publish" : "Call for papers \(GameCalendar.addDays(d, -Conferences.cfpLead).gameShort)")
+            let cfpDate = GameCalendar.addDays(d, -Conferences.cfpLead)
+            let status = mine.map { "Your paper: \($0.outcome.label.lowercased())" }
+                ?? (s.publication == .secret ? "You don't publish"
+                    : (cfpDate <= s.date ? "Call for papers open" : "Call for papers \(cfpDate.gameShort)"))
             out.append(FunEvent(id: "conf|\(v.id)|\(d.ym.year)", date: d, title: "\(v.short) \(d.ym.year)", detail: "\(v.city) · \(status)",
                                 symbol: "building.columns.fill", tint: .indigo))
         }
+        let showIndie = Progression.isSmallLab(s)
         for (c, d) in Contests.upcoming(s, count: 7) {
             let me = s.labDomains["player"]?[c.domain]
             let best = s.labDomains.filter { $0.key != "player" }.map { $0.value[c.domain] }.max() ?? 0
-            let standing = me.map { $0 >= best ? "you lead the field" : "you trail by \(Int((best - $0).rounded()))" } ?? "ship a model to enter"
+            let standing: String = {
+                guard let me else { return "ship a model to enter" }
+                if me > best { return "you lead the field" }
+                let gap = Int((best - me).rounded())
+                return gap <= 0 ? "tied for the lead" : "you trail by \(Fmt.plural(gap, "pt"))"
+            }()
+            let indieNote = showIndie ? " · Indie \(Fmt.money(Contests.indiePurse(c, year: s.year)))" : ""
             out.append(FunEvent(id: "contest|\(c.id)|\(d.ym.year)", date: d, title: "\(c.name) \(d.ym.year)",
-                                detail: "\(c.domain.short) · \(Fmt.money(c.purse)) purse · \(standing)", symbol: c.symbol, tint: .orange))
+                                detail: "\(c.domain.short) · \(Fmt.money(c.purse)) purse\(indieNote) · \(standing)", symbol: c.symbol, tint: .orange))
         }
         return Array(out.sorted { $0.date < $1.date }.prefix(count))
     }
@@ -54,15 +64,22 @@ struct EventsView: View {
         let awards = s.fun.papers.filter { $0.outcome == .best }.count
         let wins = s.fun.contests.filter { $0.standings.first?.lab == "player" }.count
         Page(title: "Events & Records",
-             subtitle: "Conferences, public challenges and hackathons: the industry's calendar, and what you've won on it. Your models enter every challenge automatically; papers wait in your inbox.", screen: .events) {
+             subtitle: "Conferences, public challenges, the Indie & Efficiency Track and hackathons: the industry's calendar, and what you've won on it. Models enter challenges automatically; papers wait in your inbox.", screen: .events) {
+            ScreenHint(.events)
             if let d = Scenarios.def(s) { ScenarioCard(state: s, def: d) }
             KPIRow {
-                StatTile(title: "Papers accepted", value: "\(accepted)", detail: "\(s.fun.papers.count) submitted", symbol: "doc.text.magnifyingglass", tint: .indigo)
-                StatTile(title: "Best papers", value: "\(awards)", detail: s.fun.keynotes > 0 ? "\(s.fun.keynotes) keynote\(s.fun.keynotes == 1 ? "" : "s")" : "Orals and awards lift your brand",
+                StatTile(title: "Papers accepted", value: "\(accepted)", detail: "\(Fmt.int(s.fun.papers.count)) submitted", symbol: "doc.text.magnifyingglass", tint: .indigo)
+                StatTile(title: "Best papers", value: "\(awards)", detail: s.fun.keynotes > 0 ? Fmt.plural(s.fun.keynotes, "keynote") : "Orals and awards lift your brand",
                          symbol: "rosette", tint: .orange)
-                StatTile(title: "Challenges won", value: "\(wins)", detail: s.fun.prizeMoney > 0 ? "\(Fmt.money(s.fun.prizeMoney)) in prizes" : "Your best model enters each one",
+                StatTile(title: "Challenges won", value: "\(wins)",
+                         detail: s.indieContestWins > 0
+                             ? "\(Fmt.plural(s.indieContestWins, "Indie win"))\(s.fun.prizeMoney > 0 ? " · \(Fmt.money(s.fun.prizeMoney))" : "")"
+                             : (s.fun.prizeMoney > 0 ? "\(Fmt.money(s.fun.prizeMoney)) in prizes" : "Your best model enters each one"),
                          symbol: "trophy.circle.fill", tint: .yellow)
-                StatTile(title: "Hackathons", value: "\(s.fun.hackathons.count)", detail: "\(s.fun.hackathons.filter { $0.tier == 2 }.count) hits", symbol: "party.popper.fill", tint: .pink)
+                StatTile(title: "Hackathons", value: "\(s.fun.hackathons.count)", detail: Fmt.plural(s.fun.hackathons.filter { $0.tier == 2 }.count, "hit"), symbol: "party.popper.fill", tint: .pink)
+            }
+            if Progression.isSmallLab(s) {
+                IndieTrackBannerCard(state: s)
             }
             HStack(alignment: .top, spacing: Theme.gap) {
                 FunCalendarCard(state: s)
@@ -97,15 +114,66 @@ struct FunCalendarCard: View {
                         .foregroundStyle(.white)
                         .frame(width: 28, height: 28)
                         .background(e.tint.gradient, in: .rect(cornerRadius: 7))
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(e.title).font(.callout.weight(.semibold))
-                        Text(e.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(e.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(e.detail)
                     }
                     Spacer()
                     Text(e.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
         }
+    }
+}
+
+// MARK: - Indie & Efficiency Track
+
+/// Highlight card shown prominently to Garage/Startup labs on Events & Records.
+struct IndieTrackBannerCard: View {
+    let state: GameState
+
+    var body: some View {
+        let indie = Contests.nextIndieContest(state)
+        let eligible = Contests.indieEligibleModel(state)
+        let countdown: String = {
+            guard let indie else { return "Schedule updating" }
+            return indie.daysAway == 0 ? "Today!" : "\(Fmt.plural(indie.daysAway, "day")) away"
+        }()
+        Card {
+            CardHeader(title: "Indie & Efficiency Track", symbol: "hare.fill",
+                       subtitle: "Small-lab side bracket alongside open challenges — compete on craft instead of cluster size.") {
+                HelpButton(term: .indieEfficiencyTrack)
+                Pill(text: "Small-lab bracket active", color: .teal, symbol: "bolt.shield.fill")
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 12)], alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Next Indie contest").font(.caption2).foregroundStyle(.secondary)
+                    if let indie {
+                        HStack(spacing: 6) {
+                            Text(indie.name).font(.callout.weight(.semibold)).lineLimit(1)
+                            Pill(text: countdown, color: indie.daysAway <= 30 ? .orange : .teal, symbol: "clock.fill")
+                        }
+                        Text("\(indie.domain) domain").font(.caption2).foregroundStyle(.secondary)
+                    } else {
+                        Text("No upcoming contest").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Your entry").font(.caption2).foregroundStyle(.secondary)
+                    Text(eligible?.name ?? "Ship a model to enter").font(.callout.weight(.semibold)).lineLimit(1)
+                    Text(eligible == nil ? "Any released model qualifies for small labs" : "Auto-enters every Indie bracket")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Record & rewards").font(.caption2).foregroundStyle(.secondary)
+                    Text(Fmt.plural(state.indieContestWins, "win")).font(.callout.weight(.semibold))
+                    Text(state.indieContestWins == 0 ? "$75K–$250K + $250K credits · +1 CP first win" : "$75K–$250K purse + $250K cloud credits")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).strokeBorder(Color.teal.opacity(0.35), lineWidth: 1))
     }
 }
 
@@ -120,10 +188,10 @@ struct HackathonCard: View {
         let blocker = Hackathons.blocker(state)
         Card {
             CardHeader("Hackathon week", symbol: "party.popper.fill",
-                       subtitle: "Costs a week of research (\(Fmt.trim(Hackathons.cost(state), 0)) points) and \(Fmt.money(Hackathons.cashCost(state))) of pizza")
+                       subtitle: "Costs a week of research (\(Fmt.trim(Hackathons.cost(state), 0)) RP) and \(Fmt.money(Hackathons.cashCost(state))) for pizza")
             IllustrativeBanner(key: ImagePicker.pick(.hackathon, seed: "hackathon \(state.date.ym.year)"), height: 80)
             if let h = running {
-                Label("\(h.theme.title): \(h.people) people hacking until \(h.ends.gameShort)", systemImage: "hourglass")
+                Label("\(h.theme.title): \(Fmt.plural(h.people, "person", "people")) hacking until \(h.ends.gameShort)", systemImage: "hourglass")
                     .font(.callout)
                     .foregroundStyle(.pink)
             } else {
@@ -132,7 +200,7 @@ struct HackathonCard: View {
                         store.act("Hackathon started: \(t.title.lowercased())") { $0.startHackathon(t) }
                     } label: {
                         HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: t.symbol).frame(width: 20)
+                            Image(systemName: t.symbol).frame(width: 20).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(t.title).font(.callout.weight(.semibold))
                                 Text(t.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -144,6 +212,8 @@ struct HackathonCard: View {
                     }
                     .buttonStyle(.bordered)
                     .disabled(blocker != nil)
+                    .help(blocker ?? t.blurb)
+                    .accessibilityLabel("\(t.title): \(t.blurb)")
                 }
                 if let blocker { Text(blocker).font(.caption).foregroundStyle(.secondary) }
             }
@@ -175,14 +245,21 @@ struct PapersCard: View {
                        subtitle: state.publication == .secret ? "Your Secretive policy keeps you out of conferences"
                                  : (state.publication == .open ? "Open science: your team submits its best work to every conference" : "Calls for papers arrive in your inbox"))
             if state.fun.papers.isEmpty {
-                Text("No papers yet. Finish research of your own (or release a model) and the next call for papers will ask what to send.")
-                    .font(.caption).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "doc.richtext",
+                               title: "No papers yet",
+                               message: state.publication == .secret
+                                   ? "Switch your publication policy off Secretive to submit work to conferences."
+                                   : "Finish research of your own (or release a model) and the next call for papers will ask what to send.",
+                               compact: true)
             }
             ForEach(Array(state.fun.papers.prefix(8))) { p in
                 HStack(spacing: 8) {
-                    Image(systemName: p.outcome.symbol).foregroundStyle(FunStyle.outcomeColor(p.outcome)).frame(width: 18)
+                    Image(systemName: p.outcome.symbol)
+                        .foregroundStyle(FunStyle.outcomeColor(p.outcome))
+                        .frame(width: 18)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(p.title).font(.callout).lineLimit(1)
+                        Text(p.title).font(.callout).lineLimit(1).help(p.title)
                         Text("\(FunCatalog.venueByID[p.venue]?.short ?? p.venue) \(p.year)\(p.reveal ? " · revealed a unique breakthrough" : "")")
                             .font(.caption2).foregroundStyle(.secondary)
                     }
@@ -200,24 +277,64 @@ struct ContestsCard: View {
     let state: GameState
 
     var body: some View {
+        let isSmall = Progression.isSmallLab(state)
+        let indie = Contests.nextIndieContest(state)
+        let indieModel = Contests.indieEligibleModel(state)
         Card {
-            CardHeader("Challenge results", symbol: "trophy.fill", subtitle: "Every lab's best released model enters; beating the bar claims the grand prize")
+            CardHeader(title: "Challenge results", symbol: "trophy.fill",
+                       subtitle: "Open bracket: every lab's best released model enters. Lean teams also run in the Indie & Efficiency Track.") {
+                HelpButton(term: .indieEfficiencyTrack)
+            }
+            if isSmall || indie != nil || state.indieContestWins > 0 {
+                HStack(spacing: 8) {
+                    Pill(text: "Indie & Efficiency Track", color: .teal, symbol: "hare.fill")
+                    if let indie {
+                        let when = indie.daysAway == 0 ? "today" : "in \(Fmt.plural(indie.daysAway, "day"))"
+                        Text("\(indie.name) \(when) · \(Fmt.plural(state.indieContestWins, "win"))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .help(indieModel.map { "Eligible model: \($0.name)" } ?? (isSmall ? "Ship any released model to enter." : "Ship a ≤16B or ≤32 H100e model to enter."))
+                    } else {
+                        Text(Fmt.plural(state.indieContestWins, "win")).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    if isSmall {
+                        Pill(text: "Eligible", color: .green, symbol: "checkmark.circle.fill")
+                    } else if indieModel != nil {
+                        Pill(text: "≤16B / ≤32 H100e", color: .teal)
+                    }
+                }
+                .padding(8)
+                .background(Color.teal.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.inset))
+            }
             if state.fun.contests.isEmpty {
-                Text("The first challenges open in 2018.").font(.caption).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "trophy",
+                               title: "No challenge results yet",
+                               message: state.year < 2018
+                                   ? "The first public challenges open in 2018. Release a model to enter automatically."
+                                   : "No challenge has run since you started. Release a model and it enters the next one automatically.",
+                               compact: true)
             }
             ForEach(Array(state.fun.contests.prefix(7))) { r in
                 let def = FunCatalog.contestByID[r.contest]
                 let top = r.standings.first
                 let mine = r.standings.firstIndex { $0.lab == "player" }
                 HStack(spacing: 8) {
-                    Image(systemName: def?.symbol ?? "trophy").foregroundStyle(top?.lab == "player" ? .orange : .secondary).frame(width: 18)
+                    Image(systemName: def?.symbol ?? "trophy")
+                        .foregroundStyle(top?.lab == "player" ? Color.orange : Color.secondary)
+                        .frame(width: 18)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("\(def?.name ?? r.contest) \(r.year)").font(.callout).lineLimit(1)
                         Text("\(top.map { "\($0.model) (\(Fun.labName(state, $0.lab, short: true)))" } ?? "—")\(mine.map { $0 > 0 ? " · you \(Contests.ordinal($0 + 1))" : "" } ?? "")")
                             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()
-                    if r.grand { Pill(text: "Grand prize", color: .orange, symbol: "star.fill") }
+                    if r.grand {
+                        Pill(text: "Grand prize", color: .orange, symbol: "star.fill")
+                            .help("Winner cleared the grand prize bar.")
+                    }
                     if top?.lab == "player" { Pill("Won", tone: .good) }
                 }
             }
@@ -228,12 +345,14 @@ struct ContestsCard: View {
                 ForEach(open) { c in
                     let me = state.labDomains["player"]?[c.domain] ?? 0
                     let bar = Contests.bar(c, state)
+                    let indieSuffix = isSmall ? " Indie purse: \(Fmt.money(Contests.indiePurse(c, year: state.year)))." : ""
                     HStack(spacing: 8) {
                         Text(c.name).font(.caption).frame(width: 170, alignment: .leading).lineLimit(1)
-                        Meter(value: me > 0 ? me / bar : 0, tint: me >= bar ? .orange : .accentColor, height: 6)
-                        Text("\(Int(me)) / \(Int(bar))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(width: 64, alignment: .trailing)
+                        Meter(value: bar > 0 ? me / bar : 0, tint: me >= bar ? Color.orange : Color.accentColor, height: 6)
+                        Text("\(Fmt.int(Int(me))) / \(Fmt.int(Int(bar)))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(width: 72, alignment: .trailing)
                     }
-                    .help("\(c.task) Grand prize (\(Fmt.money(c.grandPrize))): \(Cast.lowerFirst(c.grandGoal)).")
+                    .help("\(c.task) Grand prize (\(Fmt.money(c.grandPrize))): \(Cast.lowerFirst(c.grandGoal)).\(indieSuffix)")
+                    .accessibilityLabel("\(c.name): \(Int(me)) of \(Int(bar)) toward grand prize")
                 }
             }
         }
@@ -249,8 +368,10 @@ struct ConferenceHistoryCard: View {
         Card {
             CardHeader("Best papers", symbol: "rosette", subtitle: "Who took the award at each conference")
             if state.fun.editions.isEmpty {
-                Text("No conferences since you started. The next one is \(Conferences.upcoming(state, count: 1).first.map { "\($0.0.short), \($0.1.gameShort)" } ?? "soon").")
-                    .font(.caption).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "rosette",
+                               title: "No conferences yet",
+                               message: "The next conference is \(Conferences.upcoming(state, count: 1).first.map { "\($0.0.short), \($0.1.gameShort)" } ?? "coming up soon").",
+                               compact: true)
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 10)], spacing: 10) {
                 ForEach(Array(state.fun.editions.prefix(10))) { e in
@@ -260,8 +381,10 @@ struct ConferenceHistoryCard: View {
                             Spacer()
                             if e.keynote == "player" { Pill(text: "Your keynote", color: .purple, symbol: "mic.fill") }
                         }
-                        Text("\"\(e.bestTitle)\"").font(.callout).lineLimit(2)
-                        Text(Fun.labName(state, e.bestLab)).font(.caption).foregroundStyle(e.bestLab == "player" ? .orange : .secondary)
+                        Text("\"\(e.bestTitle)\"").font(.callout).lineLimit(2).help(e.bestTitle)
+                        Text(Fun.labName(state, e.bestLab))
+                            .font(.caption)
+                            .foregroundStyle(e.bestLab == "player" ? Color.orange : Color.secondary)
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -275,19 +398,19 @@ struct ConferenceHistoryCard: View {
 // MARK: - Scenario
 
 struct ScenarioCard: View {
-    @Environment(GameStore.self) private var store
     let state: GameState
     let def: ScenarioDef
 
     var body: some View {
         let outcome = state.fun.scenarioOutcome
         let progress = Scenarios.progress(state)
+        let daysLeft = max(0, GameCalendar.daysBetween(state.date, def.deadline))
         HeroBanner(image: def.image, height: 170) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    Image(systemName: def.symbol)
+                    Image(systemName: def.symbol).accessibilityHidden(true)
                     Text("Challenge: \(def.title)").font(.title2.weight(.bold))
-                    if let o = outcome { Pill(text: o.won ? "Won · \(o.score)" : "Failed · \(o.score)", color: o.won ? .green : .red) }
+                    if let o = outcome { Pill(text: o.won ? "Won · \(Fmt.int(o.score))" : "Failed · \(Fmt.int(o.score))", color: o.won ? .green : .red) }
                 }
                 Text(outcome?.summary ?? def.goal).font(.callout)
                 if outcome == nil {
@@ -296,7 +419,7 @@ struct ScenarioCard: View {
                             Meter(value: p, tint: .green, height: 7).frame(width: 220)
                             Text("\(Int(p * 100))%").font(.caption.monospacedDigit())
                         }
-                        Text("Deadline \(def.deadline.gameShort) · \(max(0, GameCalendar.daysBetween(state.date, def.deadline))) days left · lose if: \(Cast.lowerFirst(def.lose))")
+                        Text("Deadline \(def.deadline.gameShort) · \(Fmt.plural(daysLeft, "day")) left · lose if: \(Cast.lowerFirst(def.lose))")
                             .font(.caption)
                     }
                 } else {
@@ -317,14 +440,21 @@ struct RecordsCard: View {
         let mine = HallOfFame.values(state)
         let game = HallOfFame.gameKey(state)
         Card {
-            CardHeader("Hall of fame", symbol: "crown.fill", subtitle: "Your best across every game on this Mac (\(max(1, hall.games.count)) played). This game's numbers on the right.")
+            CardHeader("Hall of fame", symbol: "crown.fill", subtitle: "Your best across every game on this Mac (\(Fmt.plural(max(1, hall.games.count), "game")) played).")
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
+                GridRow {
+                    Text("Record").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    Text("All-time best").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    Text("This game").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                }
                 ForEach(HallOfFame.kinds) { k in
                     let rec = hall.records[k.id]
                     GridRow {
                         Label(k.title, systemImage: k.symbol).font(.callout)
                         Text(rec.map { "\($0.detail) · \($0.company)" } ?? "—")
-                            .font(.callout).foregroundStyle(rec?.game == game ? .orange : .primary).lineLimit(1)
+                            .font(.callout)
+                            .foregroundStyle(rec?.game == game ? Color.orange : Color.primary)
+                            .lineLimit(1)
                         Text(mine[k.id]?.1 ?? "—").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
@@ -357,7 +487,9 @@ struct FunDashboardCard: View {
         let next = FunStyle.calendar(s, count: 2)
         Card {
             CardHeader(title: "Events", symbol: "trophy.circle.fill") {
-                Button("Open") { store.open(.events) }.buttonStyle(.borderless)
+                Button("Open") { store.open(.events) }
+                    .buttonStyle(.borderless)
+                    .help("Open Events & Records")
             }
             if let d = Scenarios.def(s) {
                 HStack {
@@ -417,13 +549,17 @@ struct ScenarioPickerSheet: View {
                                         Text(sc.tagline).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                     }
                                     Spacer()
-                                    Text(String(repeating: "★", count: sc.stars)).font(.caption).foregroundStyle(.orange)
+                                    Text(String(repeating: "★", count: sc.stars))
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                        .accessibilityLabel("\(Fmt.plural(sc.stars, "star")) difficulty")
                                 }
                                 .padding(8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(picked == sc.id ? Color.accentColor.opacity(0.18) : Color.clear, in: .rect(cornerRadius: 8))
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(picked == sc.id ? .isSelected : [])
                         }
                     }
                 }

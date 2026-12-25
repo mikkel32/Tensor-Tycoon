@@ -82,16 +82,16 @@ struct ArenaHeadline: View {
         let pull = mine.flatMap { UUID(uuidString: $0.id) }.map { Arena.pull(s, $0) } ?? 1
         KPIRow {
             StatTile(title: "Your best model", value: rank.map { "#\($0) of \(board.count)" } ?? "Not ranked",
-                     detail: mine.map { "\($0.name) · best ever #\(s.arena.bestRank)" } ?? "Release a model to enter",
+                     detail: mine.map { "\($0.name)\(s.arena.bestRank > 0 ? " · best ever #\(s.arena.bestRank)" : "")" } ?? "Release a model to enter",
                      symbol: "medal.fill", tint: rank == 1 ? .yellow : .accentColor, help: .arenaElo)
             StatTile(title: "Its rating", value: mine.map { "\(Int($0.overall.rounded())) ±\(Arena.interval($0))" } ?? "—",
-                     detail: mine.map { $0.provisional ? "Preliminary: \($0.matches) battles" : "\(Fmt.int($0.matches)) battles, \(winRate($0)) won" } ?? "—",
+                     detail: mine.map { $0.provisional ? "Preliminary: \(Fmt.plural($0.matches, "battle"))" : "\(Fmt.plural($0.matches, "battle")), \(winRate($0)) won" } ?? "No ranked battles yet",
                      symbol: "chart.line.uptrend.xyaxis", tint: .orange,
                      trend: mine.flatMap { e in e.history.count >= 2 ? e.history[e.history.count - 1] - e.history[e.history.count - 2] : nil })
-            StatTile(title: "Weeks at #1", value: "\(s.arena.weeksAtTop)",
-                     detail: s.arena.firstTop.map { "First on \($0.gameShort)" } ?? "Leader: \(s.arena.leaderModel)",
+            StatTile(title: "Weeks at #1", value: Fmt.int(s.arena.weeksAtTop),
+                     detail: s.arena.firstTop.map { "First on \($0.gameShort)" } ?? (s.arena.leaderModel.isEmpty ? "No leader yet" : "Leader: \(s.arena.leaderModel)"),
                      symbol: "crown.fill", tint: .yellow)
-            StatTile(title: "Demand pull", value: pull == 1 ? "Neutral" : "\(pull > 1 ? "+" : "−")\(Fmt.trim(abs(pull - 1) * 100, 1))% brand",
+            StatTile(title: "Demand pull", value: abs(pull - 1) < 1e-6 ? "Neutral" : "\(pull > 1 ? "+" : "−")\(Fmt.trim(abs(pull - 1) * 100, 1))% brand",
                      detail: "On your API and chat app", symbol: "megaphone.fill", tint: pull >= 1 ? Theme.good : Theme.bad)
             StatTile(title: "Battles", value: Fmt.int(s.arena.matchCount), detail: "\(Fmt.count(s.arena.votes)) votes cast",
                      symbol: "person.2.wave.2.fill", tint: .purple)
@@ -108,19 +108,41 @@ struct ArenaPledgeCard: View {
 
     var body: some View {
         let p = pledge
-        let left = p.weeksTotal - p.weeksSeen
-        let spare = (p.weeksTotal - p.weeksNeeded) - (p.weeksSeen - p.weeksHeld)
+        let left = max(0, p.weeksTotal - p.weeksSeen)
+        let misses = max(0, p.weeksSeen - p.weeksHeld)
+        let spare = (p.weeksTotal - p.weeksNeeded) - misses
+        let payout = max(p.reward, Board.tranche(state) * 0.8)
         Card {
-            CardHeader("Board goal: stay #1", symbol: "target",
-                       subtitle: "Top the overall table on \(p.weeksNeeded) of \(p.weeksTotal) weekly tables (set \(p.started.gameShort) after \(p.model) took #1).")
+            CardHeader(title: "Board goal: stay #1", symbol: "target",
+                       subtitle: "Top the overall table on \(p.weeksNeeded) of \(p.weeksTotal) weekly tables (set \(p.started.gameShort) after \(p.model) took #1).") {
+                Pill(text: "+1 CP", color: .purple, symbol: "sparkles")
+                    .help("Completing this board goal awards +1 Culture Point for your Lab Culture tree.")
+            }
             HStack(spacing: 14) {
-                Meter(value: Double(p.weeksHeld) / Double(max(1, p.weeksNeeded)), tint: .yellow, height: 8)
+                Meter(value: Double(p.weeksHeld) / Double(max(1, p.weeksNeeded)), tint: .yellow, height: 9)
                 Text("\(p.weeksHeld)/\(p.weeksNeeded) weeks at #1").font(.callout.monospacedDigit().weight(.semibold))
             }
-            HStack(spacing: 10) {
-                Pill(text: "\(left) table\(left == 1 ? "" : "s") left", color: .secondary)
-                Pill(spare > 0 ? "Can lose #1 \(spare) more time\(spare == 1 ? "" : "s")" : "No weeks to spare", tone: spare > 0 ? .neutral : .warning)
-                Pill(text: "Pays \(Fmt.money(max(p.reward, Board.tranche(state) * 0.8))) · +\(Int(p.confidence)) confidence", color: Theme.good)
+            HStack(spacing: 6) {
+                ForEach(0..<max(0, p.weeksTotal), id: \.self) { idx in
+                    let fill: Color = idx < p.weeksHeld ? .yellow : (idx < p.weeksSeen ? .red.opacity(0.65) : .primary.opacity(0.12))
+                    Capsule()
+                        .fill(fill)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 6)
+                        .accessibilityHidden(true)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Weekly pledge progress")
+            .accessibilityValue("\(p.weeksHeld) held, \(misses) missed, \(left) remaining out of \(p.weeksTotal) weekly tables")
+            HStack(spacing: 8) {
+                Pill(text: "Table \(p.weeksSeen)/\(p.weeksTotal)", color: .secondary)
+                Pill(text: "\(Fmt.plural(left, "table")) left", color: .secondary)
+                Pill(spare > 0 ? "Can lose #1 \(Fmt.plural(spare, "more week"))" : "No weeks to spare", tone: spare > 0 ? .neutral : .warning)
+                Pill(text: "Pays \(Fmt.money(payout))", color: Theme.good, symbol: "banknote")
+                Pill(text: "+\(Int(p.confidence.rounded())) confidence", color: .blue, symbol: "chart.line.uptrend.xyaxis")
+                Pill(text: "+1 CP", color: .purple, symbol: "sparkles")
+                    .help("Awards +1 Culture Point on completion.")
                 Spacer(minLength: 0)
             }
         }
@@ -149,24 +171,34 @@ struct ArenaTableCard: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
-                GridRow {
-                    Text("#").gridColumnAlignment(.trailing)
-                    Text("")
-                    Text("Model")
-                    Text("Rating").gridColumnAlignment(.trailing)
-                    Text("Last 26 weeks")
-                    Text("Won").gridColumnAlignment(.trailing)
-                    Text("Battles").gridColumnAlignment(.trailing)
-                }
-                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Divider().gridCellUnsizedAxes(.horizontal)
-                ForEach(ranked, id: \.entry.id) { item in
-                    row(item.entry, rank: item.rank, s)
+            if ranked.isEmpty {
+                EmptyStateView(symbol: "list.number",
+                               title: "No models ranked yet",
+                               message: category.map { "No active models can compete in \($0.title.lowercased()) battles yet." } ?? "Models appear here as soon as the arena runs its first round.",
+                               compact: true)
+            } else {
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+                    GridRow {
+                        Text("#").gridColumnAlignment(.trailing)
+                        Text("")
+                        Text("Model")
+                        Text("Rating").gridColumnAlignment(.trailing)
+                            .help("Live Elo rating with ±95% confidence interval.")
+                        Text("Last 26 weeks")
+                        Text("Won").gridColumnAlignment(.trailing)
+                            .help("Overall win rate across all battle categories.")
+                        Text("Battles").gridColumnAlignment(.trailing)
+                            .help(category.map { "Number of \($0.title.lowercased()) battles played." } ?? "Total battles played across all categories.")
+                    }
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Divider().gridCellUnsizedAxes(.horizontal)
+                    ForEach(ranked, id: \.entry.id) { item in
+                        row(item.entry, rank: item.rank, s)
+                    }
                 }
             }
             if rows.count > 15 {
-                Button(showAll ? "Show the top 15" : "Show all \(rows.count) models") { showAll.toggle() }.buttonStyle(.link)
+                Button(showAll ? "Show the top 15" : "Show all \(Fmt.plural(rows.count, "model"))") { showAll.toggle() }.buttonStyle(.link)
             }
         }
     }
@@ -195,15 +227,29 @@ struct ArenaTableCard: View {
                     Text(ArenaStyle.label(e)).font(.callout.weight(e.isPlayer ? .semibold : .regular)).lineLimit(1)
                     Text(e.anonymous ? "Anonymous" : e.lab).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if e.provisional { Pill(text: "Preliminary", color: .orange) }
-                if e.anonymous { Pill(text: "Codename", color: .purple, symbol: "theatermasks.fill") }
-                if e.open { Pill(text: "Open", color: .teal) }
+                if e.provisional {
+                    Pill(text: "Preliminary", color: .orange)
+                        .help("Fewer than 10 battles — Elo moves faster and the interval is wider.")
+                }
+                if e.anonymous {
+                    Pill(text: "Codename", color: .purple, symbol: "theatermasks.fill")
+                        .help("Unreleased model tested privately under a codename.")
+                }
+                if e.open {
+                    Pill(text: "Open", color: .teal)
+                        .help("Open-weights release.")
+                }
             }
-            Text(verbatim: "\(Int(e.rating(category).rounded())) ±\(Arena.interval(e))").font(.callout.monospacedDigit())
+            Text(verbatim: "\(Int(e.rating(category).rounded())) ±\(Arena.interval(e))")
+                .font(.callout.monospacedDigit())
+                .help("Rating \(Int(e.rating(category).rounded())) with ±\(Arena.interval(e)) 95% confidence interval.")
             ArenaSparkline(values: Array(e.history.suffix(26)), tint: tint)
                 .equatable()
                 .frame(width: 110, height: 20)
-            Text(e.matches > 0 ? Fmt.pct(Double(e.wins) / Double(e.matches), decimals: 0) : "—").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Text(e.matches > 0 ? Fmt.pct(Double(e.wins) / Double(e.matches), decimals: 0) : "—")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .help("Overall win rate across \(Fmt.plural(e.matches, "battle")).")
             Text(Fmt.int(n)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
         .padding(.vertical, 1)
@@ -238,8 +284,8 @@ struct ArenaSparkline: View, Equatable {
                 Text("new").font(.caption2).foregroundStyle(.tertiary).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
         }
-        .help(values.count >= 2 ? "Weekly overall rating: \(Int(values.first!)) → \(Int(values.last!))" : "On the board less than two weeks")
-        .accessibilityLabel(values.count >= 2 ? "Rating from \(Int(values.first!)) to \(Int(values.last!))" : "New")
+        .help(values.count >= 2 ? "Weekly overall rating: \(Int(values.first!.rounded())) → \(Int(values.last!.rounded()))" : "On the board less than two weeks")
+        .accessibilityLabel(values.count >= 2 ? "Rating from \(Int(values.first!.rounded())) to \(Int(values.last!.rounded()))" : "New")
     }
 }
 
@@ -251,23 +297,33 @@ struct ArenaTopTenCard: View {
         let s = state
         Card {
             CardHeader("This week's top 10", symbol: "crown.fill",
-                       subtitle: s.arena.lastWeekly.map { "Published \($0.gameShort) · week \(s.arena.weeks)" } ?? "")
-            ForEach(s.arena.top10) { t in
-                let mv = ArenaStyle.movement(t.rank, t.prev)
-                HStack(spacing: 8) {
-                    Text("\(t.rank)").font(.callout.monospacedDigit().weight(.bold)).frame(width: 22, alignment: .trailing)
-                    HStack(spacing: 1) {
-                        if let sym = mv.symbol { Image(systemName: sym) }
-                        Text(mv.text)
+                       subtitle: s.arena.lastWeekly.map { "Published \($0.gameShort) · week \(Fmt.int(s.arena.weeks))" })
+            if s.arena.top10.isEmpty {
+                Text("No weekly rankings published yet.").font(.callout).foregroundStyle(.secondary)
+            } else {
+                ForEach(s.arena.top10) { t in
+                    let mv = ArenaStyle.movement(t.rank, t.prev)
+                    HStack(spacing: 8) {
+                        Text("\(t.rank)").font(.callout.monospacedDigit().weight(.bold)).frame(width: 22, alignment: .trailing)
+                        HStack(spacing: 1) {
+                            if let sym = mv.symbol { Image(systemName: sym).accessibilityHidden(true) }
+                            Text(mv.text)
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(mv.color)
+                        .frame(width: 32, alignment: .leading)
+                        .help(t.prev == 0 ? "New to the top 10" : (t.prev > t.rank ? "Up \(Fmt.plural(t.prev - t.rank, "place")) since last week" : (t.prev < t.rank ? "Down \(Fmt.plural(t.rank - t.prev, "place")) since last week" : "Unchanged since last week")))
+                        Circle().fill(ArenaStyle.color(t.labID, s)).frame(width: 7, height: 7).accessibilityHidden(true)
+                        Text(t.name).font(.callout.weight(t.labID == "player" ? .semibold : .regular)).lineLimit(1)
+                        Text(t.lab).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(verbatim: "\(Int(t.rating.rounded()))").font(.callout.monospacedDigit())
                     }
-                    .font(.caption2.weight(.semibold)).foregroundStyle(mv.color).frame(width: 30, alignment: .leading)
-                    Circle().fill(ArenaStyle.color(t.labID, s)).frame(width: 7, height: 7).accessibilityHidden(true)
-                    Text(t.name).font(.callout.weight(t.labID == "player" ? .semibold : .regular)).lineLimit(1)
-                    Text(t.lab).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(verbatim: "\(Int(t.rating))").font(.callout.monospacedDigit())
+                    .padding(.vertical, 1)
+                    .padding(.horizontal, 4)
+                    .background(t.labID == "player" ? ArenaStyle.color(t.labID, s).opacity(0.08) : Color.clear, in: .rect(cornerRadius: 6))
+                    .accessibilityElement(children: .combine)
                 }
-                .accessibilityElement(children: .combine)
             }
         }
     }
@@ -277,32 +333,132 @@ struct ArenaTopTenCard: View {
 struct ArenaFeedCard: View {
     let state: GameState
     @State private var mineOnly = false
+    @State private var upsetsOnly = false
+
+    private struct Highlight {
+        let label: String
+        let color: Color
+        let symbol: String
+        let detail: String
+        let celebrates: Bool
+    }
+
+    private func highlight(for m: ArenaMatch, entries: [String: ArenaEntry]) -> Highlight? {
+        guard !m.tie else { return nil }
+        let winnerID = m.aWon ? m.a : m.b
+        let loserID = m.aWon ? m.b : m.a
+        let winnerName = m.aWon ? m.aName : m.bName
+        let loserName = m.aWon ? m.bName : m.aName
+        let wShare = m.aWon ? m.shareA : (1 - m.shareA)
+        let catGap = abs(m.ratingA - m.ratingB)
+        let overallGap: Double = {
+            guard let w = entries[winnerID], let l = entries[loserID] else { return 0 }
+            return l.overall - w.overall
+        }()
+        let isSpecialist = (m.category == .coding || m.category == .math) && wShare >= 0.52 && overallGap >= 40
+        let catLower = m.category.title.lowercased()
+        if m.upset && isSpecialist && catGap >= 70 {
+            return Highlight(
+                label: "Specialist Giant-Killer",
+                color: .purple,
+                symbol: "bolt.shield.fill",
+                detail: "\(winnerName) trailed \(loserName) by \(Int(catGap.rounded())) pts in \(catLower) (and \(Int(overallGap.rounded())) pts overall) yet took \(Fmt.pct(wShare, decimals: 0)) of votes!",
+                celebrates: true
+            )
+        }
+        if m.upset && isSpecialist {
+            return Highlight(
+                label: "Specialist Upset",
+                color: .indigo,
+                symbol: "sparkles",
+                detail: "\(winnerName) trailed \(loserName) by \(Int(overallGap.rounded())) pts overall yet won \(Fmt.pct(wShare, decimals: 0)) in \(catLower).",
+                celebrates: true
+            )
+        }
+        if m.upset && catGap >= 70 {
+            return Highlight(
+                label: "Giant-Killing",
+                color: .pink,
+                symbol: "flame.fill",
+                detail: "\(winnerName) overcame a \(Int(catGap.rounded()))-pt \(catLower) rating deficit against \(loserName)!",
+                celebrates: true
+            )
+        }
+        if m.upset {
+            return Highlight(
+                label: "Upset",
+                color: .pink,
+                symbol: "exclamationmark",
+                detail: "\(winnerName) overcame a \(Int(catGap.rounded()))-pt \(catLower) rating deficit against \(loserName).",
+                celebrates: false
+            )
+        }
+        if isSpecialist {
+            return Highlight(
+                label: "Specialist Win",
+                color: .indigo,
+                symbol: "scope",
+                detail: "\(winnerName) trails \(loserName) by \(Int(overallGap.rounded())) pts overall but outscored it \(Fmt.pct(wShare, decimals: 0)) in \(catLower).",
+                celebrates: false
+            )
+        }
+        return nil
+    }
 
     var body: some View {
         let s = state
-        let feed = s.arena.feed.filter { !mineOnly || $0.aLab == "player" || $0.bLab == "player" }.prefix(14)
+        let entryByID = Dictionary(s.arena.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let items = s.arena.feed.compactMap { m -> (ArenaMatch, Highlight?)? in
+            let hl = highlight(for: m, entries: entryByID)
+            if mineOnly && m.aLab != "player" && m.bLab != "player" { return nil }
+            if upsetsOnly && hl == nil { return nil }
+            return (m, hl)
+        }
+        let feed = Array(items.prefix(14))
         Card {
-            CardHeader(title: "Latest battles", symbol: "bolt.fill", subtitle: "Each battle is a day's batch of votes between two models.") {
+            CardHeader("Latest battles", symbol: "bolt.fill", subtitle: "Each battle is a day's batch of votes between two models.")
+            HStack(spacing: 12) {
                 Toggle("Yours", isOn: $mineOnly).toggleStyle(.switch).controlSize(.mini)
+                    .help("Show only battles involving your models")
+                Toggle("Upsets & specialists", isOn: $upsetsOnly).toggleStyle(.switch).controlSize(.mini)
+                    .help("Highlight giant-killings, upsets, and specialist wins")
+                Spacer(minLength: 0)
             }
             if feed.isEmpty {
-                Text(mineOnly ? "None of your models has played yet." : "No battles yet.").font(.callout).foregroundStyle(.secondary)
+                let message: String = {
+                    if s.arena.feed.isEmpty { return "No battles yet. Ratings begin after the first day of crowd votes." }
+                    if mineOnly && upsetsOnly { return "No upsets or specialist wins involving your models in recent battles." }
+                    if mineOnly { return "None of your models has played in recent battles yet." }
+                    return "No upsets or specialist wins in the recent battle feed."
+                }()
+                Text(message).font(.callout).foregroundStyle(.secondary)
             }
-            ForEach(Array(feed)) { m in
-                VStack(alignment: .leading, spacing: 2) {
+            ForEach(feed, id: \.0.id) { m, hl in
+                let aPct = Int((m.shareA * 100).rounded())
+                let isMine = m.aLab == "player" || m.bLab == "player"
+                let bg: Color = (hl?.celebrates == true) ? (hl?.color ?? .purple).opacity(0.09) : (isMine ? Color.accentColor.opacity(0.06) : Color.clear)
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Image(systemName: m.category.symbol).font(.caption).foregroundStyle(.secondary).frame(width: 16).accessibilityLabel(m.category.title)
                         side(m.aName, lab: m.aLab, won: m.aWon && !m.tie, s)
-                        Text(verbatim: "\(Int((m.shareA * 100).rounded()))–\(100 - Int((m.shareA * 100).rounded()))").font(.caption.monospacedDigit().weight(.semibold))
+                        Text(verbatim: "\(aPct)–\(100 - aPct)").font(.caption.monospacedDigit().weight(.semibold))
                         side(m.bName, lab: m.bLab, won: !m.aWon && !m.tie, s)
                         Spacer(minLength: 0)
-                        if m.upset { Pill(text: "Upset", color: .pink, symbol: "exclamationmark") }
                     }
-                    Text("\(m.category.title) · \(Fmt.int(m.votes)) votes · \(Int(m.ratingA.rounded())) vs \(Int(m.ratingB.rounded())) · \(Leaderboard.ago(m.date, now: s.date))")
-                        .font(.caption2).foregroundStyle(.secondary).padding(.leading, 22)
+                    HStack(spacing: 6) {
+                        Text("\(m.category.title) · \(Fmt.plural(m.votes, "vote")) · \(Int(m.ratingA.rounded())) vs \(Int(m.ratingB.rounded())) · \(Leaderboard.ago(m.date, now: s.date))")
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let hl {
+                            Pill(text: hl.label, color: hl.color, symbol: hl.symbol)
+                                .help(hl.detail)
+                        }
+                    }
+                    .padding(.leading, 22)
                 }
-                .padding(.vertical, 2)
-                .background((m.aLab == "player" || m.bLab == "player") ? Color.accentColor.opacity(0.06) : Color.clear, in: .rect(cornerRadius: 6))
+                .padding(.vertical, 4)
+                .padding(.horizontal, 4)
+                .background(bg, in: .rect(cornerRadius: 6))
                 .accessibilityElement(children: .combine)
             }
         }
@@ -311,7 +467,7 @@ struct ArenaFeedCard: View {
     private func side(_ name: String, lab: String, won: Bool, _ s: GameState) -> some View {
         HStack(spacing: 4) {
             Circle().fill(ArenaStyle.color(lab, s)).frame(width: 6, height: 6).accessibilityHidden(true)
-            Text(name).font(.caption.weight(won ? .bold : .regular)).foregroundStyle(won ? .primary : .secondary).lineLimit(1)
+            Text(name).font(.caption.weight(won ? .bold : .regular)).foregroundStyle(won ? Color.primary : Color.secondary).lineLimit(1)
         }
     }
 }
@@ -337,7 +493,7 @@ struct ArenaAnonymousCard: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(m.name).font(.callout.weight(.semibold))
                         if let e {
-                            Text("Playing as “\(e.codename)” · #\(s.arena.ranks[e.id].map(String.init) ?? "–") overall · \(Int(e.overall.rounded())) ±\(Arena.interval(e)) after \(e.matches) battles\(e.leaked ? " · testers suspect it's yours" : "")")
+                            Text("Playing as “\(e.codename)” · #\(s.arena.ranks[e.id].map(String.init) ?? "–") overall · \(Int(e.overall.rounded())) ±\(Arena.interval(e)) after \(Fmt.plural(e.matches, "battle"))\(e.leaked ? " · testers suspect it's yours" : "")")
                                 .font(.caption).foregroundStyle(.secondary)
                         } else {
                             Text("Capability \(Int(BenchmarkCatalog.capability(Leaderboard.profile(m)).rounded())) · static Elo estimate \(Int(Leaderboard.playerArena(m).rounded()))")
@@ -347,9 +503,13 @@ struct ArenaAnonymousCard: View {
                     Spacer()
                     if e != nil {
                         Button("Withdraw") { store.act("\(m.name) withdrawn from the arena.") { $0.arenaWithdraw(m.id) } }
+                            .help("Remove \(m.name) from anonymous testing.")
                     } else {
                         Button("Test anonymously") { store.act { $0.arenaTestAnonymously(m.id) } }
                             .disabled(testing.count >= Arena.maxAnonymous)
+                            .help(testing.count >= Arena.maxAnonymous
+                                  ? "Maximum of \(Arena.maxAnonymous) anonymous tests active. Withdraw one first."
+                                  : "Enter \(m.name) under a codename to measure its real crowd Elo before launch.")
                     }
                 }
             }
@@ -370,6 +530,7 @@ struct ArenaHowCard: View {
                 Label("A battle is a batch of votes. The stronger model usually wins, but the vote count and the day's prompts add luck, so upsets happen. Ratings move Elo-style: new models move fast and show a wide interval until about ten battles in.", systemImage: "dice")
                 Label("Ratings are re-anchored weekly, so the scale stays comparable. The leaderboard's Elo column shows these live ratings.", systemImage: "arrow.left.and.right")
                 Label("Where your models rank sways buyers: #1 adds 6% to your brand's pull on your API and chat app, the top 3 4%, the top 10 2%; below #20 a model looks dated (−2%). #1 also nudges your brand up every week.", systemImage: "megaphone")
+                Label("Taking #1 unlocks an optional board goal: hold the top spot on 6 of 10 weekly tables for a cash tranche, +6 board confidence, and +1 Culture Point.", systemImage: "target")
                 Label("Categories open as the real ones did: writing, coding and math from the start, vision battles from mid-2024, agent (WebDev) battles from late 2024.", systemImage: "calendar")
             }
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

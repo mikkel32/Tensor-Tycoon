@@ -51,7 +51,13 @@ struct PublicProgramView: View {
                         HStack {
                             Text("\(Int(p.oversight))/100").font(.title2.weight(.bold).monospacedDigit())
                             Spacer()
-                            if p.probation { Pill(text: "Probation", color: .red) } else { Pill(text: "Active oversight", color: .green) }
+                            if p.probation {
+                                Pill(text: "Probation", color: .red)
+                                    .help("Quarterly budget releases are reduced while oversight stays below recovery thresholds.")
+                            } else {
+                                Pill(text: "Active oversight", color: .green)
+                                    .help("Oversight is healthy. Reviews begin if confidence drops below 45.")
+                            }
                         }
                         Meter(value: p.oversight / 100, tint: p.oversight >= 60 ? .green : p.oversight >= 35 ? .orange : .red, height: 9)
                         Text("Safety, delivery streaks, cash, public trust and transparency move confidence. Reviews begin below 45.")
@@ -67,11 +73,21 @@ struct PublicProgramView: View {
                     }
                     Card {
                         CardHeader("Programme actions", symbol: "slider.horizontal.3")
+                        let reportCost = max(250_000, PublicProgram.authorisedBudget(s) * 0.002)
+                        let nextReport = p.lastTransparency.map { GameCalendar.addDays($0, 60) }
+                        let onCooldown = nextReport.map { $0 > s.date } ?? false
+                        let reportReason: String? = onCooldown
+                            ? "Available after \(nextReport!.gameShort) (60-day cooldown)."
+                            : (s.cash < reportCost ? "Costs \(Fmt.money(reportCost)); you have \(Fmt.money(s.cash))." : nil)
                         Button("Publish transparency report", systemImage: "doc.text.magnifyingglass") {
                             store.act("Transparency report published") { $0.publishPublicTransparency() }
                         }
                         .buttonStyle(.borderedProminent)
-                        .help("Every 60 days. Costs programme funds; improves oversight and public trust.")
+                        .disabled(reportReason != nil)
+                        .help(reportReason ?? "Costs \(Fmt.money(reportCost)). Every 60 days; gives +5 oversight, +2 public trust and +1 researcher standing.")
+                        if let reportReason {
+                            Text(reportReason).font(.caption2).foregroundStyle(.secondary)
+                        }
                         Button("Ask for funding", systemImage: "hand.raised.fill") { store.open(.publicFunding) }
                             .help("On Funding & Commissions: money, GPUs or power, granted at once with tasks attached.")
                         Button("Agency orders", systemImage: "building.2.fill") { store.open(.publicFunding) }
@@ -87,12 +103,17 @@ struct PublicProgramView: View {
                     }
                     let active = p.missions.filter { $0.status == .active }
                     if active.isEmpty { Text("New missions will be issued on the next simulation day.").foregroundStyle(.secondary) }
+                    let nextReroll = p.lastReroll.map { GameCalendar.addDays($0, 45) }
+                    let rerollWait = nextReroll.map { $0 > s.date } ?? false
+                    let rerollReason: String? = rerollWait
+                        ? "Renegotiate available after \(nextReroll!.gameShort) (45-day cooldown)."
+                        : (p.oversight < 12 ? "Requires at least 12 oversight confidence." : nil)
                     ForEach(active) { mission in
                         let measured = PublicProgram.measure(mission, s)
                         let days = GameCalendar.daysBetween(s.date, mission.due)
                         VStack(alignment: .leading, spacing: 7) {
                             HStack(alignment: .top) {
-                                Image(systemName: mission.kind.symbol).font(.title3).foregroundStyle(.purple).frame(width: 28)
+                                Image(systemName: mission.kind.symbol).font(.title3).foregroundStyle(.purple).frame(width: 28).accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(mission.title).font(.callout.weight(.semibold))
                                     Text(mission.detail).font(.caption).foregroundStyle(.secondary)
@@ -100,15 +121,18 @@ struct PublicProgramView: View {
                                 Spacer()
                                 VStack(alignment: .trailing, spacing: 3) {
                                     Text(Fmt.money(mission.reward)).font(.callout.monospacedDigit().weight(.semibold)).foregroundStyle(.green)
-                                    Text(days >= 0 ? "\(days) days left · due \(mission.due.gameShort)" : "Overdue")
-                                        .font(.caption2).foregroundStyle(days < 30 ? .orange : .secondary)
+                                    Text(days >= 0 ? "\(Fmt.plural(days, "day")) left · due \(mission.due.gameShort)" : "Overdue")
+                                        .font(.caption2).foregroundStyle(days < 30 ? Color.orange : Color.secondary)
                                 }
                             }
                             HStack {
                                 Meter(value: measured.progress, tint: measured.progress >= 0.75 ? .green : .purple, height: 8)
                                 Text("\(Fmt.trim(max(0, measured.value), 1)) / \(Fmt.trim(mission.target, 1))")
                                     .font(.caption.monospacedDigit()).frame(width: 90, alignment: .trailing)
-                                Button("Renegotiate") { renegotiating = mission }.buttonStyle(.link).font(.caption)
+                                Button("Renegotiate") { renegotiating = mission }
+                                    .buttonStyle(.link).font(.caption)
+                                    .disabled(rerollReason != nil)
+                                    .help(rerollReason ?? "Replace this mission for −3 oversight (45-day cooldown).")
                             }
                         }
                         .padding(11)
@@ -122,18 +146,20 @@ struct PublicProgramView: View {
                         ForEach(1...4, id: \.self) { level in
                             VStack(alignment: .leading, spacing: 5) {
                                 Label("Level \(level)", systemImage: level <= p.level ? "checkmark.seal.fill" : "circle")
-                                    .font(.caption.weight(.semibold)).foregroundStyle(level <= p.level ? .green : .secondary)
+                                    .font(.caption.weight(.semibold)).foregroundStyle(level <= p.level ? Color.green : Color.secondary)
                                 Text(PublicProgram.levelNames[level]).font(.callout.weight(.semibold))
                                 if level == 1 {
                                     Text("Founding pilot").font(.caption2).foregroundStyle(.secondary)
                                 } else {
-                                    Text("\(PublicProgram.promotionThresholds[level - 1]) missions · oversight \([0, 0, 55, 60, 65][level])+ · safety \([0, 0, 50, 55, 60][level])+")
+                                    Text("\(Fmt.plural(PublicProgram.promotionThresholds[level - 1], "mission")) · oversight \([0, 0, 55, 60, 65][level])+ · safety \([0, 0, 50, 55, 60][level])+")
                                         .font(.caption2).foregroundStyle(.secondary)
                                 }
                                 Text("Budget ×\(Fmt.trim(PublicProgram.budgetMultipliers[level - 1], 2))").font(.caption2).foregroundStyle(.tertiary)
                             }
                             .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                             .background(level == p.level ? Color.purple.opacity(0.12) : Color.clear, in: .rect(cornerRadius: 9))
+                            .accessibilityElement(children: .combine)
+                            .help(level <= p.level ? "Unlocked programme tier." : "Reach these mission, oversight and safety thresholds to earn promotion.")
                         }
                     }
                 }
@@ -145,7 +171,8 @@ struct PublicProgramView: View {
                         ForEach(closed.prefix(8)) { mission in
                             HStack {
                                 Image(systemName: mission.status == .completed ? "checkmark.circle.fill" : mission.status == .failed ? "xmark.octagon.fill" : "arrow.triangle.2.circlepath")
-                                    .foregroundStyle(mission.status == .completed ? .green : mission.status == .failed ? .red : .secondary)
+                                    .foregroundStyle(mission.status == .completed ? Color.green : (mission.status == .failed ? Color.red : Color.secondary))
+                                    .accessibilityLabel(mission.status == .completed ? "Delivered" : (mission.status == .failed ? "Missed" : "Replaced"))
                                 Text(mission.title).font(.callout)
                                 Spacer()
                                 Text(mission.status == .completed ? "Delivered" : mission.status == .failed ? "Missed" : "Replaced")
@@ -161,12 +188,17 @@ struct PublicProgramView: View {
                         if p.history.count > 10 {
                             Button(auditLimit >= p.history.count ? "Show fewer" : "Show all") { auditLimit = auditLimit >= p.history.count ? 10 : p.history.count }
                                 .buttonStyle(.link)
+                                .help(auditLimit >= p.history.count ? "Show the 10 most recent entries." : "Expand all \(Fmt.plural(p.history.count, "entry", "entries")).")
                         }
+                    }
+                    if p.history.isEmpty {
+                        Text("No programme events recorded yet.").font(.caption).foregroundStyle(.secondary)
                     }
                     ForEach(p.history.prefix(auditLimit)) { record in
                         HStack(alignment: .top) {
                             Image(systemName: record.good == true ? "checkmark.circle.fill" : record.good == false ? "exclamationmark.circle.fill" : "circle")
-                                .foregroundStyle(record.good == true ? .green : record.good == false ? .orange : .secondary)
+                                .foregroundStyle(record.good == true ? Color.green : (record.good == false ? Color.orange : Color.secondary))
+                                .accessibilityHidden(true)
                             Text(record.text).font(.caption)
                             Spacer()
                             Text(record.date.gameShort).font(.caption2).foregroundStyle(.tertiary)
@@ -206,7 +238,7 @@ private struct HowItWorksCard: View {
                 step(3, "hand.raised.fill", .green, "Ask for more",
                      "Funding, GPUs or a bigger facility, granted on the spot with tasks attached. \(GovRequests.open(s).count)/\(GovRequests.maxOpen) requests open.", ("Ask the government", .publicFunding))
                 step(4, "building.2.fill", .orange, "Build for agencies",
-                     Commissions.open(s).isEmpty && Commissions.active(s).isEmpty ? "Ministries order models made for them; the first order arrives soon." : "\(Commissions.open(s).count) waiting, \(Commissions.active(s).count) being built.", ("Agency orders", .publicFunding))
+                     Commissions.open(s).isEmpty && Commissions.active(s).isEmpty ? "Ministries order models made for them; the first order arrives soon." : "\(Fmt.plural(Commissions.open(s).count, "order")) waiting, \(Commissions.active(s).count) being built.", ("Agency orders", .publicFunding))
             }
         }
     }

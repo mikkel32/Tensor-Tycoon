@@ -273,15 +273,16 @@ private struct MapKPIs: View {
     var body: some View {
         let f = snap.footprint
         let runs = snap.pins.filter { $0.kind == .rivalRun }.count
+        let revRegions = snap.flows.filter { $0.id.hasPrefix("rev:") }.count
         KPIRow(minWidth: 180) {
-            StatTile(title: "Compute online", value: Fmt.watts(f.onlineMW * 1e6), detail: "\(f.sites) site\(f.sites == 1 ? "" : "s") at \(f.locations) location\(f.locations == 1 ? "" : "s")",
+            StatTile(title: "Compute online", value: Fmt.watts(f.onlineMW * 1e6), detail: "\(Fmt.plural(f.sites, "site")) at \(Fmt.plural(f.locations, "location"))",
                      symbol: "bolt.fill", tint: MapPalette.mine)
-            StatTile(title: "Being built", value: Fmt.watts(f.buildingMW * 1e6), detail: f.chipsEnRoute > 0 ? "\(Fmt.int(f.chipsEnRoute)) chips on the way" : "No chips on the way",
+            StatTile(title: "Being built", value: Fmt.watts(f.buildingMW * 1e6), detail: f.chipsEnRoute > 0 ? "\(Fmt.plural(f.chipsEnRoute, "chip")) on the way" : "No chips on the way",
                      symbol: "hammer.fill", tint: MapPalette.building)
-            StatTile(title: "Continents", value: "\(f.continents.count)", detail: f.continents.joined(separator: ", "), symbol: "globe.americas.fill", tint: .teal)
-            StatTile(title: "Revenue last month", value: Fmt.money(f.revenueMonth), detail: "Booked from \(snap.flows.filter { $0.id.hasPrefix("rev:") }.count) regions (estimate)",
+            StatTile(title: "Continents", value: "\(f.continents.count)", detail: f.continents.isEmpty ? "—" : f.continents.joined(separator: ", "), symbol: "globe.americas.fill", tint: .teal)
+            StatTile(title: "Revenue last month", value: Fmt.money(f.revenueMonth), detail: revRegions > 0 ? "Booked from \(Fmt.plural(revRegions, "region")) (estimate)" : "No booked revenue yet",
                      symbol: "dollarsign.circle.fill", tint: MapPalette.money)
-            StatTile(title: "Rivals on the map", value: "\(f.rivalsTracked)", detail: runs > 0 ? "\(runs) training run\(runs == 1 ? "" : "s") located" : "No runs located yet",
+            StatTile(title: "Rivals on the map", value: "\(f.rivalsTracked)", detail: runs > 0 ? "\(Fmt.plural(runs, "training run")) located" : "No runs located yet",
                      symbol: "binoculars.fill", tint: .orange)
         }
     }
@@ -305,14 +306,17 @@ private struct MapToolbar: View {
                 MapChip(title: l.title, symbol: l.symbol, count: counts[l] ?? 0, on: layers.contains(l)) {
                     if layers.contains(l) { layers.remove(l) } else { layers.insert(l) }
                 }
+                .help(layers.contains(l) ? "Hide \(l.title.lowercased()) pins and flows" : "Show \(l.title.lowercased()) pins and flows")
             }
             Divider().frame(height: 18)
             MapChip(title: "Flows", symbol: "arrow.triangle.swap", count: nil, on: flows) { flows.toggle() }
+                .help(flows ? "Hide animated chip, power and money flows" : "Show animated chip, power and money flows")
             MapChip(title: "Export controls", symbol: "shippingbox.and.arrow.backward.fill", count: nil, on: zones) { zones.toggle() }
+                .help(zones ? "Hide export-control tints, arrows and zone labels" : "Show export-control tints, arrows and zone labels")
             Spacer(minLength: 8)
             Menu {
                 ForEach(MapCamera.presets, id: \.name) { p in
-                    Button(p.name) { withAnimation(.smooth(duration: 0.8)) { camera = p.camera } }
+                    Button(p.name == "World" ? "World (reset zoom & pan)" : p.name) { withAnimation(.smooth(duration: 0.8)) { camera = p.camera } }
                 }
                 Divider()
                 Button("Fit everything shown", action: fit)
@@ -321,11 +325,13 @@ private struct MapToolbar: View {
             }
             .menuStyle(.button)
             .fixedSize()
+            .help("Jump to a region, fit visible pins, or reset zoom and pan")
             Button(action: replay) {
                 Label(replaying ? "Replaying…" : "Replay", systemImage: "play.fill")
             }
             .disabled(replaying)
             .help("Watch your lab and the industry grow from the day you started")
+            .accessibilityLabel(replaying ? "Replaying lab history" : "Replay lab history")
         }
         .controlSize(.small)
     }
@@ -356,6 +362,7 @@ private struct MapChip: View {
             .overlay(Capsule().strokeBorder(on ? Color.clear : Theme.hairline, lineWidth: 0.5))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(count.map { $0 > 0 ? "\(title), \(Fmt.plural($0, "pin"))" : title } ?? title)
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
@@ -465,14 +472,21 @@ private struct MapStage: View, Animatable {
             }
             // Labels above every pin, so a neighbour never covers one.
             ForEach(labeled, id: \.pin.id) { item in
-                Text(item.pin.kind == .hq ? "\(item.pin.title) HQ" : item.pin.title)
+                let labelText = item.pin.kind == .hq ? "\(item.pin.title) HQ" : item.pin.title
+                let halfW: CGFloat = min(size.width * 0.45, max(32, CGFloat(labelText.count) * 3.1 + 10))
+                let lx: CGFloat = min(max(halfW, item.at.x), max(halfW, size.width - halfW))
+                let belowY: CGFloat = item.at.y + CGFloat(item.radius) + 11
+                let aboveY: CGFloat = item.at.y - CGFloat(item.radius) - 11
+                let ly: CGFloat = belowY + 10 > size.height ? max(12, aboveY) : max(12, belowY)
+                Text(labelText)
                     .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.primary)
                     .lineLimit(1)
                     .fixedSize()
                     .padding(.horizontal, 5).padding(.vertical, 1.5)
-                    .background(dark ? Color.black.opacity(0.76) : Color.white.opacity(0.88), in: .capsule)
-                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
-                    .position(x: item.at.x, y: item.at.y + item.radius + 11)
+                    .background(dark ? Color.black.opacity(0.82) : Color.white.opacity(0.92), in: .capsule)
+                    .overlay(Capsule().strokeBorder(item.pin.id == "foundry:euro_fab" ? MapPalette.supply.opacity(0.55) : Color.primary.opacity(0.14), lineWidth: item.pin.id == "foundry:euro_fab" ? 0.9 : 0.5))
+                    .position(x: lx, y: ly)
                     .allowsHitTesting(false)
             }
             if zones { MapZoneLabels(zones: snap.zones, proj: proj) }
@@ -489,6 +503,7 @@ private struct MapStage: View, Animatable {
         .onTapGesture { selected = nil }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("World map")
+        .accessibilityHint("Drag to pan when zoomed in, pinch or double-click to zoom, or click a pin for details")
     }
 
     private var visiblePins: [MapPin] {
@@ -524,7 +539,7 @@ private struct MapStage: View, Animatable {
         case .hq: return true
         case .campus: return p.size >= 50 || zoom >= 2.2
         case .rival: return zoom >= 1.8
-        case .foundry: return p.active && zoom >= 2.4
+        case .foundry: return (p.active && zoom >= 2.4) || (p.id == "foundry:euro_fab" && zoom >= 2.6)
         case .rivalRun, .fab, .alienFab: return zoom >= 2.4
         default: return zoom >= 4
         }
@@ -824,7 +839,7 @@ private struct MapPinView: View {
             .frame(width: d + 6, height: d + 6)
             .contentShape(Circle())
             .scaleEffect((hover || isSel ? 1.18 : 1) * pop)
-            .opacity(pin.active ? 1 : 0.55)
+            .opacity(pin.active ? 1 : (pin.id == "foundry:euro_fab" ? 0.8 : 0.55))
         }
         .buttonStyle(.plain)
         .onHover { h in withAnimation(.snappy(duration: 0.15)) { hover = h } }
@@ -890,8 +905,14 @@ private struct MapPinDetail: View {
             HStack(spacing: 6) {
                 Pill(text: pin.kind.label, color: MapPalette.color(pin.tone))
                 if pin.building { Pill(text: "Building", color: MapPalette.building, symbol: "hammer.fill") }
-                if isNew { Pill(text: "New since your last look", color: .red, symbol: "sparkles") }
-                if !pin.active && pin.layer != .yours { Pill(text: "Not working with you", color: .secondary) }
+                if isNew {
+                    Pill(text: "New", color: .red, symbol: "sparkles")
+                        .help("New since you last opened the map")
+                }
+                if !pin.active && pin.layer != .yours {
+                    Pill(text: "Inactive", color: .secondary)
+                        .help("You don't currently have a contract or active programme here")
+                }
             }
             if !pin.lines.isEmpty {
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 4) {
@@ -932,19 +953,44 @@ private struct MapZoneLabels: View {
     let proj: MapProjection
 
     var body: some View {
-        let visibleZones = zones.filter { $0.level >= 40 || !$0.targets.isEmpty }
-        ForEach(visibleZones) { z in
+        let placed: [(zone: MapZone, text: String, at: CGPoint)] = zones.compactMap { z in
+            guard z.level >= 40 || !z.targets.isEmpty else { return nil }
+            let raw = proj.point(WorldMapGeo.anchor(z.region).offset(0, 4))
+            guard proj.size.width > 1, proj.size.height > 1,
+                  raw.x >= -20, raw.x <= proj.size.width + 20,
+                  raw.y >= -14, raw.y <= proj.size.height + 14 else { return nil }
+            let text = "\(z.region.short) \(Int(z.level.rounded()))"
+            let halfW: CGFloat = min(proj.size.width * 0.4, max(32, CGFloat(text.count) * 3.5 + 16))
+            var x: CGFloat = min(max(halfW, raw.x), max(halfW, proj.size.width - halfW))
+            var y: CGFloat = min(max(16, raw.y), max(16, proj.size.height - 16))
+            // Keep clear of the top-right zoom controls.
+            if x > proj.size.width - 48 - halfW && y < 106 {
+                if proj.size.height > 140 {
+                    y = 112
+                } else {
+                    x = max(halfW, proj.size.width - 52 - halfW)
+                }
+            }
+            return (z, text, CGPoint(x: x, y: y))
+        }
+        ForEach(placed, id: \.zone.id) { item in
+            let z = item.zone
+            let tint: Color = z.hitsYou ? Color.red : (z.targets.isEmpty ? Color.secondary : Color.orange)
             HStack(spacing: 4) {
                 Image(systemName: z.hitsYou ? "exclamationmark.triangle.fill" : "shippingbox.and.arrow.backward.fill")
-                Text("\(z.region.short) \(Int(z.level.rounded()))")
+                Text(item.text)
             }
             .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(z.hitsYou ? Color.red : (z.targets.isEmpty ? Color.secondary : Color.orange))
+            .lineLimit(1)
+            .fixedSize()
+            .foregroundStyle(tint)
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(Color(nsColor: .windowBackgroundColor).opacity(0.84), in: .capsule)
-            .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.5))
-            .position(proj.point(WorldMapGeo.anchor(z.region).offset(0, 4)))
+            .background(Color(nsColor: .windowBackgroundColor).opacity(0.92), in: .capsule)
+            .overlay(Capsule().strokeBorder(tint.opacity(0.45), lineWidth: 0.7))
+            .position(item.at)
             .allowsHitTesting(false)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(z.region.title) export controls level \(Int(z.level.rounded()))\(z.hitsYou ? ", hits you" : "")")
         }
     }
 }
@@ -969,23 +1015,38 @@ private struct MapReplayBadge: View {
 private struct MapZoomControls: View {
     @Binding var camera: MapCamera
 
+    private var isDefault: Bool {
+        abs(camera.zoom - MapCamera.world.zoom) < 0.01
+            && abs(camera.center.lon - MapCamera.world.center.lon) < 0.1
+            && abs(camera.center.lat - MapCamera.world.center.lat) < 0.1
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            button("plus") { camera = MapCamera(zoom: camera.zoom * 1.6, center: camera.center).clamped() }
+            button("plus", label: "Zoom in", help: "Zoom in on the map", disabled: camera.zoom >= 7.99) {
+                camera = MapCamera(zoom: camera.zoom * 1.6, center: camera.center).clamped()
+            }
             Divider().frame(width: 26)
-            button("minus") { camera = MapCamera(zoom: camera.zoom / 1.6, center: camera.center).clamped() }
+            button("minus", label: "Zoom out", help: "Zoom out on the map", disabled: camera.zoom <= 1.01) {
+                camera = MapCamera(zoom: camera.zoom / 1.6, center: camera.center).clamped()
+            }
             Divider().frame(width: 26)
-            button("globe") { camera = .world }
+            button("globe", label: "Reset zoom and pan", help: isDefault ? "Already showing the whole world map" : "Reset zoom and pan to the whole world map", disabled: isDefault) {
+                camera = .world
+            }
         }
-        .background(Color(nsColor: .windowBackgroundColor).opacity(0.88), in: .rect(cornerRadius: Theme.Radius.control))
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.9), in: .rect(cornerRadius: Theme.Radius.control))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(Theme.hairline, lineWidth: 0.5))
     }
 
-    private func button(_ symbol: String, _ action: @escaping () -> Void) -> some View {
+    private func button(_ symbol: String, label: String, help: String, disabled: Bool, _ action: @escaping () -> Void) -> some View {
         Button { withAnimation(.smooth(duration: 0.45)) { action() } } label: {
             Image(systemName: symbol).font(.caption.weight(.bold)).frame(width: 28, height: 26).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
+        .help(help)
+        .accessibilityLabel(label)
     }
 }
 
@@ -999,27 +1060,34 @@ private struct MapLegend: View {
 
     var body: some View {
         let kinds = Set(snap.flows.filter { layers.contains($0.layer) }.map(\.kind))
-        HStack(spacing: 14) {
-            if layers.contains(.yours) {
-                LegendItem(color: MapPalette.mine, label: "Your sites (size = MW)")
-                LegendItem(color: MapPalette.building, label: "Building")
-                LegendItem(color: MapPalette.power, label: "Power deals")
+        let hasAlien = snap.pins.contains { $0.kind == .alienFab }
+        VStack(alignment: .leading, spacing: 6) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 155, maximum: 240), spacing: 10, alignment: .leading)], alignment: .leading, spacing: 6) {
+                if layers.contains(.yours) {
+                    LegendItem(color: MapPalette.mine, label: "Your sites (size = MW)")
+                    LegendItem(color: MapPalette.building, label: "Building")
+                    LegendItem(color: MapPalette.power, label: "Power deals")
+                    if hasAlien { LegendItem(color: MapPalette.alien, label: "Alien fab") }
+                }
+                if layers.contains(.supply) { LegendItem(color: MapPalette.supply, label: "Foundries & suppliers (□)") }
+                if layers.contains(.government) { LegendItem(color: MapPalette.government, label: "Agencies") }
+                if layers.contains(.rivals) { LegendItem(color: .orange, label: "Rivals (□ lab, ◇ run)") }
+                if flows {
+                    if kinds.contains(.chips) { LegendItem(color: MapPalette.mine, label: "Chip shipments", dashed: true) }
+                    if kinds.contains(.power) { LegendItem(color: MapPalette.power, label: "Power flow", dashed: true) }
+                    if kinds.contains(.moneyIn) { LegendItem(color: MapPalette.money, label: "Money in", dashed: true) }
+                    if kinds.contains(.moneyOut) { LegendItem(color: MapPalette.cost, label: "Money out", dashed: true) }
+                }
+                if zones {
+                    LegendItem(color: .orange, label: "Export controls (40+)")
+                    LegendItem(color: .red, label: "Targeted by controls")
+                }
             }
-            if layers.contains(.supply) { LegendItem(color: MapPalette.supply, label: "Chipmakers") }
-            if layers.contains(.government) { LegendItem(color: MapPalette.government, label: "Agencies") }
-            if layers.contains(.rivals) { LegendItem(color: .orange, label: "Rivals (◇ = training run)") }
-            if flows {
-                if kinds.contains(.chips) { LegendItem(color: MapPalette.mine, label: "Chips", dashed: true) }
-                if kinds.contains(.moneyIn) { LegendItem(color: MapPalette.money, label: "Money in", dashed: true) }
-                if kinds.contains(.moneyOut) { LegendItem(color: MapPalette.cost, label: "Money out", dashed: true) }
-            }
-            if zones { LegendItem(color: .red, label: "Targeted by export controls") }
-            Spacer(minLength: 0)
             if snap.footprint.unplaced > 0 {
-                Text("\(snap.footprint.unplaced) site\(snap.footprint.unplaced == 1 ? "" : "s") at places the map doesn't know").font(.caption2).foregroundStyle(.secondary)
+                Text("\(Fmt.plural(snap.footprint.unplaced, "site")) at unmapped locations").font(.caption2).foregroundStyle(.secondary)
             }
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color.secondary)
     }
 }
 
@@ -1038,7 +1106,7 @@ private struct MapExposureCard: View {
                 ForEach(snap.exposure) { e in
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: e.symbol)
-                            .foregroundStyle(e.good.map { $0 ? Theme.good : Theme.warning } ?? .secondary)
+                            .foregroundStyle(e.good == true ? Theme.good : (e.good == false ? Theme.warning : Color.secondary))
                             .frame(width: 20)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(e.title).font(.callout.weight(.semibold))
@@ -1075,13 +1143,15 @@ private struct MapZonesCard: View {
                             if !z.stance.isEmpty { Text(z.stance).font(.caption).foregroundStyle(.secondary) }
                             Text("\(Int(z.level.rounded()))").font(.callout.weight(.semibold).monospacedDigit())
                         }
-                        Meter(value: z.level / 100, tint: z.hitsYou ? .red : (z.targets.isEmpty ? .secondary : .orange), height: 5)
+                        Meter(value: z.level / 100, tint: z.hitsYou ? Color.red : (z.targets.isEmpty ? Color.secondary : Color.orange), height: 5)
                         Text(z.targets.isEmpty ? z.aim : "\(z.aim) → \(z.targets.map(\.short).joined(separator: ", "))")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help("Focus the map on \(z.region.title) and show export controls")
+                .accessibilityLabel("\(z.region.title) export controls, level \(Int(z.level.rounded()))\(z.hitsYou ? ", hits you" : "")")
                 }
             }
         }
@@ -1106,7 +1176,7 @@ private struct MapExpansionCard: View {
             if log.isEmpty {
                 Text("New campuses, offices and fabs appear here at the month end after they open.").font(.caption).foregroundStyle(.secondary)
             } else if log.count > 10 {
-                Text("and \(log.count - 10) earlier").font(.caption).foregroundStyle(.secondary)
+                Text("and \(Fmt.plural(log.count - 10, "earlier milestone"))").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -1132,6 +1202,7 @@ private struct MapExpansionCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help("Focus the map here")
     }
 }
 
@@ -1165,6 +1236,7 @@ private struct MapPlacesCard: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .help("Show and focus \(p.title) on the map")
                 }
             }
             if !others.isEmpty {
@@ -1181,6 +1253,7 @@ private struct MapPlacesCard: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .help("Show and focus \(p.title) on the map")
                     }
                 }
             }

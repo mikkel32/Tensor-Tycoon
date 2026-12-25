@@ -99,11 +99,11 @@ private struct WorldStandingRow: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: who.symbol).foregroundStyle(WorldTint.standing(value)).frame(width: 18)
-                Text("\(who.title)").font(.callout.weight(.semibold))
+                Text(who.title).font(.callout.weight(.semibold))
                 Text(who.measure).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if let d = WorldTrend.standing(s.world.history, index, now: value), abs(d) >= 1 {
-                    Text("\(d >= 0 ? "+" : "−")\(Int(abs(d).rounded())) in 3 months").font(.caption).foregroundStyle(d >= 0 ? .green : .red)
+                    Text("\(d >= 0 ? "+" : "−")\(Int(abs(d).rounded())) in 3 months").font(.caption).foregroundStyle(d >= 0 ? Color.green : Color.red)
                 }
                 Text("\(Int(value.rounded()))").font(.title3.weight(.semibold).monospacedDigit())
                 Pill(text: World.standingLabel(value), color: WorldTint.standing(value))
@@ -137,9 +137,9 @@ private struct WorldNoteLine: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(note.date.gameShort).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary).frame(width: 82, alignment: .leading)
-            Text(note.text).font(.caption).lineLimit(1)
+            Text(note.text).font(.caption).lineLimit(1).help(note.text)
             Spacer(minLength: 4)
-            Text(amount).font(.caption.monospacedDigit()).foregroundStyle(total >= 0 ? .green : .red)
+            Text(amount).font(.caption.monospacedDigit()).foregroundStyle(total >= 0 ? Color.green : Color.red)
         }
     }
 
@@ -177,7 +177,7 @@ private struct WorldRegulationCard: View {
             ForEach(Region.allCases) { r in
                 WorldRegionRow(state: state, region: r, before: past.flatMap { $0.strictness.indices.contains(r.index) ? $0.strictness[r.index] : nil })
             }
-            Text("Each region follows its real course to 2026. Fear of AI and a sour public tighten the rules; in the US, the laws that pass and the industry's lobbying move them too. Strict rules slow adoption in healthcare, finance and government. Low standing makes regulators more likely to come after you when something goes wrong.")
+            Text("Each region follows its real course through late 2026. Fear of AI and a sour public tighten the rules; in the US, the laws that pass and the industry's lobbying move them too. Strict rules slow adoption in healthcare, finance and government. Low standing makes regulators more likely to come after you when something goes wrong.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -200,14 +200,14 @@ private struct WorldRegionRow: View {
                 Text("\(Int(v.rounded())) · \(World.strictnessLabel(v))").font(.caption.monospacedDigit())
             }
             .frame(width: 250, alignment: .leading)
-            Text(change(v)).font(.caption.monospacedDigit()).foregroundStyle(v - (before ?? v) >= 1 ? .orange : .secondary).frame(width: 64, alignment: .leading)
+            Text(change(v)).font(.caption.monospacedDigit()).foregroundStyle(v - (before ?? v) >= 1 ? Color.orange : Color.secondary).frame(width: 64, alignment: .leading)
             Spacer()
             HStack(spacing: 6) {
                 Meter(value: g / 100, tint: WorldTint.standing(g), height: 6).frame(width: 60)
                 Text("\(Int(g.rounded())) · \(World.standingLabel(g))").font(.caption.monospacedDigit())
             }
             .frame(width: 170, alignment: .leading)
-            .help("Heading toward \(Int(t.value.rounded())): " + t.parts.map { "\($0.label) \($0.value >= 0 ? "+" : "−")\(Fmt.trim(abs($0.value), 0))" }.joined(separator: ", "))
+            .help(t.parts.isEmpty ? "Heading toward \(Int(t.value.rounded()))" : "Heading toward \(Int(t.value.rounded())): " + t.parts.map { "\($0.label) \($0.value >= 0 ? "+" : "−")\(Fmt.trim(abs($0.value), 0))" }.joined(separator: ", "))
         }
     }
 
@@ -244,7 +244,7 @@ private struct WorldJobsCard: View {
         let w = state.world
         let share = Stakeholders.automationShare(state)
         Card {
-            CardHeader("Jobs", symbol: "person.2.badge.gearshape.fill", subtitle: "Workers whose jobs AI can reach: about \(Int(Sector.totalWorkforce / 1_000)) billion worldwide")
+            CardHeader("Jobs", symbol: "person.2.badge.gearshape.fill", subtitle: "Workers whose jobs AI can reach: about \(Sector.totalWorkforce >= 1_000 ? "\(Fmt.trim(Sector.totalWorkforce / 1_000, 1)) billion" : "\(Fmt.int(Int(Sector.totalWorkforce.rounded()))) million") worldwide")
             HStack(spacing: 10) {
                 WorldJobFigure(label: "Work done by AI", value: Fmt.pct(w.tasks, decimals: 1))
                 WorldJobFigure(label: "Jobs lost to AI", value: "\(Fmt.trim(w.displaced, 0))M")
@@ -254,7 +254,7 @@ private struct WorldJobsCard: View {
             WorldHistoryChart(kind: .work, history: w.history)
                 .equatable()
                 .frame(height: 150)
-            Text(pressureText(w.jobPressure)).font(.caption).foregroundStyle(w.jobPressure >= Consequences.jobThresholds[0] ? .orange : .secondary)
+            Text(pressureText(w.jobPressure)).font(.caption).foregroundStyle(w.jobPressure >= Consequences.jobThresholds[0] ? Color.orange : Color.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if share >= 0.01 {
                 Text("Your agents do about \(Fmt.pct(share, decimals: 0)) of the world's agent work. Past 12%, protesters name you, and the public blames you for job losses.")
@@ -305,6 +305,7 @@ private struct WorldEnergyCard: View {
                 Meter(value: w.gridStress / 100, tint: WorldTint.strictness(w.gridStress), height: 7).frame(width: 140)
                 Text("\(Int(w.gridStress.rounded())) · \(World.gridLabel(w.gridStress))").font(.caption.monospacedDigit())
             }
+            .accessibilityElement(children: .combine)
             Text("Stress grows with AI's share of the grid and how fast it climbs; heatwaves and gas shocks add to it, new power sources ease it. A strained grid brings emergencies, permit freezes and moratorium bills.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -336,7 +337,7 @@ private struct WorldConsequencesCard: View {
                 ForEach(Array(world.log.prefix(6).enumerated()), id: \.offset) { _, n in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(n.date.gameShort).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary).frame(width: 82, alignment: .leading)
-                        Text(n.text).font(.caption).lineLimit(2)
+                        Text(n.text).font(.caption).lineLimit(2).help(n.text)
                         Spacer(minLength: 4)
                         Text(WorldNotes.effects(n)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                     }
@@ -388,8 +389,8 @@ struct WorldCard: View {
             }
             if w.ready {
                 HStack(spacing: 14) {
-                    WorldFigure(label: "Public mood", value: w.sentiment, text: World.moodLabel(w.sentiment), tint: w.sentiment >= 50 ? .green : .orange)
-                    WorldFigure(label: "Safety concern", value: w.concern, text: World.concernLabel(w.concern), tint: w.concern >= 50 ? .red : .orange)
+                    WorldFigure(label: "Public mood", value: w.sentiment, text: World.moodLabel(w.sentiment), tint: w.sentiment >= 50 ? Color.green : Color.orange)
+                    WorldFigure(label: "Safety concern", value: w.concern, text: World.concernLabel(w.concern), tint: w.concern >= 50 ? Color.red : Color.orange)
                     WorldFigure(label: "Your public trust", value: w.publicTrust, text: World.standingLabel(w.publicTrust), tint: WorldTint.standing(w.publicTrust))
                 }
                 HStack(spacing: 12) {
@@ -403,14 +404,14 @@ struct WorldCard: View {
                 if let c = w.consequences.first, GameCalendar.daysBetween(c.date, s.date) <= 120 {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Image(systemName: "arrow.triangle.branch").font(.caption).foregroundStyle(.orange)
-                        Text(c.text).font(.callout).lineLimit(2)
+                        Text(c.text).font(.callout).lineLimit(2).help(c.text)
                         Spacer(minLength: 4)
                         Text(c.date.gameShort).font(.caption2).foregroundStyle(.tertiary)
                     }
                 } else if let n = w.notes.first {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Image(systemName: "person.crop.circle.badge.checkmark").font(.caption).foregroundStyle(.secondary)
-                        Text(n.text).font(.callout).lineLimit(2)
+                        Text(n.text).font(.callout).lineLimit(2).help(n.text)
                         Spacer(minLength: 4)
                         Text(n.date.gameShort).font(.caption2).foregroundStyle(.tertiary)
                     }

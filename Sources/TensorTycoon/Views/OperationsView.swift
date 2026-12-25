@@ -13,12 +13,12 @@ struct OperationsView: View {
             KPIRow {
                 StatTile(title: "Your COO", value: c.tier, detail: c.model.map { "Runs on \($0)" } ?? "No model of yours yet",
                          symbol: "person.badge.shield.checkmark.fill", tint: .indigo)
-                StatTile(title: "Acts", value: c.everyDays == 1 ? "Every day" : "Every \(c.everyDays) days", detail: "Better models check in more often",
+                StatTile(title: "Acts", value: c.everyDays == 1 ? "Every day" : "Every \(Fmt.plural(c.everyDays, "day"))", detail: "Better models check in more often",
                          symbol: "clock.arrow.circlepath", tint: .teal)
                 StatTile(title: "Precision", value: Fmt.pct(c.precision, decimals: 0), detail: "How close it gets to the right call",
                          symbol: "scope", tint: .orange)
-                StatTile(title: "Actions logged", value: "\(s.opsLog.count)", detail: s.ops.anyOn ? "Delegates are working" : "All delegates are off",
-                         symbol: "list.bullet.rectangle", tint: s.ops.anyOn ? .green : .secondary)
+                StatTile(title: "Actions logged", value: Fmt.int(s.opsLog.count), detail: s.ops.anyOn ? "Delegates are working" : "All delegates are off",
+                         symbol: "list.bullet.rectangle", tint: s.ops.anyOn ? Color.green : Color.secondary)
             }
             Text(c.summary).font(.callout).foregroundStyle(.secondary)
 
@@ -53,7 +53,7 @@ struct OperationsView: View {
         let n = keys.reduce(0) { $0 + (s.ops.tally[$1] ?? 0) }
         let m = keys.reduce(0.0) { $0 + (s.ops.moved[$1] ?? 0) }
         guard n > 0 else { return "No actions yet." }
-        return "\(n) action\(n == 1 ? "" : "s") so far" + (m > 0 ? " · \(Fmt.money(m)) committed" : "")
+        return "\(Fmt.plural(n, "action")) so far" + (m > 0 ? " · \(Fmt.money(m)) committed" : "")
     }
 
     private func delegates(_ s: GameState) -> some View {
@@ -91,7 +91,7 @@ struct OperationsView: View {
                         Spacer()
                         let rented = s.rentals.filter { s.ops.delegateRentals.contains($0.id) }
                         if !rented.isEmpty {
-                            Text("Renting \(Fmt.int(rented.reduce(0) { $0 + $1.count })) chips · \(Fmt.money(rented.reduce(0) { $0 + $1.hourly * 24 * 30.4 * Double($1.count) }))/mo")
+                            Text("Renting \(Fmt.plural(rented.reduce(0) { $0 + $1.count }, "chip")) · \(Fmt.money(rented.reduce(0) { $0 + $1.hourly * 24 * 30.4 * Double($1.count) }))/mo")
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
@@ -113,10 +113,10 @@ struct OperationsView: View {
                 .padding(.leading, 34)
             }
             DelegateRow(title: "Serving optimiser", symbol: "bolt.horizontal.circle.fill",
-                        detail: "Automatically turns on KV compression, prefix caching, disaggregated prefill/decode across mixed chip fleets, and the best smaller draft model for speculative decoding.",
+                        detail: "Automatically upgrades live models (32K+ context) to your best unlocked KV Quant mode (FP8, TurboQuant 3.5-bit, or Sub-2-Bit Polar), turns on prefix caching, enables disaggregated prefill/decode across mixed chip fleets, and pairs the best smaller draft model for speculative decoding.",
                         isOn: flag(\.autoOptimizeServing), status: next["autoOptimizeServing"], record: record(s, ["serveopt"]))
             DelegateRow(title: "Silicon & Fab Ops", symbol: "circle.grid.cross.fill",
-                        detail: "Deploys finished own silicon across ready sites, tunes open-fab product share to match packaging, renews expiring wafer/supply contracts when cash allows, and refreshes auto-priced SKUs.",
+                        detail: "Deploys finished own silicon in batches of 64+ across ready sites, tunes open-fab share to match packaging capacity, renews expiring wafer/supply contracts when cash covers 3× deposit, and automatically reprices auto-priced SemiCatalog SKUs whenever optimal pricing drifts ≥5%.",
                         isOn: flag(\.autoSilicon), status: next["autoSilicon"], record: record(s, ["silicon"]))
             DelegateRow(title: "Training", symbol: "flask.fill",
                         detail: "When no frontier run is going and chips sit idle, plans the best run your research allows on them and starts it — only if its forecast beats your best model.",
@@ -131,7 +131,7 @@ struct OperationsView: View {
                         detail: "Rents out owned chips that sit idle beyond the free share, and recalls them when you need them.",
                         isOn: flag(\.leaseIdle), status: next["leaseIdle"], record: record(s, ["idle"]))
             DelegateRow(title: "Hiring", symbol: "person.badge.plus",
-                        detail: "Once a week, fills gaps for the size of your runs, fleet and revenue: engineers, infra, researchers, safety, data and sales. New hires stay within the monthly payroll budget below.",
+                        detail: "Once a week, fills gaps for the size of your runs, fleet and revenue: engineers, infra, researchers, safety, data and sales. New hires stay within the monthly payroll budget below. Expands HQ when full, and auto-upgrades a nearly full garage circuit to 16 kW ($45K) once cash comfortably covers it.",
                         isOn: flag(\.autoHire), status: next["autoHire"], record: record(s, ["hire"]))
             if s.ops.autoHire {
                 HStack {
@@ -146,6 +146,7 @@ struct OperationsView: View {
                     }
                     .labelsHidden()
                     .frame(width: 170)
+                    .help("Automatic scales to roughly 1% of your monthly run rate.")
                 }
                 .padding(.leading, 34)
             }
@@ -165,7 +166,7 @@ struct OperationsView: View {
                         o.autoHire = r.autoHire   // 3.9: off, as the help says: hiring stays yours
                     } }
                 }
-                .help("Capacity, serving optimiser, launches, renewals, idle chips, pay, leads and training. Nothing here spends cash on its own: hiring and cloud rent stay yours.")
+                .help("Capacity, serving optimiser, launches, renewals, idle chips, pay, leads and training. Nothing here spends cash on its own: hiring, silicon ops and cloud rent stay yours.")
                 Button("Turn all on") {
                     store.mutate {
                         $0.updateOps { o in
@@ -175,6 +176,7 @@ struct OperationsView: View {
                         }
                     }
                 }
+                .help("Enable all ten delegates, including Hiring and Silicon & Fab Ops (which can commit cash).")
                 Button("Turn all off") {
                     store.mutate {
                         $0.updateOps { o in
@@ -184,6 +186,7 @@ struct OperationsView: View {
                         }
                     }
                 }
+                .help("Pause every delegate and handle all operations manually.")
             }
             .controlSize(.small)
         }
@@ -290,7 +293,7 @@ struct DelegateRow: View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: symbol)
                 .font(.body)
-                .foregroundStyle(isOn ? Color.accentColor : .secondary)
+                .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
                 .frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.callout.weight(.semibold))

@@ -300,11 +300,20 @@ struct ChipDieBlueprintView: View, Equatable {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     blueprintPill(node.short, color: accentColor)
-                    blueprintPill("\(Int(die.siliconArea)) mm²", color: .white.opacity(0.22))
-                    blueprintPill("\(Fmt.memory(spec.memoryGB)) \(hbmGen)", color: hbmTint.opacity(0.75))
+                    if dieID == "glass_cpo" {
+                        blueprintPill(compact ? "Glass CPO" : "Glass-substrate CPO", color: Color(red: 0.14, green: 0.86, blue: 0.96))
+                    } else if dieID == "wafer_scale" {
+                        blueprintPill(compact ? "4×4 wafer" : "Wafer-scale 4×4", color: Color(red: 0.54, green: 0.44, blue: 0.98))
+                    } else {
+                        blueprintPill("\(Int(die.siliconArea)) mm²", color: .white.opacity(0.22))
+                    }
+                    let hbmLabel = stacks == 16
+                        ? (compact ? "\(Fmt.memory(spec.memoryGB)) 16-Hi" : "\(Fmt.memory(spec.memoryGB)) 16-Hi \(hbmGen)")
+                        : "\(Fmt.memory(spec.memoryGB)) \(hbmGen)"
+                    blueprintPill(hbmLabel, color: hbmTint.opacity(0.75))
                     if !compact {
                         blueprintPill("\(Int(spec.tdpW)) W", color: .orange.opacity(0.75))
-                        blueprintPill("\(spec.scaleUp)-chip \(link.short)", color: linkColor.opacity(0.75))
+                        blueprintPill("\(Fmt.int(spec.scaleUp))-chip \(link.short)", color: linkColor.opacity(0.75))
                     } else {
                         blueprintPill(refLabel, color: accentColor.opacity(0.85))
                     }
@@ -314,6 +323,22 @@ struct ChipDieBlueprintView: View, Equatable {
             }
         }
         .frame(height: height)
+        .help(blueprintTooltip(die: die, node: node, hbmGen: hbmGen))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title ?? "Chip blueprint"): \(node.short), \(die.name), \(stacks)-stack \(hbmGen) (\(Fmt.memory(spec.memoryGB))), \(Int(spec.tdpW)) watts TDP, \(Fmt.int(spec.scaleUp))-chip \(link.short), \(refLabel)")
+    }
+
+    private func blueprintTooltip(die: DieOption, node: ProcessNode, hbmGen: String) -> String {
+        var parts = ["\(node.short) · \(die.name) · \(Fmt.memory(spec.memoryGB)) \(stacks == 16 ? "16-Hi " : "")\(hbmGen)"]
+        if dieID == "glass_cpo" {
+            parts.append("Glass-substrate CPO: 6% link overhead, 3.0 packaging slots")
+        } else if dieID == "wafer_scale" {
+            parts.append("Wafer-scale 4×4 reticle-stitched package: 8.0 packaging slots")
+        }
+        if stacks == 16 {
+            parts.append("16-Hi stacked DRAM: peak memory & TB/s, tightest yield")
+        }
+        return parts.joined(separator: " — ")
     }
 
     private func blueprintPill(_ text: String, color: Color) -> some View {
@@ -354,6 +379,8 @@ struct ChipPresetStrip: View {
         let latestNode = openNodes.last { Semis.launch($0, s) <= s.year }?.id ?? openNodes.last?.id ?? "n5"
         let matureNode = openNodes.first { Semis.launch($0, s) <= s.year - 1 }?.id ?? latestNode
         let bestTrainDie = s.year >= 2025 ? "quad" : (s.year >= 2021 ? "dual" : "reticle")
+        let glassFrom = SemiCatalog.die("glass_cpo").from
+        let waferFrom = SemiCatalog.die("wafer_scale").from
         let presets: [Preset] = [
             Preset(id: "monster", title: "Frontier Training", blurb: "Max compute chiplets & HBM on the leading node.",
                    symbol: "flame.fill", tint: .indigo, locked: false,
@@ -364,9 +391,15 @@ struct ChipPresetStrip: View {
             Preset(id: "starter", title: "Fast Starter ASIC", blurb: "Mature node, mid die, lean verification — ships fast.",
                    symbol: "bolt.fill", tint: .orange, locked: false,
                    node: matureNode, die: "mid", stacks: 4, focus: .training, link: .ethernet, verification: 0),
-            Preset(id: "optical", title: "Optical Mega-Pod", blurb: "576-chip light-switched domain (available 2027+).",
+            Preset(id: "optical", title: "Optical Mega-Pod", blurb: "576-chip light-switched domain (available \(Int(ChipLink.optical.from))+).",
                    symbol: "rays", tint: .cyan, locked: s.year < ChipLink.optical.from,
                    node: latestNode, die: bestTrainDie, stacks: 8, focus: .training, link: .optical, verification: 2),
+            Preset(id: "glass_cpo", title: "Glass-substrate CPO", blurb: "4 × 650 mm² + 16-Hi HBM, 6% link overhead (\(Int(glassFrom))+).",
+                   symbol: "opticaldisc.fill", tint: .blue, locked: s.year < glassFrom,
+                   node: latestNode, die: "glass_cpo", stacks: 16, focus: .training, link: .optical, verification: 2),
+            Preset(id: "wafer_scale", title: "Wafer-scale Engine", blurb: "16 × 650 mm² stitched wafer & 16-Hi HBM (\(Int(waferFrom))+).",
+                   symbol: "square.grid.4x3.fill", tint: .purple, locked: s.year < waferFrom,
+                   node: latestNode, die: "wafer_scale", stacks: 16, focus: .inference, link: .optical, verification: 2),
         ]
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
@@ -384,7 +417,7 @@ struct ChipPresetStrip: View {
                             Text(p.blurb).font(.caption2).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
                         }
                         .padding(10)
-                        .frame(width: 170, alignment: .leading)
+                        .frame(width: 176, alignment: .leading)
                         .background(p.tint.opacity(0.10), in: .rect(cornerRadius: 10))
                         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.tint.opacity(0.32), lineWidth: 0.8))
                         .contentShape(.rect(cornerRadius: 10))
@@ -392,6 +425,9 @@ struct ChipPresetStrip: View {
                     .buttonStyle(.plain)
                     .disabled(p.locked)
                     .opacity(p.locked ? 0.5 : 1)
+                    .help(p.locked ? "Locked: \(p.blurb)" : "Apply \(p.title) preset.")
+                    .accessibilityLabel("\(p.title)\(p.locked ? ", locked" : "")")
+                    .accessibilityHint(p.blurb)
                 }
             }
         }
@@ -447,22 +483,26 @@ struct ChipComparisonBars: View {
                     }
                     .frame(height: 8)
                     Text("\(Fmt.trim(ratio, 2))×").font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(ratio >= 1.0 ? color : .orange)
+                        .foregroundStyle(ratio >= 1.0 ? color : Color.orange)
                         .frame(width: 40, alignment: .trailing)
-                    Text(val).font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(width: 72, alignment: .trailing)
+                    Text(val).font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(width: 78, alignment: .trailing)
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(label): \(Fmt.trim(ratio, 2)) times \(ref.name), \(val)")
             }
             if myTrain.isFinite || myServe.isFinite {
                 HStack(spacing: 8) {
                     if let bestT = ec.train, myTrain.isFinite {
                         let beats = myTrain < bestT.trainCost
-                        Pill(text: "Train \(Fmt.money(myTrain))/PF-d vs \(Fmt.money(bestT.trainCost))", color: beats ? .green : .orange,
+                        Pill(text: "Train \(Fmt.money(myTrain))/PF-day vs \(Fmt.money(bestT.trainCost))", color: beats ? .green : .orange,
                              symbol: beats ? "arrow.down.circle.fill" : "equal.circle")
+                            .help("Estimated delivered training $/PFLOP-day vs cheapest merchant option (\(bestT.name)). Lower is better.")
                     }
                     if let bestS = ec.serve, myServe.isFinite {
                         let beats = myServe < bestS.serveCost
-                        Pill(text: "Serve \(Fmt.money(myServe))/PF-d vs \(Fmt.money(bestS.serveCost))", color: beats ? .green : .orange,
+                        Pill(text: "Serve \(Fmt.money(myServe))/PF-day vs \(Fmt.money(bestS.serveCost))", color: beats ? .green : .orange,
                              symbol: beats ? "arrow.down.circle.fill" : "equal.circle")
+                            .help("Estimated delivered serving $/PFLOP-day vs cheapest merchant option (\(bestS.name)). Lower is better.")
                     }
                 }
                 .padding(.top, 2)
@@ -492,7 +532,7 @@ struct SemiUnlockRoadmapCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Image(systemName: hasResearch ? "checkmark.circle.fill" : "circle.dotted")
-                            .foregroundStyle(hasResearch ? .green : .orange)
+                            .foregroundStyle(hasResearch ? Color.green : Color.orange)
                         Text("1. Research Custom Accelerator Design").font(.callout.weight(.semibold))
                     }
                     Text(hasResearch ? "Completed — ready for accelerator architecture." : "Unlocks custom silicon design, compiler stack, and chip programmes.")
@@ -505,6 +545,7 @@ struct SemiUnlockRoadmapCard: View {
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
                             .disabled(queued)
+                            .help(queued ? "Custom Accelerator Design is already in your research queue." : "Add Custom Accelerator Design to your research queue.")
                             Button("Open Research") { store.open(.research) }.buttonStyle(.link).font(.caption)
                         }
                     }
@@ -514,7 +555,7 @@ struct SemiUnlockRoadmapCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Image(systemName: teamBlocker == nil ? "checkmark.circle.fill" : "circle.dotted")
-                            .foregroundStyle(teamBlocker == nil ? .green : .orange)
+                            .foregroundStyle(teamBlocker == nil ? Color.green : Color.orange)
                         Text("2. Reach Frontier Lab stage").font(.callout.weight(.semibold))
                     }
                     if teamBlocker == nil {
@@ -526,13 +567,15 @@ struct SemiUnlockRoadmapCard: View {
                         if !closest.isEmpty {
                             Text("Closest unmet: \(closest.joined(separator: " · "))")
                                 .font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         ForEach(criteria) { c in
                             HStack(spacing: 6) {
                                 Text(c.label).font(.caption2).foregroundStyle(.secondary).frame(width: 68, alignment: .leading)
                                 Meter(value: c.progress, tint: c.met ? .green : .indigo, height: 5)
-                                Text(c.have).font(.caption2.monospacedDigit()).frame(width: 82, alignment: .trailing)
+                                Text(c.have).font(.caption2.monospacedDigit()).frame(width: 88, alignment: .trailing)
                             }
+                            .accessibilityElement(children: .combine)
                         }
                         HStack(spacing: 12) {
                             Button("View Progression") { store.open(.progression) }.buttonStyle(.link).font(.caption)
@@ -560,7 +603,7 @@ struct FabUnlockNotice: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Image(systemName: "lock.fill").foregroundStyle(.orange)
-                Text(text).font(.caption).foregroundStyle(.orange)
+                Text(text).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("View Progression") { store.open(.progression) }.buttonStyle(.link).font(.caption)
                 Button("Research") {
@@ -572,6 +615,7 @@ struct FabUnlockNotice: View {
                 Text("Closest unmet: \(closest.joined(separator: " · "))")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 22)
             }
         }
@@ -622,9 +666,9 @@ struct SupplyKitPlannerCard: View {
                     .frame(maxWidth: 260)
                     if !offeredFoundries.isEmpty {
                         Picker("Foundry", selection: Binding(get: { pickedFoundry?.id ?? "" }, set: { foundryID = $0 })) {
-                            ForEach(offeredFoundries) { f in Text(f.name).tag(f.id) }
+                            ForEach(offeredFoundries) { f in Text(f.id == "euro_fab" ? "\(f.name) (EU)" : f.name).tag(f.id) }
                         }
-                        .frame(maxWidth: 230)
+                        .frame(maxWidth: 250)
                     }
                     Picker("Term", selection: $months) {
                         Text("12 mo").tag(12)
@@ -654,14 +698,14 @@ struct SupplyKitPlannerCard: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Text("• Packaging: " + (kit.packOrders.isEmpty ? "Existing contracts cover it" : kit.packOrders.map { "\(Fmt.count($0.units)) at \($0.name)" }.joined(separator: " + ")))
                         .font(.caption).foregroundStyle(.secondary)
-                    Text("• HBM: " + (kit.hbmOrders.isEmpty ? "Existing contracts cover it" : kit.hbmOrders.map { "\(Fmt.count($0.units)) at \($0.name)" }.joined(separator: " + ")))
+                    Text("• \(activeDesign.stacks == 16 ? "16-Hi " : "")\(Semis.hbmGeneration(s.year)): " + (kit.hbmOrders.isEmpty ? "Existing contracts cover it" : kit.hbmOrders.map { "\(Fmt.count($0.units)) at \($0.name)" }.joined(separator: " + ")))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 HStack {
                     if let blocker = kit.blocker {
                         Label(blocker, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red)
                     } else {
-                        Text("All contracts cancel/rollback atomically if any step fails.").font(.caption2).foregroundStyle(.tertiary)
+                        Text("All contracts roll back atomically if any step fails.").font(.caption2).foregroundStyle(.tertiary)
                     }
                     Spacer()
                     Button("Book Balanced Supply Kit") {
@@ -671,6 +715,7 @@ struct SupplyKitPlannerCard: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(kit.blocker != nil)
+                    .help(kit.blocker ?? "Book balanced wafers, packaging and \(Semis.hbmGeneration(s.year)) for \(activeDesign.name) in one atomic transaction.")
                 }
             }
         }
@@ -687,6 +732,10 @@ struct SemiChartsCard: View {
         if !s.semi.history.isEmpty {
             Card {
                 CardHeader("Chip business trends", symbol: "chart.xyaxis.line", subtitle: "Monthly revenue vs costs across up to 18 months.")
+                HStack(spacing: 14) {
+                    LegendItem(color: .green, label: "Revenue (chips + foundry)")
+                    LegendItem(color: .red, label: "Costs", dashed: true)
+                }
                 SemiHistoryChart(history: Array(s.semi.history.prefix(18).reversed()))
                     .equatable()
                     .frame(height: 190)
@@ -723,6 +772,7 @@ struct SemiHistoryChart: View, Equatable {
                 AxisValueLabel { if let d = v.as(Double.self) { Text(Fmt.money(d, decimals: 0)) } }
             }
         }
+        .accessibilityLabel("Monthly chip business revenue and costs chart across \(Fmt.plural(rows.count, "month"))")
     }
 }
 
@@ -786,6 +836,7 @@ struct YieldCurveChart: View, Equatable {
                 }
             }
             .frame(height: 140)
+            .accessibilityLabel("Yield learning curve for \(n.short) at \(f.name), currently \(Fmt.pct(curY / 100, decimals: 0)) at \(Fmt.count(wafersDone)) wafers")
         }
         .padding(.top, 4)
     }

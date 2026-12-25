@@ -2,6 +2,8 @@ import SwiftUI
 
 struct StrategyView: View {
     @Environment(GameStore.self) private var store
+    @State private var cultureCategory: CultureCategory = .all
+    @State private var highlightedBranch: CultureBranch? = nil
 
     var body: some View {
         let s = store.game
@@ -10,7 +12,7 @@ struct StrategyView: View {
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 4) {
                         Label(s.doctrine.title, systemImage: s.doctrine.symbol).font(.title.weight(.bold))
-                        Text("\(s.background.title) founder · \(s.perks.count) culture perk\(s.perks.count == 1 ? "" : "s") · board \(Board.mood(s.boardConfidence).lowercased())")
+                        Text("\(s.background.title) founder · \(Fmt.plural(s.perks.count, "culture perk")) · board \(Board.mood(s.boardConfidence).lowercased())")
                             .font(.callout).opacity(0.9)
                     }
                     Spacer()
@@ -27,7 +29,10 @@ struct StrategyView: View {
                 }
             }
 
-            BuildSynergyCard(state: s)
+            BuildSynergyCard(state: s) { branch in
+                cultureCategory = CultureCategory.group(for: branch)
+                highlightedBranch = branch
+            }
 
             CardGrid(minWidth: 340, maxColumns: 3) {
                 Card {
@@ -44,7 +49,7 @@ struct StrategyView: View {
 
             VictoryCard(state: s)
             if s.isPublicProgram { PublicMandateCard(state: s) }
-            CultureTree(state: s)
+            CultureTree(state: s, category: $cultureCategory, highlightedBranch: $highlightedBranch)
             TraitEffectsCard(traits: s.traits)
         }
     }
@@ -76,7 +81,7 @@ private struct VictoryCard: View {
                     let p = done ? 1 : Victory.progress(v, s)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Image(systemName: v.symbol).foregroundStyle(done ? .yellow : Color.accentColor)
+                            Image(systemName: v.symbol).foregroundStyle(done ? Color.yellow : Color.accentColor)
                             Text(v.title).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                             Spacer()
                             if done { Image(systemName: "checkmark.seal.fill").foregroundStyle(.yellow) }
@@ -157,8 +162,113 @@ private struct BoardCard: View {
     }
 }
 
+private struct SynergyGap {
+    let hint: String
+    let perkBranch: CultureBranch?
+    let perkName: String?
+    let cpNeeded: Int
+}
+
+private func synergyGap(for syn: TraitSynergy, doctrine d: LabDoctrine, background b: FounderBackground, perks: Set<String>, kit: [String]) -> SynergyGap? {
+    func cpToReach(_ perkID: String) -> (branch: CultureBranch, name: String, cp: Int)? {
+        guard let perk = CultureCatalog.byID[perkID] else { return nil }
+        let cp = CultureCatalog.all
+            .filter { $0.branch == perk.branch && $0.tier <= perk.tier && !perks.contains($0.id) }
+            .reduce(0) { $0 + $1.cost }
+        return (perk.branch, perk.name, cp)
+    }
+    func perkGap(_ perkID: String, alt: String = "") -> SynergyGap {
+        guard let info = cpToReach(perkID) else {
+            return SynergyGap(hint: syn.requirements, perkBranch: nil, perkName: nil, cpNeeded: 0)
+        }
+        let cpText = "\(info.cp) CP"
+        return SynergyGap(
+            hint: "Adopt \(info.name) (\(info.branch.rawValue), \(cpText) needed)\(alt)",
+            perkBranch: info.branch,
+            perkName: info.name,
+            cpNeeded: info.cp
+        )
+    }
+
+    switch syn.id {
+    case "open_standard":
+        if !(d == .open || d == .distillers) {
+            return SynergyGap(hint: "Requires Open Science or Distillation Guild doctrine (fixed at founding).", perkBranch: nil, perkName: nil, cpNeeded: 0)
+        }
+        if !(b == .ossMaintainer || perks.contains("o2")) {
+            return perkGap("o2")
+        }
+        return perkGap("o4", alt: " or a founding OSS card")
+    case "fullstack_foundry":
+        if d != .hardware {
+            return SynergyGap(hint: "Requires Silicon Natives doctrine (fixed at founding).", perkBranch: nil, perkName: nil, cpNeeded: 0)
+        }
+        if !(b == .chipArchitect || b == .hardwareExec) {
+            return SynergyGap(hint: "Requires Chip Architect or Ex-Hardware Executive background (fixed at founding).", perkBranch: nil, perkName: nil, cpNeeded: 0)
+        }
+        return perkGap("h2")
+    case "small_and_mighty":
+        if !(d == .efficiency || d == .boutique || d == .distillers) {
+            return SynergyGap(hint: "Requires Efficiency Hackers, Boutique Artisans, or Distillation Guild doctrine.", perkBranch: nil, perkName: nil, cpNeeded: 0)
+        }
+        if !(perks.contains("d1") || perks.contains("r2")) {
+            let d1 = cpToReach("d1")?.cp ?? 99
+            let r2 = cpToReach("r2")?.cp ?? 99
+            return d1 <= r2 ? perkGap("d1", alt: " or Ablation Discipline") : perkGap("r2", alt: " or Data & RL T1")
+        }
+        return perkGap("d5", alt: " or a distillation / LoRA founding card")
+    case "verifiable_ascent":
+        if b != .rlLead {
+            return SynergyGap(hint: "Requires RL & Post-Training Lead background (fixed at founding).", perkBranch: nil, perkName: nil, cpNeeded: 0)
+        }
+        if !(perks.contains("d3") || perks.contains("d4")) {
+            return perkGap("d3")
+        }
+        return SynergyGap(hint: "Requires an RL gym, verifier farm, or self-play founding card.", perkBranch: nil, perkName: nil, cpNeeded: 0)
+    case "constitutional_fortress":
+        if d != .safety {
+            return SynergyGap(hint: "Requires Safety First doctrine (fixed at founding).", perkBranch: nil, perkName: nil, cpNeeded: 0)
+        }
+        if !(b == .policy || perks.contains("s3")) {
+            return perkGap("s3")
+        }
+        return perkGap("s4", alt: " or a regulatory / gov / safety founding card")
+    case "ai_for_humanity":
+        if d != .science {
+            return SynergyGap(hint: "Requires AI for Science doctrine (fixed at founding).", perkBranch: nil, perkName: nil, cpNeeded: 0)
+        }
+        if b != .scientist {
+            return SynergyGap(hint: "Requires Computational Scientist background (fixed at founding).", perkBranch: nil, perkName: nil, cpNeeded: 0)
+        }
+        let r3 = cpToReach("r3")?.cp ?? 99
+        let o3 = cpToReach("o3")?.cp ?? 99
+        return r3 <= o3 ? perkGap("r3", alt: " or Open & Ecosystem T3") : perkGap("o3", alt: " or Research T3")
+    case "velocity_engine":
+        if d != .inference {
+            return SynergyGap(hint: "Requires Inference Utility doctrine (fixed at founding).", perkBranch: nil, perkName: nil, cpNeeded: 0)
+        }
+        if b != .inferenceArchitect {
+            return SynergyGap(hint: "Requires Inference Architect background (fixed at founding).", perkBranch: nil, perkName: nil, cpNeeded: 0)
+        }
+        return perkGap("p2", alt: " or Disaggregated serving pioneers card")
+    case "frontier_architects":
+        if !(d == .moonshot || d == .scaling) {
+            return SynergyGap(hint: "Requires Superintelligence Moonshot or Scaling Maximalists doctrine.", perkBranch: nil, perkName: nil, cpNeeded: 0)
+        }
+        if !(b == .researcher || b == .optimizerTheorist) {
+            return SynergyGap(hint: "Requires Star Researcher or Optimizer Theorist background.", perkBranch: nil, perkName: nil, cpNeeded: 0)
+        }
+        let r4 = cpToReach("r4")?.cp ?? 99
+        let a3 = cpToReach("a3")?.cp ?? 99
+        return r4 <= a3 ? perkGap("r4", alt: " or Agents T3") : perkGap("a3", alt: " or Research T4")
+    default:
+        return nil
+    }
+}
+
 private struct BuildSynergyCard: View {
     let state: GameState
+    var onJumpToBranch: (CultureBranch) -> Void = { _ in }
 
     var body: some View {
         let s = state
@@ -172,6 +282,7 @@ private struct BuildSynergyCard: View {
                 symbol: "bolt.shield.fill",
                 subtitle: "Matching your doctrine, background, culture perks and founding kit unlocks bonus synergies."
             ) {
+                HelpButton(term: .buildSynergies)
                 if !active.isEmpty {
                     Pill("\(active.count) active", tone: .good)
                 }
@@ -186,7 +297,7 @@ private struct BuildSynergyCard: View {
                     symbol: s.signature?.symbol ?? "sparkles",
                     tint: .purple
                 )
-                BuildChip(label: "Founding kit", value: "\(s.kit.count) card\(s.kit.count == 1 ? "" : "s")", symbol: "rectangle.stack.fill", tint: .orange)
+                BuildChip(label: "Founding kit", value: Fmt.plural(s.kit.count, "card"), symbol: "rectangle.stack.fill", tint: .orange)
                 BuildChip(
                     label: "Culture",
                     value: "\(s.perks.count)/\(CultureCatalog.all.count) · \(mastered.count)/\(CultureBranch.allCases.count) mastered",
@@ -211,9 +322,10 @@ private struct BuildSynergyCard: View {
                                 Text(syn.requirements).font(.caption2).foregroundStyle(.secondary)
                             }
                             .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                             .background(Theme.good.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.inset))
                             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(Theme.good.opacity(0.35), lineWidth: 1))
+                            .help("\(syn.name) active: \(syn.summary)")
                         }
                     }
                 }
@@ -225,7 +337,8 @@ private struct BuildSynergyCard: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 10)], spacing: 10) {
                         ForEach(nearMiss) { syn in
                             let p = syn.progress(s.doctrine, s.background, s.perks, s.kit)
-                            VStack(alignment: .leading, spacing: 4) {
+                            let gap = synergyGap(for: syn, doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit)
+                            VStack(alignment: .leading, spacing: 5) {
                                 HStack(spacing: 6) {
                                     Image(systemName: syn.symbol).foregroundStyle(.orange)
                                     Text(syn.name).font(.callout.weight(.semibold))
@@ -233,13 +346,31 @@ private struct BuildSynergyCard: View {
                                     Text("\(p.met)/\(p.total)").font(.caption2.monospacedDigit().weight(.bold)).foregroundStyle(.orange)
                                 }
                                 Meter(value: Double(p.met) / Double(max(1, p.total)), tint: .orange, height: 5)
-                                Text(syn.requirements).font(.caption2).foregroundStyle(.secondary)
+                                Text(gap?.hint ?? syn.requirements).font(.caption2).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 Text("Unlocks: \(syn.summary)").font(.caption2).foregroundStyle(.tertiary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if let branch = gap?.perkBranch, let perkName = gap?.perkName {
+                                    let canAffordNow = s.culturePoints >= (gap?.cpNeeded ?? 0)
+                                    Button {
+                                        onJumpToBranch(branch)
+                                    } label: {
+                                        Label("Open \(branch.rawValue) · \(perkName) (\(gap?.cpNeeded ?? 0) CP)", systemImage: "arrow.down.right.circle.fill")
+                                            .font(.caption2.weight(.semibold))
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                    .tint(canAffordNow ? .green : .orange)
+                                    .help(canAffordNow
+                                          ? "You have enough CP (\(s.culturePoints))! Jump to \(branch.rawValue) in the Culture tree below."
+                                          : "Jump to \(branch.rawValue) in the Culture tree below (need \(max(0, (gap?.cpNeeded ?? 0) - s.culturePoints)) more CP).")
+                                }
                             }
                             .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                             .background(Color.orange.opacity(0.06), in: .rect(cornerRadius: Theme.Radius.inset))
                             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(Color.orange.opacity(0.28), lineWidth: 1))
+                            .help("\(syn.name) — \(p.met)/\(p.total) met. \(gap?.hint ?? syn.requirements)")
                         }
                     }
                 }
@@ -294,18 +425,28 @@ private enum CultureCategory: String, CaseIterable, Identifiable {
         case .operations: [.finance, .silicon, .dataRL]
         }
     }
+
+    static func group(for branch: CultureBranch) -> CultureCategory {
+        switch branch {
+        case .research, .compute, .product: .core
+        case .safety, .agents, .openEco: .frontier
+        case .finance, .silicon, .dataRL: .operations
+        }
+    }
 }
 
 private struct CultureTree: View {
     @Environment(GameStore.self) private var store
-    @State private var category: CultureCategory = .all
-    @State private var resettingBranch: CultureBranch?
     let state: GameState
+    @Binding var category: CultureCategory
+    @Binding var highlightedBranch: CultureBranch?
+    @State private var resettingBranch: CultureBranch?
+    @State private var droppingPerk: CulturePerk?
 
     var body: some View {
         let s = state
         let mastered = Set(CultureCatalog.masteredBranches(s.perks))
-        let subtitleExtra = s.cultureRespecCount > 0 ? " · \(s.cultureRespecCount) pivot\(s.cultureRespecCount == 1 ? "" : "s")" : ""
+        let subtitleExtra = s.cultureRespecCount > 0 ? " · \(Fmt.plural(s.cultureRespecCount, "pivot"))" : ""
         Card {
             CardHeader(
                 title: "Culture",
@@ -319,23 +460,33 @@ private struct CultureTree: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 340)
+                .frame(maxWidth: 340)
             }
 
             if category == .all {
-                ScrollView(.horizontal, showsIndicators: true) {
-                    LazyHStack(alignment: .top, spacing: 12) {
-                        ForEach(category.branches) { branch in
-                            CultureBranchColumn(
-                                branch: branch,
-                                state: s,
-                                isMastered: mastered.contains(branch),
-                                onReset: { resettingBranch = branch }
-                            )
-                            .frame(width: 215)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        LazyHStack(alignment: .top, spacing: 12) {
+                            ForEach(category.branches) { branch in
+                                CultureBranchColumn(
+                                    branch: branch,
+                                    state: s,
+                                    isMastered: mastered.contains(branch),
+                                    isHighlighted: highlightedBranch == branch,
+                                    onReset: { resettingBranch = branch },
+                                    onDropPerk: { droppingPerk = $0 }
+                                )
+                                .frame(width: 215)
+                                .id(branch)
+                            }
+                        }
+                        .padding(.bottom, 6)
+                    }
+                    .onChange(of: highlightedBranch) { _, b in
+                        if let b, category == .all {
+                            withAnimation(.snappy) { proxy.scrollTo(b, anchor: .center) }
                         }
                     }
-                    .padding(.bottom, 6)
                 }
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 380), spacing: 12, alignment: .top)], spacing: 12) {
@@ -344,7 +495,9 @@ private struct CultureTree: View {
                             branch: branch,
                             state: s,
                             isMastered: mastered.contains(branch),
-                            onReset: { resettingBranch = branch }
+                            isHighlighted: highlightedBranch == branch,
+                            onReset: { resettingBranch = branch },
+                            onDropPerk: { droppingPerk = $0 }
                         )
                     }
                 }
@@ -357,7 +510,7 @@ private struct CultureTree: View {
         ) {
             if let branch = resettingBranch {
                 let refund = CultureCatalog.branchRespecRefund(branch, perks: s.perks)
-                Button("Reset branch (+\(refund) CP)", role: .destructive) {
+                Button(refund > 0 ? "Reset branch (net +\(refund) CP)" : "Reset branch (0 CP net refund)", role: .destructive) {
                     store.act("Reset \(branch.rawValue) (+\(refund) CP)") { $0.respecCultureBranch(branch) }
                     resettingBranch = nil
                 }
@@ -366,8 +519,42 @@ private struct CultureTree: View {
         } message: {
             if let branch = resettingBranch {
                 let spent = CultureCatalog.branchSpent(branch, perks: s.perks)
+                let fee = CultureCatalog.respecCost
                 let refund = CultureCatalog.branchRespecRefund(branch, perks: s.perks)
-                Text("Drops all adopted \(branch.rawValue) perks (\(spent) CP invested) and refunds \(refund) CP after the \(CultureCatalog.respecCost) CP respec fee.")
+                if refund > 0 {
+                    Text("Invested: \(spent) CP · Respec fee: \(fee) CP · Net refund: +\(refund) CP. Drops all adopted \(branch.rawValue) perks (you can re-adopt them later).")
+                } else {
+                    Text("Invested: \(spent) CP · Respec fee: \(fee) CP · Net refund: 0 CP (no points returned after the \(fee) CP fee). Drops all adopted \(branch.rawValue) perks.")
+                }
+            }
+        }
+        .confirmationDialog(
+            "Drop \(droppingPerk?.name ?? "perk")?",
+            isPresented: Binding(get: { droppingPerk != nil }, set: { if !$0 { droppingPerk = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let perk = droppingPerk {
+                let refund = CultureCatalog.respecRefund(perk: perk)
+                Button(refund > 0 ? "Drop perk (net +\(refund) CP)" : "Drop perk (0 CP net refund)", role: .destructive) {
+                    store.act("Dropped \(perk.name) (+\(refund) CP)") { $0.respecCulturePerk(perk.id) }
+                    droppingPerk = nil
+                }
+            }
+            Button("Cancel", role: .cancel) { droppingPerk = nil }
+        } message: {
+            if let perk = droppingPerk {
+                let fee = CultureCatalog.respecCost
+                let refund = CultureCatalog.respecRefund(perk: perk)
+                if refund > 0 {
+                    Text("Invested: \(perk.cost) CP · Respec fee: \(fee) CP · Net refund: +\(refund) CP. Drops \(perk.name) from \(perk.branch.rawValue).")
+                } else {
+                    Text("Invested: \(perk.cost) CP · Respec fee: \(fee) CP · Net refund: 0 CP (no points returned because Tier \(perk.tier) costs \(perk.cost) CP ≤ \(fee) CP fee).")
+                }
+            }
+        }
+        .onChange(of: category) { _, newCat in
+            if let h = highlightedBranch, !newCat.branches.contains(h) {
+                highlightedBranch = nil
             }
         }
     }
@@ -377,7 +564,9 @@ private struct CultureBranchColumn: View {
     let branch: CultureBranch
     let state: GameState
     let isMastered: Bool
+    var isHighlighted = false
     let onReset: () -> Void
+    let onDropPerk: (CulturePerk) -> Void
 
     var body: some View {
         let s = state
@@ -395,18 +584,21 @@ private struct CultureBranchColumn: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Spacer(minLength: 4)
+                if isHighlighted {
+                    Pill(text: "Target", color: .accentColor)
+                }
                 Text("\(ownedCount)/5")
                     .font(.caption2.monospacedDigit().weight(.bold))
-                    .foregroundStyle(isMastered ? Color.yellow : .secondary)
+                    .foregroundStyle(isMastered ? Color.yellow : Color.secondary)
             }
 
             HStack(spacing: 4) {
                 Image(systemName: isMastered ? "checkmark.seal.fill" : "seal")
                     .font(.caption2)
-                    .foregroundStyle(isMastered ? Color.yellow : .secondary)
+                    .foregroundStyle(isMastered ? Color.yellow : Color.secondary)
                 Text(branch.capstoneLabel)
                     .font(.caption2)
-                    .foregroundStyle(isMastered ? Color.primary : .secondary)
+                    .foregroundStyle(isMastered ? Color.primary : Color.secondary)
                     .lineLimit(2, reservesSpace: true)
             }
             .padding(7)
@@ -415,24 +607,24 @@ private struct CultureBranchColumn: View {
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(isMastered ? Color.yellow.opacity(0.55) : Theme.hairline, lineWidth: 1))
 
             ForEach(branchPerks) { p in
-                PerkTile(perk: p, state: s)
+                PerkTile(perk: p, state: s, onDrop: { onDropPerk(p) })
             }
 
             if spent > 0 {
                 Button(action: onReset) {
-                    Label("Reset branch (+\(branchRefund) CP)", systemImage: "arrow.uturn.backward")
+                    Label(branchRefund > 0 ? "Reset branch (+\(branchRefund) CP)" : "Reset branch (0 CP net)", systemImage: "arrow.uturn.backward")
                         .font(.caption2.weight(.semibold))
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .tint(.orange)
-                .help("Refund \(branchRefund) of \(spent) invested CP (respec fee: \(CultureCatalog.respecCost) CP).")
+                .help("Invested: \(spent) CP · Fee: \(CultureCatalog.respecCost) CP · Net refund: +\(branchRefund) CP.")
             }
         }
         .padding(10)
-        .background(Theme.insetFill.opacity(0.65), in: .rect(cornerRadius: Theme.Radius.tile))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile).strokeBorder(isMastered ? Color.yellow.opacity(0.45) : Theme.hairline, lineWidth: 1))
+        .background(isHighlighted ? Color.accentColor.opacity(0.06) : Theme.insetFill.opacity(0.65), in: .rect(cornerRadius: Theme.Radius.tile))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile).strokeBorder(isHighlighted ? Color.accentColor : (isMastered ? Color.yellow.opacity(0.45) : Theme.hairline), lineWidth: isHighlighted ? 2 : 1))
     }
 }
 
@@ -440,6 +632,7 @@ private struct PerkTile: View {
     @Environment(GameStore.self) private var store
     let perk: CulturePerk
     let state: GameState
+    let onDrop: () -> Void
 
     var body: some View {
         let s = state
@@ -457,14 +650,14 @@ private struct PerkTile: View {
                     Spacer()
                     if canDrop {
                         Button {
-                            store.act("Dropped \(perk.name) (+\(refund) CP)") { $0.respecCulturePerk(perk.id) }
+                            onDrop()
                         } label: {
-                            Text("Pivot +\(refund)")
+                            Text(refund > 0 ? "Pivot +\(refund)" : "Drop (0 CP)")
                                 .font(.caption2.weight(.semibold))
                         }
                         .buttonStyle(.borderless)
                         .foregroundStyle(.orange)
-                        .help("Drop \(perk.name) and refund \(refund) CP (fee: \(CultureCatalog.respecCost) CP).")
+                        .help("Invested: \(perk.cost) CP · Fee: \(CultureCatalog.respecCost) CP · Net refund: +\(refund) CP.")
                     }
                     Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
                 }
@@ -475,7 +668,13 @@ private struct PerkTile: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.green.opacity(0.12), in: .rect(cornerRadius: Theme.Radius.inset))
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(Color.green.opacity(0.6), lineWidth: 1))
+            .help("\(perk.name) (Tier \(perk.tier), \(perk.cost) CP) — \(perk.effect)")
         } else {
+            let lockHelp: String = {
+                if !unlocked, let prev { return "Requires Tier \(prev.tier): \(prev.name) first." }
+                if !affordable { return "Needs \(perk.cost) CP (have \(s.culturePoints); \(perk.cost - s.culturePoints) more needed)." }
+                return "Click to adopt \(perk.name) for \(perk.cost) CP: \(perk.effect)"
+            }()
             Button {
                 store.act("Adopted \(perk.name)") { $0.adoptPerk(perk.id) }
             } label: {
@@ -486,7 +685,7 @@ private struct PerkTile: View {
                         if !unlocked {
                             Image(systemName: "lock.fill").foregroundStyle(.secondary)
                         } else {
-                            Text("\(perk.cost) CP").font(.caption2.weight(.bold)).foregroundStyle(affordable ? Color.accentColor : .secondary)
+                            Text("\(perk.cost) CP").font(.caption2.weight(.bold)).foregroundStyle(affordable ? Color.accentColor : Color.secondary)
                         }
                     }
                     Text(perk.name).font(.callout.weight(.semibold)).lineLimit(2, reservesSpace: true)
@@ -501,6 +700,7 @@ private struct PerkTile: View {
             .buttonStyle(.plain)
             .disabled(!unlocked || !affordable)
             .opacity(unlocked ? 1 : 0.55)
+            .help(lockHelp)
         }
     }
 }
@@ -540,6 +740,7 @@ private struct TraitEffectsCard: View {
                                         .font(.caption.monospacedDigit().weight(.semibold))
                                         .foregroundStyle(r.isGood ? Color.primary : Color.orange)
                                 }
+                                .help(r.help)
                             }
                         }
                         .padding(10)
@@ -557,6 +758,7 @@ private struct TraitEffectsCard: View {
         let name: String
         let value: String
         let isGood: Bool
+        let help: String
     }
 
     struct Section: Identifiable {
@@ -568,27 +770,38 @@ private struct TraitEffectsCard: View {
     }
 
     static func sections(_ t: TraitBonuses) -> [Section] {
-        func rowPct(_ name: String, _ v: Double, lowerIsBetter: Bool = false) -> Row? {
-            guard abs(v) > 0.0001 else { return nil }
-            let shown = lowerIsBetter ? -v : v
-            let text = "\(shown > 0 ? "+" : "−")\(Int((abs(shown) * 100).rounded()))%"
-            return Row(name: name, value: text, isGood: v > 0)
+        func formatPct(_ v: Double) -> String? {
+            let mag = abs(v) * 100
+            let whole = Int(mag.rounded())
+            if whole > 0 { return "\(v > 0 ? "+" : "−")\(whole)%" }
+            guard mag >= 0.05 else { return nil }
+            let dec = Fmt.trim(mag, 1)
+            guard dec != "0" else { return nil }
+            return "\(v > 0 ? "+" : "−")\(dec)%"
         }
-        func rowPctSigned(_ name: String, _ v: Double, lowerIsBetter: Bool = false) -> Row? {
+        func rowPct(_ name: String, _ v: Double, lowerIsBetter: Bool = false, help: String = "") -> Row? {
+            let shown = lowerIsBetter ? -v : v
+            guard let text = formatPct(shown) else { return nil }
+            return Row(name: name, value: text, isGood: v > 0, help: help)
+        }
+        func rowPctSigned(_ name: String, _ v: Double, lowerIsBetter: Bool = false, help: String = "") -> Row? {
             // For fields where negative raw value means cheaper/lower (e.g. payroll).
-            guard abs(v) > 0.0001 else { return nil }
-            let text = "\(v > 0 ? "+" : "−")\(Int((abs(v) * 100).rounded()))%"
-            return Row(name: name, value: text, isGood: lowerIsBetter ? v < 0 : v > 0)
+            guard let text = formatPct(v) else { return nil }
+            return Row(name: name, value: text, isGood: lowerIsBetter ? v < 0 : v > 0, help: help)
         }
-        func rowNum(_ name: String, _ v: Double, _ suffix: String = "", digits: Int = 1, lowerIsBetter: Bool = false) -> Row? {
-            guard abs(v) > 0.0001 else { return nil }
+        func rowNum(_ name: String, _ v: Double, _ suffix: String = "", digits: Int = 1, lowerIsBetter: Bool = false, help: String = "") -> Row? {
             let shown = lowerIsBetter ? -v : v
-            let text = "\(shown > 0 ? "+" : "−")\(Fmt.trim(abs(shown), digits))\(suffix)"
-            return Row(name: name, value: text, isGood: v > 0)
+            guard abs(shown) >= 0.0005 else { return nil }
+            let num = Fmt.trim(abs(shown), digits)
+            guard num != "0" else { return nil }
+            let text = "\(shown > 0 ? "+" : "−")\(num)\(suffix)"
+            return Row(name: name, value: text, isGood: v > 0, help: help)
         }
-        func rowLogMult(_ name: String, _ v: Double) -> Row? {
-            guard abs(v) > 0.0001 else { return nil }
-            return Row(name: name, value: "×\(Fmt.trim(pow(10, v), 2))", isGood: v > 0)
+        func rowLogMult(_ name: String, _ v: Double, help: String = "") -> Row? {
+            guard abs(v) >= 0.002 else { return nil }
+            let mult = Fmt.trim(pow(10, v), 2)
+            guard mult != "1" else { return nil }
+            return Row(name: name, value: "×\(mult)", isGood: v > 0, help: help)
         }
         func compact(_ items: [Row?]) -> [Row] { items.compactMap { $0 } }
 
@@ -598,14 +811,14 @@ private struct TraitEffectsCard: View {
                 symbol: "lightbulb.fill",
                 color: .purple,
                 rows: compact([
-                    rowPct("Research speed", t.rp),
-                    rowPct("Frontier research", t.frontierRP),
-                    rowNum("Founder research", t.founderRP, " researcher"),
-                    rowLogMult("Effective training compute", t.algo),
-                    rowPct("Science speed & yield", t.science),
-                    rowPct("Eureka odds", t.eureka),
-                    rowPct("Alien insight", t.insight),
-                    rowPct("Self-improvement gains", t.rsi),
+                    rowPct("Research speed", t.rp, help: "Multiplier applied to overall daily research output."),
+                    rowPct("Frontier research", t.frontierRP, help: "Extra speed on late-game and frontier techniques."),
+                    rowNum("Founder research", t.founderRP, " researcher", help: "Extra researcher-equivalents contributed directly by you."),
+                    rowLogMult("Effective training compute", t.algo, help: "Algorithmic efficiency multiplier applied to training runs."),
+                    rowPct("Science speed & yield", t.science, help: "Boosts progress and discovery yield in science labs."),
+                    rowPct("Eureka odds", t.eureka, help: "Higher chance of sudden research breakthroughs."),
+                    rowPct("Alien insight", t.insight, help: "Faster progress studying alien artifacts and xeno techniques."),
+                    rowPct("Self-improvement gains", t.rsi, help: "Stronger gains from recursive self-improvement loops."),
                 ])
             ),
             Section(
@@ -613,16 +826,16 @@ private struct TraitEffectsCard: View {
                 symbol: "memorychip.fill",
                 color: .teal,
                 rows: compact([
-                    rowPct("Hardware & rentals", t.hardware, lowerIsBetter: true),
-                    rowPct("Site build cost", t.hardwareCapex, lowerIsBetter: true),
-                    rowPct("Lead times", t.leadTime, lowerIsBetter: true),
-                    rowPct("Vendor allocation", t.allocation),
-                    rowNum("Training MFU", t.mfu * 100, " pts", digits: 0),
-                    rowPct("Power costs", t.power, lowerIsBetter: true),
-                    rowPct("Loss spikes", t.spikes, lowerIsBetter: true),
-                    rowPct("Chip design speed", t.chipDesign),
-                    rowPct("Chip-sales demand", t.chipSales),
-                    rowPct("Chip-lease margin", t.capexSell),
+                    rowPct("Hardware & rentals", t.hardware, lowerIsBetter: true, help: "Price change on accelerator purchases and cloud rentals (negative is cheaper)."),
+                    rowPct("Site build cost", t.hardwareCapex, lowerIsBetter: true, help: "Capex change when building datacenters and sites (negative is cheaper)."),
+                    rowPct("Lead times", t.leadTime, lowerIsBetter: true, help: "Delivery wait change for ordered hardware (negative is faster)."),
+                    rowPct("Vendor allocation", t.allocation, help: "Share of scarce vendor shipments offered to your lab."),
+                    rowNum("Training MFU", t.mfu * 100, " pts", digits: 0, help: "Additive Model FLOPs Utilization percentage points during training."),
+                    rowPct("Power costs", t.power, lowerIsBetter: true, help: "Electricity bill modifier across owned sites (negative is cheaper)."),
+                    rowPct("Loss spikes", t.spikes, lowerIsBetter: true, help: "Frequency change of training instability spikes (negative is better)."),
+                    rowPct("Chip design speed", t.chipDesign, help: "Speed and quality multiplier for custom silicon programmes."),
+                    rowPct("Chip-sales demand", t.chipSales, help: "Demand modifier when selling custom accelerators externally."),
+                    rowPct("Chip-lease margin", t.capexSell, help: "Margin boost on leasing or reselling spare hardware."),
                 ])
             ),
             Section(
@@ -630,13 +843,13 @@ private struct TraitEffectsCard: View {
                 symbol: "cylinder.split.1x2.fill",
                 color: .blue,
                 rows: compact([
-                    rowLogMult("Data efficiency", t.dataEfficiency),
-                    rowPct("Usable training tokens", t.dataTokens),
-                    rowPct("RL compute", t.rlEfficiency, lowerIsBetter: true),
-                    rowPct("Post-training cost", t.postTrainCost, lowerIsBetter: true),
-                    rowPct("Distillation bonus", t.distill),
-                    rowPct("Tokens/sec", t.tps),
-                    rowPct("Serving throughput", t.throughput),
+                    rowLogMult("Data efficiency", t.dataEfficiency, help: "How much model quality you extract per training token."),
+                    rowPct("Usable training tokens", t.dataTokens, help: "Extra effective corpus size available to your training runs."),
+                    rowPct("RL compute", t.rlEfficiency, lowerIsBetter: true, help: "Compute cost modifier for reinforcement learning rollouts (negative is cheaper)."),
+                    rowPct("Post-training cost", t.postTrainCost, lowerIsBetter: true, help: "Compute cost modifier for RLHF/post-training (negative is cheaper)."),
+                    rowPct("Distillation bonus", t.distill, help: "Extra quality transferred when distilling from larger teacher models."),
+                    rowPct("Tokens/sec", t.tps, help: "Inference latency/speed multiplier on served models."),
+                    rowPct("Serving throughput", t.throughput, help: "Serving capacity multiplier per accelerator."),
                 ])
             ),
             Section(
@@ -644,16 +857,16 @@ private struct TraitEffectsCard: View {
                 symbol: "sparkles",
                 color: .orange,
                 rows: compact([
-                    rowPct("Consumer demand", t.consumer),
-                    rowPct("API demand", t.api),
-                    rowPct("Enterprise deals", t.enterprise),
-                    rowPct("Agent seats", t.agentSeats),
-                    rowNum("Brand / month", t.brand),
-                    rowPct("Open-weights brand", t.openBrand),
-                    rowPct("Open community", t.openCommunity),
-                    rowPct("Agent quality", t.swarm),
-                    rowNum("Swarm coordination", t.coordination, digits: 2),
-                    rowPct("Digital-workforce market", t.labor),
+                    rowPct("Consumer demand", t.consumer, help: "Demand modifier for consumer subscriptions and chat usage."),
+                    rowPct("API demand", t.api, help: "Demand modifier for developer API traffic."),
+                    rowPct("Enterprise deals", t.enterprise, help: "Conversion and size modifier for enterprise contracts."),
+                    rowPct("Agent seats", t.agentSeats, help: "Demand modifier for deployed agent seat licenses."),
+                    rowNum("Brand / month", t.brand, help: "Passive monthly brand drift from your lab identity."),
+                    rowPct("Open-weights brand", t.openBrand, help: "Brand multiplier earned when publishing open-weight models."),
+                    rowPct("Open community", t.openCommunity, help: "Research and ecosystem boost from open-source adoption."),
+                    rowPct("Agent quality", t.swarm, help: "Performance modifier for autonomous agent swarms."),
+                    rowNum("Swarm coordination", t.coordination, digits: 2, help: "Coordination bonus reducing multi-agent overhead."),
+                    rowPct("Digital-workforce market", t.labor, help: "Market demand modifier for AI labor replacements."),
                 ])
             ),
             Section(
@@ -661,10 +874,10 @@ private struct TraitEffectsCard: View {
                 symbol: "person.2.fill",
                 color: .indigo,
                 rows: compact([
-                    rowPctSigned("Payroll", t.payroll, lowerIsBetter: true),
-                    rowNum("Hiring skill", t.hiring, digits: 0),
-                    rowPct("Poaching risk", t.retention, lowerIsBetter: true),
-                    rowNum("Morale / month", t.morale),
+                    rowPctSigned("Payroll", t.payroll, lowerIsBetter: true, help: "Market salary modifier across your entire team (negative is cheaper)."),
+                    rowNum("Hiring skill", t.hiring, digits: 0, help: "Skill offset on incoming job candidates."),
+                    rowPct("Poaching risk", t.retention, lowerIsBetter: true, help: "Chance competitors poach staff (negative is safer)."),
+                    rowNum("Morale / month", t.morale, help: "Passive monthly morale drift across employees."),
                 ])
             ),
             Section(
@@ -672,10 +885,10 @@ private struct TraitEffectsCard: View {
                 symbol: "checkmark.shield.fill",
                 color: .green,
                 rows: compact([
-                    rowNum("Safety", t.safety, digits: 0),
-                    rowPct("Alignment drift", t.drift, lowerIsBetter: true),
-                    rowPct("Fines & settlements", t.fines, lowerIsBetter: true),
-                    rowPct("Diplomacy", t.diplomacy),
+                    rowNum("Safety", t.safety, digits: 0, help: "Additive safety score applied to models and audits."),
+                    rowPct("Alignment drift", t.drift, lowerIsBetter: true, help: "Drift rate in swarms and self-improvement (negative is safer)."),
+                    rowPct("Fines & settlements", t.fines, lowerIsBetter: true, help: "Regulatory penalty modifier (negative is smaller)."),
+                    rowPct("Diplomacy", t.diplomacy, help: "Boosts government standing and political capital gains."),
                 ])
             ),
             Section(
@@ -683,10 +896,10 @@ private struct TraitEffectsCard: View {
                 symbol: "dollarsign.circle.fill",
                 color: .mint,
                 rows: compact([
-                    rowPct("Round valuations", t.valuation),
-                    rowNum("Loan rates", t.loanRate, " pts", lowerIsBetter: true),
-                    rowNum("Cash yield", t.yield, " pts"),
-                    rowNum("Board confidence / month", t.confidence),
+                    rowPct("Round valuations", t.valuation, help: "Valuation multiplier during venture funding rounds."),
+                    rowNum("Loan rates", t.loanRate, " pts", lowerIsBetter: true, help: "Interest-rate offset on credit facilities (negative is cheaper)."),
+                    rowNum("Cash yield", t.yield, " pts", help: "Extra annualized yield earned on idle cash."),
+                    rowNum("Board confidence / month", t.confidence, help: "Passive monthly drift in board confidence."),
                 ])
             ),
         ]

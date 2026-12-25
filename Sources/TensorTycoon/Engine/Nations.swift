@@ -399,7 +399,7 @@ enum Nations {
         let home = HQ.region(s)
         var picked = lines.filter { $0.region == home }.map { "\($0.region.title): \($0.text)" }
         if let mine = countries.first(where: { $0.country == s.hqCountry }) { picked.append("\(HQ.country(s).name): \(mine.text)") }
-        if let other = lines.filter({ $0.region != home && $0.size >= 6 }).max(by: { $0.size < $1.size }) { picked.append("\(other.region.title): \(other.text)") }
+        if let other = lines.filter({ $0.region != home && $0.size >= 6 }).max(by: { $0.size != $1.size ? $0.size < $1.size : $0.region.index > $1.region.index }) { picked.append("\(other.region.title): \(other.text)") }
         guard !picked.isEmpty else { return }
         let big = (lines.first { $0.region == home }?.size ?? 0) >= 8 || (countries.first { $0.country == s.hqCountry }?.size ?? 0) >= 6
         Sim.news(&s, "National AI strategies for \(year)",
@@ -528,9 +528,13 @@ enum Nations {
         func pct(_ f: Double) -> String { abs(f - 1) < 0.005 ? "no change" : "\(f < 1 ? "−" : "+")\(Fmt.trim(abs(f - 1) * 100, 0))%" }
         let place = HQ.isDefault(s) ? home.short : HQ.country(s).name
         let chips = chipFactor(s)
+        let hasEuroFab = s.semi.bookings.contains { $0.foundry == "euro_fab" && $0.end > s.date }
+        let cnExports = home != .china && s.nations.level(.china, .exports) > 50
         out.append(("Chips & cloud", pct(chips), "\(place) compute subsidies at \(Int(homeLevel(s, .subsidy).rounded()))"
                     + (home != .us ? "; US export controls at \(Int(s.nations.level(.us, .exports).rounded()))" : "")
-                    + (diffusionCapped(s) ? "; Tier 2 under the US diffusion rule" : ""), chips < 0.995 ? true : (chips > 1.005 ? false : nil)))
+                    + (cnExports ? "; Chinese mineral controls at \(Int(s.nations.level(.china, .exports).rounded()))" : "")
+                    + (diffusionCapped(s) ? "; Tier 2 under the US diffusion rule" : "")
+                    + (hasEuroFab ? "; EuroFoundry Dresden buffers custom silicon from Pacific export shocks" : ""), chips < 0.995 ? true : (chips > 1.005 ? false : nil)))
         let cand = candidateFactor(s)
         out.append(("Candidates", pct(cand), "\(place) talent visas at \(Int(homeLevel(s, .visas).rounded()))", cand > 1.005 ? true : (cand < 0.995 ? false : nil)))
         if !HQ.isDefault(s) {
@@ -542,12 +546,16 @@ enum Nations {
         let data = dataPriceFactor(s)
         out.append(("Licensed data", pct(data), "\(place) data rules at \(Int(homeLevel(s, .data).rounded())); scraped-data lawsuits \(pct(dataLawsuitFactor(s)))", data < 0.995 ? true : (data > 1.005 ? false : nil)))
         if diffusionCapped(s) {
-            out.append(("Chip allocation", pct(exportCapFactor(s)), "Tier 2 under the US AI Diffusion Rule (January–May 2025)", false))
+            out.append(("Chip allocation", pct(exportCapFactor(s)), "Tier 2 under the US AI Diffusion Rule (January–May 2025)\(hasEuroFab ? "; EuroFoundry Dresden remains open for custom silicon" : "")", false))
         }
         let regions = Set(s.sites.compactMap { Region.of(location: $0.locationID) })
         for r in Region.allCases where regions.contains(r) {
-            let f = powerFactor(s, location: r.locations.first ?? "")
-            out.append(("Power \(r.inPlace)", pct(f), "\(r.short) energy policy at \(Int(s.nations.level(r, .energy).rounded()))", f < 0.995 ? true : (f > 1.005 ? false : nil)))
+            let siteLoc = s.sites.first { Region.of(location: $0.locationID) == r }?.locationID ?? (r.locations.first ?? "")
+            let f = powerFactor(s, location: siteLoc)
+            let country = CountryCatalog.country(ofLocation: siteLoc)
+            let label = country?.name ?? r.short
+            let policyLevel = country.map { Int(level(s, country: $0.id, .energy).rounded()) } ?? Int(s.nations.level(r, .energy).rounded())
+            out.append(("Power \(r.inPlace)", pct(f), "\(label) energy policy at \(policyLevel)", f < 0.995 ? true : (f > 1.005 ? false : nil)))
         }
         let ag = agencyFactor(s, home)
         out.append(("Agency budgets at home", pct(ag), "\(programme(home, .sovereign).prefix(1).uppercased() + programme(home, .sovereign).dropFirst()) at \(Int(s.nations.level(home, .sovereign).rounded()))", ag > 1.005 ? true : (ag < 0.995 ? false : nil)))
@@ -648,7 +656,7 @@ extension Nations {
             // 3.8: chip subsidies make own silicon pay; dear power makes efficiency pay.
             case .hardware: hw = 0.35 * (st.level(.subsidy) - 40) / 60; ht = programme(r, .subsidy)
             case .efficient: hw = -0.3 * (st.level(.energy) - 50) / 50 + (r == .china ? 0.2 * (s.nations.level(.us, .exports) - 50) / 50 : 0)
-                ht = r == .china ? "US export controls (efficiency routes around them)" : "\(r.short) power policy"
+                ht = r == .china ? "US export controls (efficiency routes around them)" : (st.level(.energy) < 50 ? "expensive \(r.short) power" : "\(r.short) power policy")
             }
             hw *= 1.5
             if abs(hw) >= 0.05 {
@@ -677,7 +685,7 @@ extension Nations {
             let noise = (roll(s, "focus|\(lab)|\(month)|\(f.rawValue)") - 0.5) * 0.16
             out.append((f, parts.reduce(noise) { $0 + $1.weight }, parts))
         }
-        return out.sorted { $0.1 > $1.1 }
+        return out.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.rawValue < $1.0.rawValue }
     }
 
     /// "Halcyon is moving into science because your science lead is 2 quarters old and EU research grants favour it."
@@ -726,7 +734,7 @@ extension Nations {
             if let next = s.nations.focus[c.id]?.nextReview, next <= s.date, s.year >= 2020 { reviewFocus(&s, c.id) }
         }
         let gone = Set(s.competitors.filter { !$0.alive }.map(\.id))
-        for id in gone { s.nations.focus[id] = nil }
+        for id in gone.sorted() { s.nations.focus[id] = nil }
         focusEffects(&s)
         queueReactions(&s)
         runReactions(&s)
@@ -853,8 +861,9 @@ extension Nations {
             let researchers = s.employees.filter { $0.role == .researcher && $0.talent != .loyal }.count
             let rich = c.cash > 1e9 || RivalEconomy.parent(c, s) != nil
             let kind: String
+            let poachOdds = 0.35 * max(0.25, 1 - clamp(s.traits.retention, -0.5, 0.75))
             if c.latest != nil && !RivalStrategy.controlsPrice(c) && (c.latest?.price ?? 0) > 0 && b.edge > 0 {
-                kind = researchers >= 6 && rich && roll(s, "poach|\(m.id.uuidString)") < 0.35 ? "poach" : "price"
+                kind = researchers >= 6 && rich && roll(s, "poach|\(m.id.uuidString)") < poachOdds ? "poach" : "price"
             } else {
                 kind = "follow"
             }
@@ -943,7 +952,7 @@ extension Nations {
     static func poach(_ s: inout GameState, _ i: Int, launch: String, why: String) {
         let lab = s.competitors[i]
         guard s.decisions.count < 3, !s.decisions.contains(where: { $0.kind == poachKind }),
-              let target = s.employees.filter({ $0.role == .researcher && $0.talent != .loyal }).max(by: { $0.skill < $1.skill }) else { return }
+              let target = s.employees.filter({ $0.role == .researcher && $0.talent != .loyal }).max(by: { ($0.skill, $0.id.uuidString) < ($1.skill, $1.id.uuidString) }) else { return }
         let raise = (target.salary * 0.35 / 1000).rounded() * 1000
         Events.addDecision(&s, kind: poachKind, title: "\(lab.def.name) offers \(target.name) a job",
                            body: "\(why) It wants the people behind \(launch): \(target.name) (skill \(Int(target.skill))) has an offer at 35% more pay.",
@@ -963,6 +972,10 @@ extension Nations {
             Sim.news(&s, "\(s.employees[e].name) stays", "You matched \(lab)'s offer.", .company, good: true)
         } else {
             let who = s.employees[e].name
+            if s.employees[e].talent == .loyal {
+                Sim.news(&s, "\(who) turns down \(lab)", "Despite your green light to walk, \(who) stayed loyal to \(s.companyName).", .company, good: true)
+                return
+            }
             s.employees.remove(at: e)
             if let i = s.competitors.firstIndex(where: { $0.id == parts[1] }) { s.competitors[i].brand = min(100, s.competitors[i].brand + 1) }
             Sim.news(&s, "\(who) joins \(lab)", "You let the offer stand.", .company, good: false)
@@ -1081,7 +1094,7 @@ extension Nations {
                 target[l.index] += d
                 pushes.append(Push(lever: l, delta: d, why: why))
             }
-            if c.id == s.hqCountry, let mine = s.models.filter(\.released).map(\.c).max(), mine >= Macro.frontier(date.decimalYear) - 0.3 {
+            if c.id == s.hqCountry, let mine = s.models.filter({ $0.released && ($0.releaseDate ?? $0.created) <= date }).map(\.c).max(), mine >= Macro.frontier(date.decimalYear) - 0.3 {
                 push(.subsidy, 5 * k, "\(s.companyName) is a national champion")
                 push(.sovereign, 3 * k, "\(s.companyName) is a national champion")
             }
@@ -1140,7 +1153,7 @@ extension Nations {
             }
             guard live, e.countries == ["all"] || e.countries.contains(s.hqCountry) else { continue }
             var extra = ""
-            if e.id == "us_diffusion" && HQ.country(s).diffusionTier >= 2 && !HQ.isDefault(s) {
+            if e.id == "us_diffusion" && HQ.country(s).diffusionTier >= 2 && !HQ.isDefault(s) && diffusionCapped(s) {
                 extra = " As a \(HQ.country(s).adjective) company you're in Tier 2: suppliers ration your chip orders (×\(Fmt.trim(exportCapFactor(s), 1))) and price in the licence risk until the rule settles."
             } else if e.id == "us_diffusion_end" && HQ.country(s).diffusionTier >= 2 && !HQ.isDefault(s) {
                 extra = " Your chip orders are back to normal."

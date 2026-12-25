@@ -3,19 +3,83 @@ import SwiftUI
 /// The Rivals hub's Labs tab: a card per lab in business (click for its profile), the labs that left the market, and
 /// the ones not founded yet.
 struct RivalLabsTab: View {
+    enum SortKey: String, CaseIterable, Identifiable {
+        case bestModel = "Best model"
+        case compute = "H100e"
+        case valuation = "Valuation"
+        case revenue = "Revenue"
+        case staff = "Staff"
+        case name = "Name"
+        var id: String { rawValue }
+    }
+
+    enum LabFilter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case openWeights = "Open weights"
+        case isPublic = "Public"
+        case independent = "Private"
+        case backed = "Backed / State"
+        var id: String { rawValue }
+    }
+
     @Environment(GameStore.self) private var store
+    @State private var sortBy: SortKey = .bestModel
+    @State private var filter: LabFilter = .all
     let open: (String) -> Void
 
     var body: some View {
         let s = store.game
-        let alive = RivalLifecycle.labsInBusiness(s).sorted { ($0.models.map(\.index).max() ?? -1) > ($1.models.map(\.index).max() ?? -1) }
+        let aliveAll = RivalLifecycle.labsInBusiness(s)
+        let filtered = aliveAll.filter { c in
+            switch filter {
+            case .all: true
+            case .openWeights: !c.openModels.isEmpty || s.nations.focus[c.id]?.rivalFocus == .openWeights
+            case .isPublic: c.isPublic
+            case .independent: !c.isPublic && RivalEconomy.parent(c, s) == nil
+            case .backed: RivalEconomy.parent(c, s) != nil
+            }
+        }
+        let alive = filtered.sorted { a, b in
+            switch sortBy {
+            case .bestModel: (a.models.map(\.index).max() ?? -1) > (b.models.map(\.index).max() ?? -1)
+            case .compute: a.computeH100e > b.computeH100e
+            case .valuation: a.valuation > b.valuation
+            case .revenue: a.revenueRun > b.revenueRun
+            case .staff: a.headcount > b.headcount
+            case .name: a.def.name < b.def.name
+            }
+        }
         let gone = s.competitors.filter { !$0.exitNote.isEmpty }.sorted { ($0.exitDate ?? .distantPast) > ($1.exitDate ?? .distantPast) }
         let later = s.competitors.filter { s.year < $0.def.founded.decimal }
         let watch = store.derived.watch
         VStack(alignment: .leading, spacing: 18) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 380), spacing: 14)], spacing: 14) {
-                ForEach(alive) { c in
-                    LabCard(comp: c, state: s, next: watch.first { $0.id == c.id }, open: open)
+            HStack(spacing: 10) {
+                Picker("Filter", selection: $filter) {
+                    ForEach(LabFilter.allCases) { f in Text(f.rawValue).tag(f) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityLabel("Filter rival labs")
+                Spacer(minLength: 8)
+                Text(Fmt.plural(alive.count, "lab")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Picker("Sort", selection: $sortBy) {
+                    ForEach(SortKey.allCases) { k in Text(k.rawValue).tag(k) }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .frame(width: 120)
+                .accessibilityLabel("Sort rival labs by")
+            }
+            .controlSize(.small)
+            if alive.isEmpty {
+                Card {
+                    EmptyStateView(symbol: "magnifyingglass", title: "No labs match", message: "Try switching the filter back to All.")
+                }
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 380), spacing: 14)], spacing: 14) {
+                    ForEach(alive) { c in
+                        LabCard(comp: c, state: s, next: watch.first { $0.id == c.id }, open: open)
+                    }
                 }
             }
             if !gone.isEmpty {
@@ -50,11 +114,13 @@ private struct LabCard: View {
         }
         .buttonStyle(.plain)
         .help("Open \(comp.def.name)'s profile")
+        .accessibilityLabel("\(comp.def.name), \(RivalEconomy.status(comp, state)), compute \(Fmt.count(comp.computeH100e)) H100e")
     }
 
     private var header: some View {
         let d = comp.def
         let best = comp.models.max { $0.index < $1.index }
+        let shipsOpen = !comp.openModels.isEmpty || state.nations.focus[comp.id]?.rivalFocus == .openWeights
         return HStack(alignment: .top, spacing: 12) {
             CompanyLogo(symbol: d.symbol, color: Theme.competitorColor(d.color), size: 42)
             VStack(alignment: .leading, spacing: 2) {
@@ -63,6 +129,7 @@ private struct LabCard: View {
                 HStack(spacing: 5) {
                     let status = RivalEconomy.status(comp, state)
                     Pill(text: status, color: RivalsStyle.statusColor(status))
+                    if shipsOpen { Pill(text: "Open weights", color: .teal, symbol: "lock.open.fill") }
                     if let spec = comp.spec { Pill(text: spec.kind.label, color: .secondary) }
                 }
             }
@@ -88,7 +155,7 @@ private struct LabCard: View {
         if let play = RivalStrategy.play(comp) {
             Label(play.title, systemImage: play.symbol)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(play.threat >= 2 ? .red : (play.threat == 1 ? .orange : .secondary))
+                .foregroundStyle(play.threat >= 2 ? Color.red : (play.threat == 1 ? Color.orange : Color.secondary))
             Text(comp.playReason).font(.caption).foregroundStyle(.secondary).lineLimit(2)
         } else if comp.models.isEmpty {
             Label("Building its first model, due around \(comp.def.firstModel.label)", systemImage: "hammer.fill")
@@ -101,7 +168,7 @@ private struct LabCard: View {
         if let n = next {
             Label("Next: \(n.project.name) · \(RivalIntel.windowText(n.outlook)) · forecast \(Fmt.score(n.outlook.index))", systemImage: "binoculars.fill")
                 .font(.caption)
-                .foregroundStyle(n.threat == .passYou ? .red : .secondary)
+                .foregroundStyle(n.threat == .passYou ? Color.red : Color.secondary)
         }
     }
 }
@@ -144,6 +211,8 @@ private struct GoneLabsCard: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .help("Open \(c.def.name)'s profile")
+                .accessibilityLabel("\(c.def.name), \(RivalEconomy.status(c, state))")
             }
         }
     }
@@ -172,6 +241,8 @@ struct AcquirePanel: View {
             HStack {
                 Text("Pay in stock")
                 Slider(value: $stockShare, in: 0...0.8, step: 0.05)
+                    .accessibilityLabel("Share paid in stock")
+                    .accessibilityValue(Fmt.pct(stockShare, decimals: 0))
                 Text(Fmt.pct(stockShare, decimals: 0)).font(.callout.monospacedDigit()).frame(width: 44)
             }
             SpecRow(label: "Cash", value: "\(Fmt.money(cashPart)) of \(Fmt.money(s.cash))")
@@ -179,7 +250,7 @@ struct AcquirePanel: View {
             SpecRow(label: "Antitrust block risk", value: Fmt.pct(risk, decimals: 0))
             Divider()
             Text("You'd inherit").font(.headline)
-            Text("\(haul.techs.count) secret technique\(haul.techs.count == 1 ? "" : "s") · \(haul.researchers) researchers · \(Fmt.int(haul.chips))× \(haul.chipName) · \(Fmt.count(haul.users)) chat users · \(Fmt.count(haul.seats)) agent seats\(haul.model.map { " · their model \($0)" } ?? "")")
+            Text("\(Fmt.plural(haul.techs.count, "secret technique")) · \(Fmt.plural(haul.researchers, "researcher")) · \(Fmt.int(haul.chips))× \(haul.chipName) · \(Fmt.count(haul.users)) chat users · \(Fmt.count(haul.seats)) agent seats\(haul.model.map { " · their model \($0)" } ?? "")")
                 .font(.callout).foregroundStyle(.secondary)
             if let blocker {
                 Label(blocker, systemImage: "lock.fill").font(.caption).foregroundStyle(.orange)

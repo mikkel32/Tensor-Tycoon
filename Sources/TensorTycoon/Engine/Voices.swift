@@ -232,7 +232,7 @@ enum Voices {
     }
 
     static func anyInvestor(_ s: GameState, _ key: String) -> CastMember? {
-        Cast.find(s, key: "investor|\(key)") { $0.castKind == .investor && NameBank.investors.contains($0.org) }
+        Cast.find(s, key: "investor|\(key)") { $0.castKind == .investor && (NameBank.investors.contains($0.org) || $0.org == "Submillisecond Ventures") }
     }
 
     static func official(_ s: GameState, _ key: String, _ test: (CastMember) -> Bool = { _ in true }) -> CastMember? {
@@ -242,7 +242,7 @@ enum Voices {
     /// A leader of another lab with something to lose: the strongest other labs first.
     static func rival(_ s: GameState, excluding: [String], _ key: String) -> CastMember? {
         let labs = s.competitors.filter { $0.alive && !excluding.contains($0.id) && !$0.models.isEmpty }
-            .sorted { ($0.models.map(\.index).max() ?? 0) > ($1.models.map(\.index).max() ?? 0) }.prefix(4).map(\.id)
+            .sorted { ($0.models.map(\.index).max() ?? 0, $0.id) > ($1.models.map(\.index).max() ?? 0, $1.id) }.prefix(4).map(\.id)
         let pool = labs.compactMap { Cast.voice(s, $0) }
         return Cast.weighted(s, "rival|\(key)", pool.map { ($0, 0.5 + $0.stature) })
     }
@@ -402,13 +402,13 @@ enum Voices {
         }
         // The researcher who led the work speaks first, sometimes.
         var qs: [String] = []
-        if let lead = s.employees.filter({ $0.role == .researcher }).max(by: { $0.skill < $1.skill }), Cast.roll(s, key + "|staff") < 0.45,
+        if let lead = s.employees.filter({ $0.role == .researcher }).max(by: { ($0.skill, $0.id.uuidString) < ($1.skill, $1.id.uuidString) }), Cast.roll(s, key + "|staff") < 0.45,
            let line = pick(&s, "plaunch.staff", v, key: key) {
             let what = Cast.pick(s, key + "|led", ["who led the work", "who ran the training", "who led the research team", "the project's research lead"]) ?? "who led the work"
             qs.append(shape(line, name: lead.name, desc: what, family: .careful, roll: Cast.roll(s, key + "|staffshape") * 0.75))
         }
         let leaderLab = leader?.lab ?? ""
-        let rivalVoice = top && !leaderLab.isEmpty ? Cast.voice(s, leaderLab) : rival(s, excluding: [], key)
+        let rivalVoice = (top && !leaderLab.isEmpty ? Cast.voice(s, leaderLab) : nil) ?? rival(s, excluding: [], key)
         let bank = top ? "plaunch.analyst.top" : (rank <= 5 ? "plaunch.analyst.mid" : "plaunch.analyst.low")
         var options: [(bank: String, speaker: CastMember?)] = [(bank, analyst(s, key))]
         if rank <= 3 { options.insert(("plaunch.rival.top", rivalVoice), at: Cast.roll(s, key + "|order") < 0.5 ? 0 : 1) }
@@ -455,9 +455,10 @@ enum Voices {
         var facts = [body]
         if !down, isRecordRound(s, amount, excluding: c.id), let rec = pick(&s, "round.ctx.record", v, key: key) { facts.append(rec) }
         let me = Cast.voice(s, c.id)
+        let investorFirst = Cast.roll(s, key + "|first") < 0.5
         let options: [(bank: String, speaker: CastMember?)] = down
             ? [("round.down.analyst", analyst(s, key)), ("round.down.self", me)]
-            : [(Cast.roll(s, key + "|first") < 0.5 ? "round.investor" : "round.self", Cast.roll(s, key + "|first") < 0.5 ? investor(s, fund: lead, key) : me),
+            : [(investorFirst ? "round.investor" : "round.self", investorFirst ? investor(s, fund: lead, key) : me),
                ("round.self", me), ("round.analyst", analyst(s, key))]
         let qs = quotes(&s, options, vars: v, key: key, second: 0.5)
         post(&s, title: t, facts: facts, quotes: qs, .finance, image: "stock_exchange")
@@ -465,9 +466,18 @@ enum Voices {
     }
 
     static func isRecordRound(_ s: GameState, _ amount: Double, excluding: String) -> Bool {
-        let rivals = s.competitors.flatMap { c in c.rounds.filter { $0.kind == .equity || $0.kind == .strategic }.map(\.amount) }
-        let mine = s.rounds.map(\.amount)
-        return amount > (rivals + mine).filter { $0 != amount }.max() ?? .infinity
+        var others: [Double] = []
+        for c in s.competitors {
+            let rounds = c.rounds.filter { $0.kind == .equity || $0.kind == .strategic }.map(\.amount)
+            if c.id == excluding && !rounds.isEmpty {
+                others.append(contentsOf: rounds.dropLast())
+            } else {
+                others.append(contentsOf: rounds)
+            }
+        }
+        others.append(contentsOf: s.rounds.map(\.amount))
+        guard let prevMax = others.max(), prevMax > 0 else { return false }
+        return amount > prevMax
     }
 
     /// A lab's historical round (before October 2026): an analyst's read on it.
@@ -570,8 +580,9 @@ enum Voices {
         var v = base(s).merging(labVars(s, c.id)) { a, _ in a }
         v["model"] = model
         let t = pick(&s, c.def.openWeights ? "openrelease.title.open" : "openrelease.title", v, key: key) ?? title
-        let qs = quotes(&s, [("openrelease.self", Cast.voice(s, c.id)), (Cast.roll(s, key) < 0.5 ? "openrelease.critic" : "openrelease.analyst",
-                                                                          Cast.roll(s, key) < 0.5 ? critic(s, key) : analyst(s, key))],
+        let pickCritic = Cast.roll(s, key) < 0.5
+        let qs = quotes(&s, [("openrelease.self", Cast.voice(s, c.id)), (pickCritic ? "openrelease.critic" : "openrelease.analyst",
+                                                                          pickCritic ? critic(s, key) : analyst(s, key))],
                         vars: v, key: key, second: 0.7)
         post(&s, title: t, facts: [body], quotes: qs, .competitor, important: true, good: false)
         Pulse.react(&s, "openrelease", labs: [c.id], vars: v, key: key, importance: 0.6)
@@ -619,7 +630,8 @@ enum Voices {
     /// A bill's facts for templates: its name with an article ("the AI Liability Act", "the Frontier Compute Licensing
     /// bill"), and gates for lines that only suit a safety bill ({ifsafety}) or one that loosens rules ({ifdereg}).
     static func billVars(_ bill: PolicyCatalog.Bill) -> [String: String] {
-        let name = bill.title.hasSuffix("Act") ? bill.title : bill.title + " bill"
+        let alreadyNamed = ["Act", "Bill", "Order", "Rule"].contains { bill.title.hasSuffix($0) }
+        let name = alreadyNamed ? bill.title : bill.title + " bill"
         var v = ["bill": bill.title, "billid": bill.id, "billsafety": bill.safetyBill ? "1" : "0", "thebill": "the \(name)", "Thebill": "The \(name)"]
         if bill.safetyBill { v["ifsafety"] = "" }
         if bill.id == "preemption" || bill.id == "permitting" { v["ifdereg"] = "" }
@@ -663,7 +675,7 @@ enum Voices {
         let t = pick(&s, "build.title", v, key: key) ?? title
         var facts = [body]
         if mw >= 100, Cast.roll(s, key + "|local") < 0.6, let local = pick(&s, "build.ctx.local", v, key: key) { facts.append(local) }
-        let numbers = Cast.find(s, key: key) { $0.focus == "chips and datacentres" || $0.focus == "chips and AI labs" } ?? analyst(s, key)
+        let numbers = Cast.find(s, key: key) { $0.focus == "chips and datacentres" || $0.focus == "chips and AI labs" || $0.focus == "co-packaged optics" } ?? analyst(s, key)
         let qs = mw >= 50 ? quotes(&s, [("build.numbers", numbers), ("build.critic", critic(s, key))], vars: v, key: key, second: 0.4) : []
         post(&s, title: t, facts: facts, quotes: qs, .company, image: "dc_construction", important: true)
         if mw >= 100 { Pulse.react(&s, "build", labs: ["player"], vars: v, key: key, importance: min(1, mw / 2000)) }

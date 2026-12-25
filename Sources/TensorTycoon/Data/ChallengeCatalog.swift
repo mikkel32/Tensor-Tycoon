@@ -341,7 +341,7 @@ enum ChallengeCatalog {
                      first: 2025.85, cadence: 1, last: 2036, months: 6, purse: [800_000, 400_000, 200_000], grandPrize: 2_000_000, bar: 138,
                      minScore: 55, openTrack: true, publishes: true, entryCost: 750_000,
                      unit: "% regional skill gain", metricAtBar: 20, metricSlope: 0.9, metricMin: 0, metricMax: 60, decimals: 1,
-                     brand: 3.5, researchers: 3, publicTrust: 3.5, political: 3, regions: ["eu": 2, "india": 2, "jk": 1],
+                     brand: 3.5, researchers: 3, publicTrust: 3.5, political: 3, regions: ["eu": 2, "india": 2, "uk": 1],
                      outside: ["A national met-office team", "A monsoon-modelling university lab", "An open-climate non-profit"], outsideGap: 4,
                      task: "Release an open regional ensemble model that runs on a single commodity GPU and improves extreme-rain, storm and heat-wave warnings in under-served basins.",
                      grandGoal: "Beat operational regional ensembles by 20% skill on extreme-event lead times",

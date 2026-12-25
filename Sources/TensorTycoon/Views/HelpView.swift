@@ -41,11 +41,13 @@ struct HelpView: View {
         let found = Glossary.search(query).filter { topic == nil || $0.category == topic }
         return Card {
             CardHeader("Glossary", symbol: "book.closed.fill",
-                       subtitle: "\(GlossaryTerm.allCases.count) terms in plain language. Click one for more and for where you see it.")
+                       subtitle: "\(Fmt.plural(GlossaryTerm.allCases.count, "term")) in plain language. Click one for more and for where you see it.")
             HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                 TextField("Search, for example goodput or runway", text: $query)
                     .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Search glossary")
+                    .help("Filter terms by name, alias, or explanation")
                 if searching {
                     Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                         .buttonStyle(.borderless)
@@ -58,14 +60,23 @@ struct HelpView: View {
                 }
                 .labelsHidden()
                 .frame(width: 190)
+                .accessibilityLabel("Glossary topic")
+                .help("Filter glossary by topic")
             }
             if found.isEmpty {
-                Text(searching ? "No term matches \"\(query)\". Try one word, like \"runway\" or \"index\"." : "No terms in this topic.")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .padding(.vertical, 6)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(searching ? "No term matches \"\(query)\". Try one word, like \"runway\", \"CPO\", or \"index\"." : "No terms in this topic.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    if searching || topic != nil {
+                        Button("Clear filters") { query = ""; topic = nil }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                    }
+                }
+                .padding(.vertical, 6)
             } else if searching {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    ForEach(found) { t in termRow(t) }
+                    ForEach(found) { t in termRow(t, showCategory: topic == nil) }
                 }
             } else {
                 LazyVStack(alignment: .leading, spacing: 8) {
@@ -73,15 +84,15 @@ struct HelpView: View {
                         Label(c.rawValue, systemImage: c.symbol)
                             .font(.headline)
                             .padding(.top, 6)
-                        ForEach(found.filter { $0.category == c }) { t in termRow(t) }
+                        ForEach(found.filter { $0.category == c }) { t in termRow(t, showCategory: false) }
                     }
                 }
             }
         }
     }
 
-    private func termRow(_ t: GlossaryTerm) -> some View {
-        GlossaryRow(term: t, expanded: expanded.contains(t)) {
+    private func termRow(_ t: GlossaryTerm, showCategory: Bool) -> some View {
+        GlossaryRow(term: t, expanded: expanded.contains(t), showCategory: showCategory) {
             if expanded.contains(t) { expanded.remove(t) } else { expanded.insert(t) }
         }
     }
@@ -92,6 +103,7 @@ private struct GlossaryRow: View {
     @Environment(GameStore.self) private var store
     let term: GlossaryTerm
     let expanded: Bool
+    var showCategory = false
     let toggle: () -> Void
 
     var body: some View {
@@ -102,8 +114,14 @@ private struct GlossaryRow: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .frame(width: 12)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(term.title).font(.callout.weight(.semibold))
+                        HStack(spacing: 6) {
+                            Text(term.title).font(.callout.weight(.semibold))
+                            if showCategory {
+                                Pill(text: term.category.rawValue, color: .secondary)
+                            }
+                        }
                         Text(term.definition).font(.callout).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -112,6 +130,7 @@ private struct GlossaryRow: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .help(expanded ? "Collapse details" : "Expand details")
             .accessibilityHint(expanded ? "Hides the details" : "Shows how it works and where you see it")
             if expanded {
                 VStack(alignment: .leading, spacing: 6) {
@@ -119,12 +138,19 @@ private struct GlossaryRow: View {
                     if let screen = term.screen {
                         Button("Where you see it: \(screen.title)") { store.open(screen) }
                             .buttonStyle(.link)
+                            .help("Open \(screen.title)")
                     }
                 }
                 .padding(.leading, 20)
             }
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, expanded ? 8 : 3)
+        .padding(.horizontal, expanded ? 10 : 0)
+        .background(expanded ? Theme.insetFill : Color.clear, in: .rect(cornerRadius: Theme.Radius.inset))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.inset)
+                .strokeBorder(expanded ? Theme.hairline : Color.clear, lineWidth: 0.5)
+        )
     }
 }
 
@@ -144,7 +170,9 @@ private struct HowAGameGoesCard: View {
     var body: some View {
         Card {
             CardHeader(title: "How a game goes", symbol: "map.fill") {
-                Button("Era briefing") { store.showEraIntro = true }.buttonStyle(.link)
+                Button("Era briefing") { store.showEraIntro = true }
+                    .buttonStyle(.link)
+                    .help("Review the era's backdrop and opening guide")
             }
             ForEach(Array(Self.steps.enumerated()), id: \.offset) { i, step in
                 Button {
@@ -174,19 +202,42 @@ private struct HowAGameGoesCard: View {
 private struct ShortcutsCard: View {
     var body: some View {
         let speeds = GameStore.speeds.dropFirst().map { $0.label }.joined(separator: ", ")
+        let maxSpeed = max(1, GameStore.speeds.count - 1)
         Card {
-            CardHeader("Keyboard shortcuts", symbol: "keyboard")
-            ShortcutRow(keys: "⌘K", action: "Go to a screen, a rival lab or a glossary term")
-            ShortcutRow(keys: "⇧⌘P", action: "Pause or resume")
-            ShortcutRow(keys: "⌘1 – ⌘5", action: "Game speed: \(speeds)")
-            ShortcutRow(keys: "⌘→", action: "Advance one day")
-            ShortcutRow(keys: "⌘S", action: "Save the game")
-            ShortcutRow(keys: "⌘?", action: "Open Help & Glossary")
-            ShortcutRow(keys: "⇧⌘N", action: "Save and go back to the main menu")
+            CardHeader("Keyboard shortcuts", symbol: "keyboard",
+                       subtitle: "Matches the Game, Go and Help menus")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Game & time").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
+                ShortcutRow(keys: "⌘S", action: "Save the game")
+                ShortcutRow(keys: "⇧⌘P", action: "Pause or resume")
+                ShortcutRow(keys: "⌘1 – ⌘\(maxSpeed)", action: "Game speed: \(speeds)")
+                ShortcutRow(keys: "⌘→", action: "Advance one day")
+                ShortcutRow(keys: "⇧⌘N", action: "Save and return to the main menu")
+            }
             Divider()
-            ShortcutRow(keys: "↑ ↓  Return", action: "Pick a result in the ⌘K palette and go")
-            ShortcutRow(keys: "Return", action: "The highlighted button in a sheet")
-            ShortcutRow(keys: "Esc", action: "Close a sheet or the palette; \"Decide later\" on an inbox offer")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Go menu & navigation").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
+                ShortcutRow(keys: "⌘K", action: "Go to a screen, rival, tech, chip or glossary term")
+                ShortcutRow(keys: "⌘[ / ⌘]", action: "Back and forward in history")
+                ShortcutRow(keys: "⌥⌘1", action: "Dashboard")
+                ShortcutRow(keys: "⌥⌘2", action: "Model Lab")
+                ShortcutRow(keys: "⌥⌘3", action: "Training Runs")
+                ShortcutRow(keys: "⌥⌘4", action: "Models & Serving")
+                ShortcutRow(keys: "⌥⌘5", action: "Research")
+                ShortcutRow(keys: "⌥⌘6", action: "Strategy & Traits")
+                ShortcutRow(keys: "⌥⌘7", action: "Semiconductors")
+                ShortcutRow(keys: "⌥⌘8", action: "Custom Silicon")
+                ShortcutRow(keys: "⌥⌘9", action: "Finance")
+                ShortcutRow(keys: "⌥⌘0", action: "Leaderboard")
+                ShortcutRow(keys: "⌘?", action: "Open Help & Glossary")
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Palette & sheets").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
+                ShortcutRow(keys: "↑ ↓  ↩", action: "Pick a result in the ⌘K palette and go")
+                ShortcutRow(keys: "↩", action: "The highlighted button in a sheet")
+                ShortcutRow(keys: "Esc", action: "Close a sheet or palette; \"Decide later\" on inbox offers")
+            }
         }
     }
 }
@@ -198,8 +249,13 @@ private struct ShortcutRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(keys)
-                .font(.callout.monospacedDigit().weight(.semibold))
-                .frame(width: 92, alignment: .leading)
+                .font(.caption.monospaced().weight(.semibold))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .frame(minWidth: 74, alignment: .center)
+                .background(Theme.insetFill, in: .rect(cornerRadius: 5))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.hairline, lineWidth: 0.5))
+                .fixedSize()
             Text(action).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
@@ -224,11 +280,12 @@ private struct HintSettingsCard: View {
                 Button("Show hints again") {
                     seen = ""
                     enabled = true
-                    store.show("Hints will show again on \(ScreenGuide.screens.count) screens")
+                    store.show("Hints will show again on \(Fmt.plural(ScreenGuide.screens.count, "screen"))")
                 }
                 .disabled(dismissed == 0 && enabled)
+                .help("Resets all dismissed first-visit hints and turns hints back on")
                 Spacer()
-                Text("\(dismissed) of \(ScreenGuide.screens.count) dismissed").font(.caption).foregroundStyle(.secondary)
+                Text("\(dismissed) of \(ScreenGuide.screens.count) dismissed").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
         }
     }
@@ -279,6 +336,7 @@ struct HelpLink: View {
     var body: some View {
         Button("More on \(term.title)") { shown.toggle() }
             .buttonStyle(.link)
+            .help("Explain \(term.title)")
             .popover(isPresented: $shown, arrowEdge: .bottom) {
                 GlossaryPopover(term: term) { shown = false }
             }
@@ -316,6 +374,7 @@ struct GlossaryPopover: View {
                     HelpRouter.shared.show(term, in: store)
                 }
                 .buttonStyle(.link)
+                .help("Open \(term.title) in Help & Glossary")
             }
             .font(.caption)
         }

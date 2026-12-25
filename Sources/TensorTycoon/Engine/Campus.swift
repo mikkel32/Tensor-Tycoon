@@ -130,7 +130,7 @@ enum Campus {
     /// The most chips of `a` you could order for `site` right now: allocation, cash and free power.
     static func maxOrder(_ a: Accelerator, site: Site, _ s: GameState) -> Int {
         guard let unit = Economy.price(a, s), unit > 0 else { return 0 }
-        let freeKW = max(0, site.capacityKW - Economy.siteLoadKW(s, site.id))
+        let freeKW = max(0, Economy.siteCapacityKW(site, s) - Economy.siteLoadKW(s, site.id))
         var n = min(Double(Economy.allocationLimit(a, s)), max(0, s.cash) / unit, freeKW / max(0.001, Economy.chipKW(a)))
         // 3.9: your own fab line takes six months of output per order and holds twelve (what buyHardware checks).
         if AlienFab.isAlienChip(a.id) { n = min(n, Double(min(AlienFab.maxOrder(s), AlienFab.backlogRoom(s)))) }

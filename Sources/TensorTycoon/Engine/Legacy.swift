@@ -33,7 +33,7 @@ enum LegacyPerk: String, CaseIterable, Identifiable, Sendable {
         case .trusted: "Brand +6 and public trust +6 from day one."
         case .oldMoney: "Your old investors come back: 25% more starting cash."
         case .notebooks: "Your first two research projects start half done."
-        case .serial: "A cofounder who's done this before (ML engineer, skill 80) joins, and you get +1 culture point."
+        case .serial: "A co-founder who's done this before (ML engineer, skill 80) joins, and you get +1 culture point."
         case .cleared: "Start with 15 political capital and +4 standing with every government."
         case .scrappy: "+2 culture points and a credit score 40 points higher: you know what running out feels like."
         case .redTeam: "Model weights start at security level 2 and the safety record 3 points higher."
@@ -69,8 +69,8 @@ enum Legacy {
     /// A deterministic name for a veteran hire (no draw from the game's RNG, so perks never change the world).
     static func veteranName(_ s: GameState, _ key: String) -> String {
         let f = NameBank.first, l = NameBank.last
-        let a = Int(RivalIntel.unit("legacy|\(s.companyName)|\(key)|f") * Double(f.count)) % f.count
-        let b = Int(RivalIntel.unit("legacy|\(s.companyName)|\(key)|l") * Double(l.count)) % l.count
+        let a = max(0, Int(RivalIntel.unit("legacy|\(s.companyName)|\(key)|f") * Double(f.count))) % f.count
+        let b = max(0, Int(RivalIntel.unit("legacy|\(s.companyName)|\(key)|l") * Double(l.count))) % l.count
         return "\(f[a]) \(l[b])"
     }
 

@@ -26,14 +26,14 @@ enum RivalHistory {
             Round(year: 2023.06, label: "Multi-year partnership", amount: 1e10, post: 2.9e10, lead: "Microsoft", kind: .strategic),
             Round(year: 2023.9, label: "Employee tender", amount: 0, post: 8.6e10, lead: "Thrive Northern", kind: .tender),
             Round(year: 2024.75, label: "Convertible round", amount: 6.6e9, post: 1.57e11, lead: "Thrive Northern"),
-            Round(year: 2025.25, label: "Mega-round", amount: 4e10, post: 3e11, lead: "Vision Mega Fund"),
+            Round(year: 2025.245, label: "Mega-round", amount: 4e10, post: 3e11, lead: "Vision Mega Fund"),
             Round(year: 2025.8, label: "Secondary sale", amount: 0, post: 5e11, lead: "Thrive Northern", kind: .tender),
             Round(year: 2026.16, label: "Strategic round", amount: 5e10, post: 0, lead: "Amazon", quiet: true, kind: .strategic),
-            Round(year: 2026.25, label: "Mega-round", amount: 7.2e10, post: 8.52e11, lead: "Andromeda Ventures", quiet: true),
+            Round(year: 2026.245, label: "Mega-round", amount: 7.2e10, post: 8.52e11, lead: "Andromeda Ventures", quiet: true),
             Round(year: 2026.61, label: "Employee tender", amount: 0, post: 8.52e11, lead: "the company", kind: .tender),
             Round(year: 2026.92, label: "Strategic mega-round", amount: 3e10, post: 1.4e12, lead: "Falcon Sovereign Fund"),
         ],
-        // Anthropic: small Series A, then the cloud giants, then rounds that outran everyone.
+        // Anthropic: small Series A, then the cloud giants, then mega-rounds and a record $1.5T IPO.
         "halcyon": [
             Round(year: 2021.38, label: "Series A", amount: 1.24e8, post: 5.5e8, lead: "Founders Forge"),
             Round(year: 2022.3, label: "Series B", amount: 5.8e8, post: 4e9, lead: "Orbit Fund"),
@@ -48,10 +48,11 @@ enum RivalHistory {
             Round(year: 2026.12, label: "Series G", amount: 3e10, post: 3.8e11, lead: "Falcon Sovereign Fund", quiet: true),
             Round(year: 2026.31, label: "Strategic investment", amount: 1.5e10, post: 0, lead: "Amazon and Google", kind: .strategic),
             Round(year: 2026.41, label: "Series H", amount: 6.5e10, post: 9.65e11, lead: "Benchmark Hill", quiet: true),
+            Round(year: 2026.56, label: "MI455X strategic investment", amount: 5e9, post: 0, lead: "AMD", quiet: true, kind: .strategic),
             Round(year: 2026.88, label: "IPO & private placement", amount: 1.073e11, post: 1.5e12, lead: "public markets & strategic partners", quiet: true, kind: .ipo),
             Round(year: 2026.95, label: "Hardware credit facility", amount: 1.7e10, post: 0, lead: "bank syndicate", kind: .debt),
         ],
-        // xAI: three fast rounds, a merger with a social network, then its founder's rocket company.
+        // xAI: three fast rounds, a merger with a social network, then into its founder's rocket company (which IPO'd at $2.1T in June 2026).
         "xenon": [
             Round(year: 2023.91, label: "Series A", amount: 1.35e8, post: 6.7e8, lead: "Founders Forge"),
             Round(year: 2024.4, label: "Series B", amount: 6e9, post: 2.4e10, lead: "Kestrel Growth"),
@@ -63,8 +64,8 @@ enum RivalHistory {
         ],
         // DeepSeek: funded by its quant-fund parent until its first outside round.
         "dragonlake": [
-            Round(year: 2026.45, label: "First outside round", amount: 7.2e9, post: 5.5e10, lead: "Tidal Wave Capital"),
-            Round(year: 2026.90, label: "Series B", amount: 5e9, post: 8.5e10, lead: "Tidal Wave Capital"),
+            Round(year: 2026.45, label: "Series A (first outside round)", amount: 7.2e9, post: 5.5e10, lead: "Tidal Wave Capital"),
+            Round(year: 2026.90, label: "Series B", amount: 5e9, post: 8.5e10, lead: "Orbit Fund"),
         ],
         // Mistral: Europe's champion.
         "sirocco": [
@@ -72,7 +73,7 @@ enum RivalHistory {
             Round(year: 2023.94, label: "Series A", amount: 4.15e8, post: 2.2e9, lead: "Andromeda Ventures"),
             Round(year: 2024.45, label: "Series B", amount: 6.45e8, post: 6.2e9, lead: "General Atlas"),
             Round(year: 2025.68, label: "Series C", amount: 2e9, post: 1.37e10, lead: "a European chip-equipment maker", kind: .strategic),
-            Round(year: 2026.18, label: "Data-centre debt", amount: 8.3e8, post: 0, lead: "a bank syndicate", kind: .debt),
+            Round(year: 2026.18, label: "Datacenter debt", amount: 8.3e8, post: 0, lead: "a bank syndicate", kind: .debt),
             Round(year: 2026.69, label: "Series D", amount: 3.5e9, post: 2.4e10, lead: "Kestrel Growth"),
         ],
         // SSI: billions raised before shipping anything.
@@ -108,7 +109,8 @@ enum RivalHistory {
         case "aletheia": pts = [(2024.4, 10), (2025, 40), (2026.7, 60), (2026.96, 75)]
         default: pts = [(2016, 50)]
         }
-        return Int(interpolate(pts, at: y))
+        let safeY = y.isFinite ? clamp(y, 2016, end) : end
+        return Int(interpolate(pts, at: safeY))
     }
 
     /// Earliest year each independent lab would consider listing.

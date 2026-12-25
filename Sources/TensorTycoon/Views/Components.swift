@@ -75,7 +75,7 @@ struct Card<Content: View>: View {
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.background.secondary, in: .rect(cornerRadius: Theme.Radius.card))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).strokeBorder(.separator.opacity(0.6), lineWidth: 0.5))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).strokeBorder(Theme.hairline, lineWidth: 0.6))
     }
 }
 
@@ -97,7 +97,12 @@ struct CardHeader<Trailing: View>: View {
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 Text(title).font(TypeRamp.cardTitle)
                     .accessibilityAddTraits(.isHeader)
-                if let subtitle { Text(subtitle).font(TypeRamp.caption).foregroundStyle(.secondary) }
+                if let subtitle {
+                    Text(subtitle)
+                        .font(TypeRamp.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: Theme.Space.s)
             trailing
@@ -196,6 +201,7 @@ struct PageHeader: View {
             }
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 Text(title).font(TypeRamp.pageTitle)
+                    .lineLimit(2)
                     .accessibilityAddTraits(.isHeader)
                 if let subtitle {
                     Text(subtitle).font(.callout).foregroundStyle(.secondary)
@@ -324,7 +330,7 @@ struct HeroBanner<Overlay: View>: View {
                 }
             }
             .clipShape(.rect(cornerRadius: Theme.Radius.hero))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.hero).strokeBorder(.white.opacity(0.08)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.hero).strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
             .help(credit)
     }
 }
@@ -455,12 +461,13 @@ struct StatTile: View {
                 .minimumScaleFactor(0.6)
             if let detail {
                 Text(detail).font(TypeRamp.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .help(detail)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.background.secondary, in: .rect(cornerRadius: Theme.Radius.tile))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile).strokeBorder(.separator.opacity(0.6), lineWidth: 0.5))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile).strokeBorder(Theme.hairline, lineWidth: 0.6))
         .accessibilityElement(children: help == nil ? .combine : .contain)
     }
 }
@@ -491,6 +498,7 @@ struct MetricTile: View {
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(Theme.hairline, lineWidth: 0.5))
             case .tinted:
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     if let symbol { Image(systemName: symbol).font(.caption).foregroundStyle(tint).accessibilityHidden(true) }
@@ -500,6 +508,7 @@ struct MetricTile: View {
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(tint.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.inset))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(tint.opacity(0.24), lineWidth: 0.5))
             case .plain:
                 HStack(spacing: Theme.Space.s) {
                     if let symbol { Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 18).accessibilityHidden(true) }
@@ -561,6 +570,8 @@ struct Pill: View {
         .padding(.vertical, 3)
         .foregroundStyle(color)
         .background(color.opacity(0.14), in: .capsule)
+        .overlay(Capsule().strokeBorder(color.opacity(0.24), lineWidth: 0.5))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -695,7 +706,7 @@ struct StageStrip: View {
                             .accessibilityHidden(true)
                         Text(st.title)
                             .font(.caption2.weight(st.status == .current ? .bold : .regular))
-                            .foregroundStyle(st.status == .current ? .primary : .secondary)
+                            .foregroundStyle(st.status == .current ? Color.primary : Color.secondary)
                             .lineLimit(2)
                             .multilineTextAlignment(.center)
                     }
@@ -858,6 +869,7 @@ struct CompanyLogo: View {
                 in: .rect(cornerRadius: size * 0.28)
             )
             .overlay(RoundedRectangle(cornerRadius: size * 0.28).strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+            .accessibilityHidden(true)
     }
 }
 
@@ -887,8 +899,8 @@ struct PhotoPill: View {
         .font(.caption2.weight(.semibold))
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(.black.opacity(0.62), in: .capsule)
-        .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
+        .background(.black.opacity(0.68), in: .capsule)
+        .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
     }
 }
 
@@ -929,17 +941,28 @@ struct ToastView: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: toast.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(toast.isError ? .orange : .green)
-            Text(toast.message).font(.callout).lineLimit(3)
+                .foregroundStyle(toast.isError ? Color.orange : Color.green)
+                .accessibilityHidden(true)
+            Text(toast.message)
+                .font(.callout)
+                .foregroundStyle(Color.primary)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+            Image(systemName: "xmark")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Color.secondary)
+                .accessibilityHidden(true)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(maxWidth: 520)
+        .padding(.vertical, 11)
+        .frame(maxWidth: 540)
         .glassEffect(.regular, in: .capsule)
         .overlay(
             Capsule()
-                .strokeBorder(toast.isError ? Color.orange.opacity(0.45) : Color.primary.opacity(0.14), lineWidth: 0.75)
+                .strokeBorder(toast.isError ? Color.orange.opacity(0.55) : Theme.hairline, lineWidth: 0.75)
         )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(toast.isError ? "Warning: \(toast.message)" : toast.message)
     }
 }
 
@@ -959,11 +982,14 @@ struct QuantityPicker: View {
         HStack(spacing: 6) {
             Button { value = max(range.lowerBound, value / 2) } label: { Image(systemName: "minus") }
                 .buttonStyle(.bordered)
+                .disabled(value <= range.lowerBound)
                 .help("Halve").accessibilityLabel("Halve the quantity")
             TextField("Qty", text: $text)
+                .font(.callout.monospacedDigit())
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 110)
                 .multilineTextAlignment(.center)
+                .accessibilityLabel("Quantity")
                 .onAppear { value = fit(value); text = Fmt.int(value) }
                 .onChange(of: text) { _, new in
                     let digits = new.filter(\.isNumber)
@@ -982,6 +1008,7 @@ struct QuantityPicker: View {
                 .onChange(of: range) { _, _ in value = fit(value) }
             Button { value = min(upper, max(1, value * 2)) } label: { Image(systemName: "plus") }
                 .buttonStyle(.bordered)
+                .disabled(value >= upper)
                 .help("Double").accessibilityLabel("Double the quantity")
             Menu("Presets") {
                 ForEach(presets.filter { range.contains($0) }, id: \.self) { p in
@@ -991,6 +1018,8 @@ struct QuantityPicker: View {
             }
             .menuStyle(.button)
             .fixedSize()
+            .disabled(upper <= range.lowerBound)
+            .help("Jump to a preset quantity")
         }
     }
 }
@@ -999,7 +1028,7 @@ extension View {
     func cardStyle() -> some View {
         self.padding(Theme.cardPadding)
             .background(.background.secondary, in: .rect(cornerRadius: Theme.Radius.card))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).strokeBorder(.separator.opacity(0.6), lineWidth: 0.5))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).strokeBorder(Theme.hairline, lineWidth: 0.6))
     }
 }
 
@@ -1012,7 +1041,7 @@ struct LogBarRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Text(label).font(.caption).frame(width: 120, alignment: .leading)
+            Text(label).font(.caption).lineLimit(1).frame(width: 120, alignment: .leading)
             Canvas { ctx, size in
                 func pos(_ v: Double) -> CGFloat { clamp((log10(max(v, 0.001)) + 1) / 3, 0, 1) * size.width }
                 let h = size.height
@@ -1027,6 +1056,10 @@ struct LogBarRow: View {
             .frame(height: 12)
             Text("\(Fmt.trim(ratio, ratio < 10 ? 2 : 0))×").font(.caption.monospacedDigit()).frame(width: 52, alignment: .trailing)
         }
+        .help("\(label): \(Fmt.trim(ratio, ratio < 10 ? 2 : 0))× vs 1.0× reference (green ≥ 1×, orange < 1×)")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue("\(Fmt.trim(ratio, ratio < 10 ? 2 : 0)) times reference")
     }
 }
 

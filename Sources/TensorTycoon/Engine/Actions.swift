@@ -25,7 +25,7 @@ extension GameState {
         }
         if count > limit { return "\(a.vendor.rawValue) will only allocate \(Fmt.int(limit)) units to a company your size right now. A supply agreement raises this." }
         let needKW = Economy.chipKW(a) * Double(count)
-        let freeKW = site.capacityKW - Economy.siteLoadKW(self, siteID)
+        let freeKW = Economy.siteCapacityKW(site, self) - Economy.siteLoadKW(self, siteID)
         if needKW > freeKW + 0.01 { return "Not enough power at \(site.name): needs \(Fmt.watts(needKW * 1000)), \(Fmt.watts(max(0, freeKW) * 1000)) free." }
         let total = unit * Double(count)
         if total > cash { return "That costs \(Fmt.money(total)); you have \(Fmt.money(cash))." }

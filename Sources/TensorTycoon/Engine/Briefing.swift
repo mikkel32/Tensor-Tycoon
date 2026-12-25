@@ -115,7 +115,7 @@ enum Briefing {
         let moved = streams.map { st -> (name: String, now: Double, before: Double, screen: Screen, delta: Double) in
             (st.name, st.now, st.before, st.screen, st.now - st.before * curDays / prevDays)
         }
-        .filter { abs($0.delta) >= max(1_000, total * 0.03) }
+        .filter { abs($0.delta) >= max(1_000, total * 0.03) && ($0.now > 0 || $0.before > 0) }
         .sorted { abs($0.delta) > abs($1.delta) }
         .prefix(3)
 
@@ -168,31 +168,73 @@ enum Briefing {
                     causes.append("you launched \(m.name)")
                 }
             }
-            let pct = st.before > 0 ? st.delta / (st.before * curDays / prevDays) : 1
-            let head = "\(st.name) \(st.delta >= 0 ? "+" : "−")\(Fmt.money(abs(st.delta)))"
-                + (st.before > 0 ? " (\(st.delta >= 0 ? "+" : "−")\(Fmt.pct(abs(pct), decimals: 0)))" : "")
+            let pct = st.before > 0 ? st.delta / (st.before * curDays / prevDays) : 0
+            let suffix: String
+            if st.before <= 0 && st.now > 0 {
+                suffix = " (new)"
+            } else if st.before > 0 && abs(pct) >= 0.005 {
+                suffix = " (\(st.delta >= 0 ? "+" : "−")\(Fmt.pct(abs(pct), decimals: 0)))"
+            } else {
+                suffix = ""
+            }
+            let head = "\(st.name) \(st.delta >= 0 ? "+" : "−")\(Fmt.money(abs(st.delta)))" + suffix
             if topCause.isEmpty, let c = causes.first { topCause = c }
             drivers.append(BriefingLine(text: head + (causes.isEmpty ? "." : ": " + causes.joined(separator: ", ") + "."), good: st.delta >= 0, screen: st.screen.rawValue))
         }
         // Costs that jumped.
-        let costLines: [(String, Double, Double)] = [
-            ("cloud rent", cur.costRent, prev.costRent), ("power", cur.costPower, prev.costPower),
-            ("datacenters", cur.costSites, prev.costSites), ("payroll", cur.costPayroll, prev.costPayroll),
-            ("data", cur.costData, prev.costData), ("marketing", cur.costMarketing, prev.costMarketing),
-            ("interest", cur.costInterest, prev.costInterest),
+        let costLines: [(String, Double, Double, Screen)] = [
+            ("cloud rent", cur.costRent, prev.costRent, .compute), ("power", cur.costPower, prev.costPower, .datacenters),
+            ("datacenters", cur.costSites, prev.costSites, .datacenters), ("payroll", cur.costPayroll, prev.costPayroll, .team),
+            ("data", cur.costData, prev.costData, .data), ("marketing", cur.costMarketing, prev.costMarketing, .market),
+            ("chip design", cur.costChipDesign, prev.costChipDesign, .semiconductors),
+            ("agent organisations", cur.costAgentOrgs, prev.costAgentOrgs, .swarms),
+            ("interest", cur.costInterest, prev.costInterest, .finance),
         ]
-        if let jump = costLines.map({ ($0.0, $0.1 - $0.2 * curDays / prevDays) }).max(by: { $0.1 < $1.1 }),
-           jump.1 > max(5_000, cur.opex * 0.08) {
+        if let jump = costLines.map({ ($0.0, $0.1 - $0.2 * curDays / prevDays, $0.3) }).max(by: { $0.1 < $1.1 }),
+           cur.opex > 0, jump.1 > max(5_000, cur.opex * 0.08) {
             var why = ""
             if jump.0 == "payroll" && cur.headcount != prev.headcount { why = " (\(cur.headcount - prev.headcount >= 0 ? "+" : "")\(cur.headcount - prev.headcount) people)" }
-            drivers.append(BriefingLine(text: "Costs: \(jump.0) +\(Fmt.money(jump.1))\(why).", good: false, screen: Screen.finance.rawValue))
+            drivers.append(BriefingLine(text: "Costs: \(jump.0) +\(Fmt.money(jump.1))\(why).", good: false, screen: jump.2.rawValue))
         }
         for m in launches {
             drivers.append(BriefingLine(text: "You launched \(m.name) (index \(Fmt.score(m.index))).", good: true, screen: Screen.models.rawValue))
         }
-        if cur.rank > 0 && prev.rank > 0 && cur.rank != prev.rank {
+        if cur.rank > 0 && prev.rank == 0 {
+            drivers.append(BriefingLine(text: "Entered the leaderboard at #\(cur.rank) with \(myName).", good: true, screen: Screen.leaderboard.rawValue))
+        } else if cur.rank > 0 && prev.rank > 0 && cur.rank != prev.rank {
             drivers.append(BriefingLine(text: "You're now the #\(cur.rank) lab by your best model (was #\(prev.rank)).", good: cur.rank < prev.rank,
                                         screen: Screen.leaderboard.rawValue))
+        }
+        // 3.9: progression, small-lab milestones, active-lab RP rewards, indie wins, Paper Sprint & build synergies.
+        if let promo = s.progression.lastPromotion, inMonth(promo) {
+            let st = s.progression.current
+            let cp = Progression.promotionCP(st)
+            drivers.append(BriefingLine(text: "Promoted to \(st.title)" + (cp > 0 ? " (+\(cp) CP)." : "."), good: true, screen: Screen.progression.rawValue))
+        } else if Progression.isSmallLab(s) {
+            let agilityPct = Int(((Sim.smallLabAgility(s) - 1) * 100).rounded())
+            if agilityPct > 0 {
+                drivers.append(BriefingLine(text: "Small-Lab Agility active: +\(agilityPct)% research speed.", good: true, screen: Screen.progression.rawValue))
+            }
+        }
+        let wonIndieThisMonth = s.news.prefix(120).contains { inMonth($0.date) && $0.title.contains("wins") && $0.title.contains("Indie & Efficiency Track") }
+        if wonIndieThisMonth {
+            drivers.append(BriefingLine(text: "Won an Indie & Efficiency Track contest (\(s.indieContestWins) total win\(s.indieContestWins == 1 ? "" : "s")).",
+                                        good: true, screen: Screen.events.rawValue))
+        } else if Progression.isSmallLab(s) && s.indieContestWins > 0 {
+            drivers.append(BriefingLine(text: "Indie & Efficiency record: \(s.indieContestWins) win\(s.indieContestWins == 1 ? "" : "s").",
+                                        good: true, screen: Screen.events.rawValue))
+        }
+        if s.researchRunsRewarded > 0 {
+            drivers.append(BriefingLine(text: "\(Fmt.int(s.researchRunsRewarded)) completed training run\(s.researchRunsRewarded == 1 ? "" : "s") fed empirical RP insights into research.",
+                                        good: true, screen: Screen.research.rawValue))
+        }
+        if let sprintDate = s.lastPaperSprintDate, inMonth(sprintDate) {
+            drivers.append(BriefingLine(text: "Paper Sprint run this month (30-day cooldown).", good: true, screen: Screen.research.rawValue))
+        }
+        let synergies = TraitSynergies.active(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit)
+        if !synergies.isEmpty {
+            drivers.append(BriefingLine(text: "Build synergies active: \(synergies.map(\.name).joined(separator: ", ")).",
+                                        good: true, screen: Screen.strategy.rawValue))
         }
 
         // Risks.
@@ -200,7 +242,12 @@ enum Briefing {
         let burn = Treasury.netBurn(s)   // 3.9: the same burn as the Cash tile and the runway alert (capex included)
         let runway = Treasury.runwayMonths(s)
         if let r = runway, r < 9 {
-            risks.append(BriefingLine(text: "\(Fmt.trim(r, 1)) months of cash at the current burn (\(Fmt.money(burn))/month, hardware spending included).", good: false, screen: Screen.funding.rawValue))
+            let cashWord = s.isPublicProgram ? "reserves" : "cash"
+            let tail = s.isPublicProgram
+                ? "at the current burn (\(Fmt.money(burn))/month). Request committee funding or cut costs."
+                : "at the current burn (\(Fmt.money(burn))/month, hardware spending included)."
+            risks.append(BriefingLine(text: "\(Fmt.trim(r, 1)) months of \(cashWord) \(tail)",
+                                      good: false, screen: (s.isPublicProgram ? Screen.publicFunding : Screen.funding).rawValue))
         }
         if cur.bestC == 0 && s.models.contains(where: \.released) {
             risks.insert(BriefingLine(text: "No model is on sale, so revenue is heading to zero. Bring one back on the Models page.", good: false, screen: Screen.models.rawValue), at: 0)
@@ -217,7 +264,9 @@ enum Briefing {
             risks.append(BriefingLine(text: "\(c.kind.title) under way until about \(c.end.gameMonth): \(c.cause)", good: false, screen: Screen.finance.rawValue))
         }
         for r in s.rentals {
-            guard let e = r.end, GameCalendar.daysBetween(end, e) <= 45 else { continue }
+            guard let e = r.end else { continue }
+            let left = GameCalendar.daysBetween(end, e)
+            guard (0...45).contains(left) else { continue }
             risks.append(BriefingLine(text: "\(Fmt.int(r.count))× \(HardwareCatalog.get(r.accelID)?.name ?? r.accelID) reservation ends \(e.gameShort).",
                                       good: false, screen: Screen.compute.rawValue))
         }
@@ -234,17 +283,27 @@ enum Briefing {
         for line in Corporate.briefingLines(s) { if line.good == false { risks.append(line) } else { drivers.append(line) } }   // 3.5: corporate
         for line in Semis.briefingLines(s) { if line.good == false { risks.append(line) } else { drivers.append(line) } }   // 3.5: semiconductors
 
-        // What to do: the Chief of Staff's top fixes.
-        let actions = Advisor.items(s, pools: Economy.pools(s), set: set)
-            .filter { $0.level >= .warning || $0.fix != nil }
+        // What to do: the Chief of Staff's top fixes (plus Paper Sprint if ready and room remains).
+        var actions = Advisor.items(s, pools: Economy.pools(s), set: set)
+            .filter { $0.level >= .warning || $0.fix != nil || $0.id == "paper-sprint" }
             .prefix(4)
             .map { BriefingLine(text: $0.title + ($0.fix != nil && !$0.fixLabel.isEmpty ? " → \($0.fixLabel)" : ""), good: nil, screen: $0.screen.rawValue) }
+        if actions.count < 4, let lastSprint = s.lastPaperSprintDate {
+            let left = max(0, ResearchLab.paperSprintCooldownDays - GameCalendar.daysBetween(lastSprint, s.date))
+            if left > 0 {
+                actions.append(BriefingLine(text: "Paper Sprint cooldown: \(left) day\(left == 1 ? "" : "s") remaining.", good: nil, screen: Screen.research.rawValue))
+            }
+        }
 
         // Headline.
         let change = rate(cur.revenue, prev.revenue)
         var headline: String
         if cur.revenue < 1_000 && prev.revenue < 1_000 {
-            headline = burn > 0 ? "Pre-revenue: \(Fmt.money(burn)) spent\(runway.map { ", \(Fmt.trim($0, 1)) months of runway" } ?? "")." : "Pre-revenue."
+            headline = burn > 0 ? "Pre-revenue: \(Fmt.money(burn))/mo burn\(runway.map { ", \(Fmt.trim($0, 1)) months of runway" } ?? "")." : "Pre-revenue."
+        } else if prev.revenue < 1_000 && cur.revenue >= 1_000 {
+            headline = "Revenue lifted off to \(Fmt.money(cur.revenue))" + (topCause.isEmpty ? "." : ": \(topCause).")
+        } else if cur.revenue < 1_000 && prev.revenue >= 1_000 {
+            headline = "Revenue dropped below $1K (was \(Fmt.money(prev.revenue)))" + (topCause.isEmpty ? "." : ": \(topCause).")
         } else if change >= 0.05 {
             headline = "Revenue up \(Fmt.pct(change, decimals: 0)) to \(Fmt.money(cur.revenue))" + (topCause.isEmpty ? "." : ": \(topCause).")
         } else if change <= -0.05 {
@@ -295,13 +354,18 @@ extension Briefing {
         func rev(_ name: String, _ a: Double, _ b: Double, _ why: String, _ sc: Screen) { lines.append((name, a - b, why, sc)) }
         func cost(_ name: String, _ a: Double, _ b: Double, _ why: String, _ sc: Screen) { lines.append((name, -(a - b), why, sc)) }
 
-        var api = "API share \(Fmt.pct(prev.apiShare, decimals: 1)) → \(Fmt.pct(cur.apiShare, decimals: 1))"
+        var api = prev.apiShare != cur.apiShare
+            ? "API share \(Fmt.pct(prev.apiShare, decimals: 1)) → \(Fmt.pct(cur.apiShare, decimals: 1))"
+            : "API share steady at \(Fmt.pct(cur.apiShare, decimals: 1))"
         if prev.apiPrice > 0 && cur.apiPrice > 0 { api += ", average price \(Fmt.price(prev.apiPrice)) → \(Fmt.price(cur.apiPrice))/M" }
         if cur.revUnbooked > prev.revUnbooked * 1.2 && cur.revUnbooked > 1_000 { api += ", \(Fmt.money(cur.revUnbooked)) of demand unbooked" }
         rev("API", cur.revAPI, prev.revAPI, api, .market)
-        rev("Chat subscriptions", cur.revConsumer, prev.revConsumer, "paying users \(Fmt.count(prev.paidUsers)) → \(Fmt.count(cur.paidUsers))", .market)
-        rev("Enterprise contracts", cur.revEnterprise, prev.revEnterprise, "contracts \(prev.contracts) → \(cur.contracts)", .market)
-        rev("Agent seats", cur.revAgents, prev.revAgents, "agent share \(Fmt.pct(prev.agentShare, decimals: 1)) → \(Fmt.pct(cur.agentShare, decimals: 1))", .market)
+        rev("Chat subscriptions", cur.revConsumer, prev.revConsumer,
+            prev.paidUsers != cur.paidUsers ? "paying users \(Fmt.count(prev.paidUsers)) → \(Fmt.count(cur.paidUsers))" : "pricing and churn", .market)
+        rev("Enterprise contracts", cur.revEnterprise, prev.revEnterprise,
+            prev.contracts != cur.contracts ? "contracts \(prev.contracts) → \(cur.contracts)" : "renewals and usage", .market)
+        rev("Agent seats", cur.revAgents, prev.revAgents,
+            prev.agentShare != cur.agentShare ? "agent share \(Fmt.pct(prev.agentShare, decimals: 1)) → \(Fmt.pct(cur.agentShare, decimals: 1))" : "seat growth and pricing", .market)
         rev("Compute leasing", cur.revCloud, prev.revCloud, "leases you run" + pct(cur.revCloud, prev.revCloud), .chipSales)
         rev("Chip sales", cur.revChips, prev.revChips, "chips sold" + pct(cur.revChips, prev.revChips), .chipSales)
         rev("Licensing", cur.revLicensing, prev.revLicensing, "royalties and subsidiaries' licence fees", .corporate)
@@ -309,13 +373,16 @@ extension Briefing {
         rev("Product lines", cur.revOther, prev.revOther, "product line sales", .products)
         rev("Government contracts", cur.revContracts, prev.revContracts, "programme milestones are paid in lumps, not every month", .advancedProjects)
         rev("Folded-in divisions", cur.revGroup, prev.revGroup, "divisions' sales", .corporate)
-        cost("Cloud rent", cur.costRent, prev.costRent, "rented chips; your fleet is \(Fmt.int(Int(prev.chips))) → \(Fmt.int(Int(cur.chips))) chips", .compute)
+        cost("Cloud rent", cur.costRent, prev.costRent,
+             prev.chips != cur.chips ? "rented chips; your fleet is \(Fmt.int(Int(prev.chips))) → \(Fmt.int(Int(cur.chips))) chips" : "cloud rates and utilisation (\(Fmt.int(Int(cur.chips))) chips)", .compute)
         cost("Power", cur.costPower, prev.costPower, chips != 0 ? "\(chips > 0 ? "+" : "")\(Fmt.int(Int(chips))) chips" : "utilisation and power prices", .datacenters)
         cost("Payroll", cur.costPayroll, prev.costPayroll, heads != 0 ? "\(heads > 0 ? "+" : "")\(heads) people (\(cur.headcount) now)" : "raises, bonuses and recruiting", .team)
         cost("Datacenters and offices", cur.costSites, prev.costSites, "leases, fees and upkeep", .datacenters)
         cost("Data", cur.costData, prev.costData, "data licences", .data)
         cost("Marketing", cur.costMarketing, prev.costMarketing, "marketing budget and launches", .market)
         cost("Chips made for sale", cur.costChips, prev.costChips, "cost of the chips you sold", .chipSales)
+        cost("Chip design", cur.costChipDesign, prev.costChipDesign, "custom silicon tape-outs and R&D", .semiconductors)
+        cost("Agent organisations", cur.costAgentOrgs, prev.costAgentOrgs, "compute spent by autonomous agent orgs", .swarms)
         cost("Other costs", cur.costOther, prev.costOther, "fines, fees, legal costs and one-off spending", .finance)
         cost("Divisions' costs", cur.costGroup, prev.costGroup, "folded-in divisions", .corporate)
         cost("Depreciation", cur.costDepreciation, prev.costDepreciation, "hardware written off over 4 years, datacenter shells over 20 (no cash)", .finance)

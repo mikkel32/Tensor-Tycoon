@@ -124,9 +124,10 @@ enum Drama {
         var o = max(0, min(option, d.options.count - 1))
         var note = ""
         // The cash may be gone by the time the answer runs (a harness, a standing answer): take the safe one instead.
+        let safe = max(0, min(def.safe, d.options.count - 1))
         if let c = cost(d, o), c > max(0, s.cash) {
-            note = "You couldn't cover \(Fmt.money(c)), so you went with \"\(d.options[def.safe].label)\". "
-            o = def.safe
+            note = "You couldn't cover \(Fmt.money(c)), so you went with \"\(d.options[safe].label)\". "
+            o = safe
         }
         let out = def.resolve(&s, d, o)
         Sim.news(&s, out.title, note + out.body, out.category, image: def.image, important: out.tone != .mixed,

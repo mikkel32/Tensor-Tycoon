@@ -85,8 +85,11 @@ enum Consequences {
                                         : ["proposes emergency AI rules", "tightens its AI rules", "orders new safety checks on frontier models"]
         happen(&s, "regulator", "\(r.regulator) \(verbs[times % verbs.count]) after \(cause)",
                "Concern about AI safety is at \(Int(w.concern))/100. Rules \(r.inPlace) tighten to \(Int(s.world.strictness(r)))/100 (\(World.strictnessLabel(s.world.strictness(r)).lowercased())).")
-        if yours && s.world.government(r) < 50 && Policy.isFrontierDeveloper(s) {
-            let cost = max(1e6, Economy.runRate(s) * 0.002)
+        if yours && s.world.government(r) < 50 && Policy.isFrontierDeveloper(s)
+            && !s.decisions.contains(where: { $0.kind == "world_inquiry" && $0.ref == r.rawValue }) {
+            let rr = Economy.runRate(s)
+            let floor = Progression.isSmallLab(s) ? 50_000.0 : (s.progression.stage <= CompanyStage.scaleUp.rawValue ? 250_000.0 : 1e6)
+            let cost = clamp(max(floor, rr * 0.002), floor, 1e8)
             Events.addDecision(&s, kind: "world_inquiry", title: "\(r.regulator) \(r.regulatorIsPlural ? "open" : "opens") an inquiry into \(s.companyName)",
                                body: "After \(cause), officials \(r.inPlace) want your safety evaluations, incident logs and red-team reports. Your standing there is \(Int(s.world.government(r)))/100.",
                                image: "stock_exchange",
@@ -178,7 +181,7 @@ enum Consequences {
         let campuses = s.sites.filter { $0.kind == .datacenter && $0.isReady(today) }.map { ($0, Economy.siteLoadKW(s, $0.id)) }
         let big = campuses.filter { $0.1 >= 50_000 }.max { $0.1 < $1.1 }
         if let (site, kw) = big, World.roll(s, "grid|\(s.date.ym.year)-\(month)") < 0.6 {
-            let extra = kw * 24 * 7 * site.powerPrice * 1.5 * (1 - Power.backupShare(s, site, loadKW: kw))   // 3.5: own power rides it out
+            let extra = max(0, kw * 24 * 7 * site.powerPrice * 1.5 * (1 - clamp(Power.backupShare(s, site, loadKW: kw), 0, 1)))   // 3.5: own power rides it out
             s.cash -= extra
             s.month.costPower += extra
             s.world.gridShock -= 10
@@ -239,7 +242,9 @@ enum Consequences {
             return true
         }
         // A summons: you lead the world with a model above the High danger line.
-        guard ready(s, "summons", days: 1_095), let mine = s.releasedModels.max(by: { $0.c < $1.c }), mine.c >= 8.4,
+        guard ready(s, "summons", days: 1_095),
+              !s.decisions.contains(where: { $0.kind == "world_summons" }),
+              let mine = s.releasedModels.max(by: { $0.c < $1.c }), mine.c >= 8.4,
               SafetyFramework.tier(mine) >= .high else { return false }
         let rivals = s.competitors.filter(\.alive).compactMap { $0.latest?.c }.max() ?? -10
         guard mine.c >= rivals + 0.05 else { return false }
@@ -298,7 +303,8 @@ enum Consequences {
             return true
         }
         if w.researchers >= 68 && w.researchers - then.standing[1] >= 6 {
-            let cost = max(2e6, s.cash * 0.002)
+            let minCost = Progression.isSmallLab(s) ? 100_000.0 : (s.progression.stage <= CompanyStage.scaleUp.rawValue ? 500_000.0 : 2e6)
+            let cost = clamp(max(minCost, max(0, s.cash) * 0.002), minCost, 2.5e8)
             Events.addDecision(&s, kind: "world_partnership", title: "Universities want a joint AI institute with \(s.companyName)",
                                body: "Researchers rate your lab \(Int(w.researchers))/100. A consortium of universities offers to co-found an institute: shared fellows, open seminars and a first look at their best students.",
                                image: "sf_skyline",
@@ -332,6 +338,7 @@ enum Consequences {
             s.month.costOther += d.amount
             s.safetyScore = min(100, s.safetyScore + 1)
             Stakeholders.move(&s, [r.rawValue: 6, "public": 1], "Cooperated fully with an inquiry \(r.inPlace)")
+            Sim.news(&s, "Cooperated with \(r.regulator)", "You paid \(Fmt.money(d.amount)) to compile and submit full evaluations and red-team logs. Standing \(r.inPlace) +6, safety +1.", .policy, good: true)
         case ("world_inquiry", 1):
             guard let r = Region(rawValue: d.ref) else { return }
             Stakeholders.move(&s, [r.rawValue: -2], "Gave an inquiry \(r.inPlace) the minimum")
@@ -339,13 +346,19 @@ enum Consequences {
             guard let r = Region(rawValue: d.ref) else { return }
             Stakeholders.move(&s, [r.rawValue: -8, "public": -2], "Refused an inquiry \(r.inPlace)")
             if World.roll(s, "fine|\(d.id.uuidString)") < 0.4 {
-                let fine = max(5e6, Economy.runRate(s) * 0.01) * Policy.fineFactor(s)
+                let rr = Economy.runRate(s)
+                let fineFloor = Progression.isSmallLab(s) ? 100_000.0 : (s.progression.stage <= CompanyStage.scaleUp.rawValue ? 500_000.0 : 5e6)
+                let fine = clamp(max(fineFloor, rr * 0.01), fineFloor, max(fineFloor * 5, min(5e8, rr * 0.04))) * Policy.fineFactor(s)
                 s.cash -= fine
                 s.month.costOther += fine
                 Sim.news(&s, "Regulators \(r.inPlace) fine \(s.companyName) \(Fmt.money(fine))", "They made an example of a lab that refused their inquiry.", .policy, important: true, good: false)
             }
         case ("world_partnership", 0):
             if d.ref == "institute" {
+                guard s.cash >= d.amount else {
+                    Sim.news(&s, "Could not fund university AI institute", "You needed \(Fmt.money(d.amount)) cash (had \(Fmt.money(max(0, s.cash)))), so the offer was declined.", .research, good: false)
+                    return
+                }
                 s.cash -= d.amount
                 s.month.costOther += d.amount
                 s.culturePoints += 1

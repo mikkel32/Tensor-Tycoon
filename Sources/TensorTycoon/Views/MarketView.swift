@@ -28,11 +28,19 @@ struct MarketView: View {
                     }
                     Slider(value: Binding(get: { log10(max(s.marketingBudget, 1)) }, set: { v in store.mutate { $0.marketingBudget = v < 3.05 ? 0 : pow(10, v) } }),
                            in: 3...9)
+                        .accessibilityLabel("Monthly marketing budget")
+                        .accessibilityValue(Fmt.money(s.marketingBudget))
                     Text("Brand \(Int(s.brand))/100. Brand grows with users, revenue, leaderboard wins and marketing, and decays slowly.")
                         .font(.caption).foregroundStyle(.secondary)
                     Divider()
                     SpecRow(label: "Reliability (served/demanded)", value: Fmt.pct(s.reliability, decimals: 0))
                     SpecRow(label: "Safety score", value: "\(Int(s.safetyScore))/100")
+                    let cap = Commercial.capacity(s)
+                    Divider()
+                    SpecRow(label: "Booking ramp cap", value: "\(Fmt.money(cap.cap))/mo")
+                        .help("A first launch can book \(Fmt.pct(Commercial.launchShare, decimals: 2)) of the month's AI market. Small labs (≤0.1% share) ramp up to 60%/mo by word-of-mouth, tapering to 50% at 1%, 35% at 10% and 20% at 100%, plus market growth. Limited by \(cap.limit.title).")
+                    Text("\(Fmt.pct(Commercial.launchShare, decimals: 2)) launch share of monthly AI market · small labs (≤0.1%) ramp up to 60%/mo via word-of-mouth.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(width: 380)
             }
@@ -62,25 +70,30 @@ struct MarketView: View {
 
             Card {
                 CardHeader("API price list", symbol: "list.number", subtitle: "What the market sees today")
-                Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
-                    GridRow {
-                        Text("Product").font(.caption.weight(.semibold))
-                        Text("Lab").font(.caption.weight(.semibold))
-                        Text("Quality gap").font(.caption.weight(.semibold))
-                        Text("$/1M").font(.caption.weight(.semibold))
-                        Text("Tok/s").font(.caption.weight(.semibold))
-                        Text("Share").font(.caption.weight(.semibold))
-                    }
-                    ForEach(snap.api.sorted { $0.share > $1.share }.prefix(16)) { p in
+                if snap.api.isEmpty {
+                    EmptyStateView(symbol: "list.number", title: "No API models yet", message: "Released API models from you and your rivals appear here once the market opens.", compact: true)
+                } else {
+                    Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
                         GridRow {
-                            Text(p.name).fontWeight(p.isPlayer ? .bold : .regular)
-                            Text(p.labName).foregroundStyle(.secondary)
-                            Text(Fmt.trim(p.c - Macro.frontier(s.year), 2)).monospacedDigit()
-                            Text(Fmt.price(p.price)).monospacedDigit()
-                            Text("\(Int(p.tps))").monospacedDigit()
-                            Text(Fmt.pct(p.share)).monospacedDigit()
+                            Text("Product").font(.caption.weight(.semibold))
+                            Text("Lab").font(.caption.weight(.semibold))
+                            Text("Quality gap").font(.caption.weight(.semibold))
+                                .help("Capability difference vs. today's frontier (0 = frontier, negative = behind).")
+                            Text("$/1M").font(.caption.weight(.semibold))
+                            Text("Tok/s").font(.caption.weight(.semibold))
+                            Text("Share").font(.caption.weight(.semibold))
                         }
-                        .font(.callout)
+                        ForEach(snap.api.sorted { $0.share > $1.share }.prefix(16)) { p in
+                            GridRow {
+                                Text(p.name).fontWeight(p.isPlayer ? .bold : .regular)
+                                Text(p.labName).foregroundStyle(.secondary)
+                                Text(Fmt.trim(p.c - Macro.frontier(s.year), 2)).monospacedDigit()
+                                Text(Fmt.price(p.price)).monospacedDigit()
+                                Text("\(Int(p.tps))").monospacedDigit()
+                                Text(Fmt.pct(p.share)).monospacedDigit()
+                            }
+                            .font(.callout)
+                        }
                     }
                 }
             }
@@ -110,6 +123,9 @@ private struct ChatProductCard: View {
                 HStack {
                     Text("Subscription")
                     Slider(value: Binding(get: { s.chatPrice }, set: { v in setSubscriptionPrice(store, s) { $0.chatPrice = (v).rounded() } }), in: 5...200, step: 1)
+                        .accessibilityLabel("Chat subscription price")
+                        .accessibilityValue("$\(Int(s.chatPrice)) per month")
+                        .help("Users would pay about $\(Int(wtp))/month for this app. Moving this turns off weekly auto-pricing (Price lab).")
                     Text("$\(Int(s.chatPrice))/mo").font(.headline.monospacedDigit()).frame(width: 80, alignment: .trailing)
                         .help("Users would pay about $\(Int(wtp))/month for this app. Revenue peaks near that price; above it, paying users fall away fast.")
                 }
@@ -164,6 +180,9 @@ private struct AgentProductCard: View {
                 HStack {
                     Text("Seat price")
                     Slider(value: Binding(get: { log10(max(s.agentPrice, 20)) }, set: { v in setSubscriptionPrice(store, s) { $0.agentPrice = clamp((pow(10, v) / 5).rounded() * 5, 20, 2000) } }), in: log10(20)...log10(2000))
+                        .accessibilityLabel("Agent seat price")
+                        .accessibilityValue("$\(Int(s.agentPrice)) per month")
+                        .help(worth.map { "A seat of your agent is worth about $\(Int($0))/month. Moving this turns off weekly auto-pricing (Price lab)." } ?? "Pick the model that powers your agent product.")
                     Text("$\(Int(s.agentPrice))/mo").font(.headline.monospacedDigit()).frame(width: 90, alignment: .trailing)
                         .help(worth.map { "A seat of your agent is worth about $\(Int($0))/month to buyers: the wage of the work it does. Revenue plateaus around there." } ?? "Pick the model that powers your agent product.")
                 }
@@ -231,6 +250,7 @@ private struct ShareChart: View, Equatable {
                             .opacity(r.player ? 1 : 0.85)
                     }
                     .frame(width: 180, height: 180)
+                    .accessibilityLabel("\(title) chart")
                     VStack(alignment: .leading, spacing: 5) {
                         ForEach(rows.prefix(9), id: \.lab) { r in
                             HStack {
@@ -286,7 +306,7 @@ private struct DealsCard: View {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(d.client) — \(d.title)").font(.callout.weight(.semibold))
-                        Text("\(Fmt.money(d.monthly))/mo × \(d.months) months · \(Fmt.count(d.tokensPerDay)) tokens/day · needs index ≥ \(Fmt.score(d.minIndex)), safety ≥ \(Int(d.minSafety)) · expires \(d.expires.gameShort)")
+                        Text("\(Fmt.money(d.monthly))/mo × \(Fmt.plural(d.months, "month")) · \(Fmt.count(d.tokensPerDay)) tokens/day · needs index ≥ \(Fmt.score(d.minIndex)), safety ≥ \(Int(d.minSafety)) · expires \(d.expires.gameShort)")
                             .font(.caption).foregroundStyle(.secondary)
                         if let note = Self.offerNote(d, fits: fits, pick: pick, models: models, state: s, snap: store.derived.snapshot) {
                             Text(note).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -300,12 +320,14 @@ private struct DealsCard: View {
                     .labelsHidden()
                     .frame(width: 210)
                     .disabled(fits.isEmpty)
+                    .help(fits.isEmpty ? "No released model reaches index \(Fmt.score(d.minIndex))." : "Choose a qualifying model to reserve capacity for this contract.")
                     Button("Sign") {
                         guard let mid = pick?.id else { return }
                         store.act("Contract signed") { $0.acceptDeal(d.id, modelID: mid) }
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(pick == nil)
+                    .help(pick == nil ? "No released model meets the minimum index of \(Fmt.score(d.minIndex))." : "Signs for \(Fmt.money(d.monthly))/mo across \(Fmt.plural(d.months, "month")).")
                     Button("Decline") { store.mutate { $0.declineDeal(d.id) } }
                 }
                 Divider()
@@ -317,7 +339,7 @@ private struct DealsCard: View {
                         // 3.9: contracts with no token commitment (sovereign, defence, pilots) need no serving and never breach.
                         let stranded = d.modelID == nil && d.tokensPerDay > 0
                         Image(systemName: stranded ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
-                            .foregroundStyle(stranded ? .orange : .green)
+                            .foregroundStyle(stranded ? Color.orange : Color.green)
                         Text("\(d.client) — \(d.title)").font(.callout)
                         if stranded {
                             Text("no model meets its index of \(Fmt.score(d.minIndex)) — it breaches daily").font(.caption).foregroundStyle(.orange)
@@ -335,8 +357,8 @@ private struct DealsCard: View {
                             .labelsHidden()
                             .frame(width: 140)
                         }
-                        Text("\(Fmt.money(d.monthly))/mo · \(d.monthsLeft) months left\(d.breaches > 0 ? " · ⚠️ \(d.breaches) SLA misses" : "")")
-                            .font(.caption.monospacedDigit()).foregroundStyle(d.breaches > 0 ? .orange : .secondary)
+                        Text("\(Fmt.money(d.monthly))/mo · \(Fmt.plural(d.monthsLeft, "month")) left\(d.breaches > 0 ? " · ⚠️ \(Fmt.plural(d.breaches, "SLA miss", "SLA misses"))" : "")")
+                            .font(.caption.monospacedDigit()).foregroundStyle(d.breaches > 0 ? Color.orange : Color.secondary)
                     }
                 }
             }
@@ -413,8 +435,7 @@ private struct MarketMovesCard: View {
     let state: GameState
 
     static func momentum(_ mm: MarketMovesState) -> String {
-        var t = mm.rankMomentum >= 0 ? "+" : "−"
-        t += Fmt.trim(abs(mm.rankMomentum), 2)
+        var t = abs(mm.rankMomentum) < 0.005 ? "0" : (mm.rankMomentum > 0 ? "+" : "−") + Fmt.trim(abs(mm.rankMomentum), 2)
         t += mm.lastRank > 0 ? " (rank #\(mm.lastRank))" : ""
         return t
     }
@@ -432,6 +453,8 @@ private struct MarketMovesCard: View {
             CardHeader("After launch", symbol: "arrow.triangle.branch", subtitle: "How the market keeps moving once a model ships")
             SpecRow(label: "Developer ecosystem", value: "\(Int(mm.devEcosystem.rounded()))/100 · API demand +\(Fmt.pct(Launches.ecosystemFactor(s) - 1, decimals: 1))")
             Meter(value: mm.devEcosystem / 100, tint: Tone.info.color, height: 6)
+                .accessibilityLabel("Developer ecosystem")
+                .accessibilityValue("\(Int(mm.devEcosystem.rounded())) out of 100")
             Text("Developers build on near-frontier open weights, a big API share and good standing with them. It builds a tenth of the way each month and fades slowly when you stop feeding it.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             SpecRow(label: "Investor momentum", value: Self.momentum(mm), tone: Self.momentumTone(mm))

@@ -59,7 +59,7 @@ private struct AlienStageRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Label(st.title, systemImage: st.symbol).font(.callout.weight(.semibold))
-                        .foregroundStyle(st.status == .locked ? .secondary : .primary)
+                        .foregroundStyle(st.status == .locked ? Color.secondary : Color.primary)
                     if let eta = st.eta {
                         Pill(text: "ETA \(eta.gameShort)", color: tint, symbol: "clock")
                     }
@@ -68,6 +68,7 @@ private struct AlienStageRow: View {
                 Text(st.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let p = st.progress, st.status == .active || (st.status == .blocked && p > 0) {
                     Meter(value: p, tint: tint, height: 6).frame(maxWidth: 360)
+                        .accessibilityLabel("\(st.title) progress")
                 }
                 if let why = st.blocker {
                     Label(why, systemImage: "hand.raised.fill").font(.caption).foregroundStyle(.orange)
@@ -87,6 +88,7 @@ private struct AlienStageRow: View {
         switch action {
         case .swarms:
             Button(title) { store.open(.swarms) }
+                .help("Open AI Organisations to run or expand an Alien architecture lab.")
         case .expandFab:
             Button(title) { store.act("Fab expansion started") { $0.expandAlienFab(units: AlienFabCard.defaultExpansion(s)) } }
                 .help("Add \(Fmt.count(AlienFabCard.defaultExpansion(s))) chips a month for \(Fmt.money(AlienFab.expansionCost(s, units: AlienFabCard.defaultExpansion(s)))). More options in the fab card below.")
@@ -119,6 +121,7 @@ private struct AlienStageRow: View {
                 .buttonStyle(.borderedProminent).disabled(stage.status == .blocked)
         case .study:
             Button(title) { store.open(.xeno) }
+                .help("Review and study your alien discoveries.")
         }
     }
 }
@@ -150,11 +153,11 @@ struct AlienFabCard: View {
             }
             KPIRow(minWidth: 170) {
                 StatTile(title: "Capacity", value: "\(Fmt.count(f.capacityMonth))/mo",
-                         detail: f.pendingCapacity > 0 ? "+\(Fmt.count(f.pendingCapacity)) on \(f.pendingReady?.gameShort ?? "")" : "Your own line", symbol: "gearshape.2.fill", tint: .purple)
+                         detail: f.pendingCapacity > 0 ? "+\(Fmt.count(f.pendingCapacity))\(f.pendingReady.map { " on \($0.gameShort)" } ?? " arriving soon")" : "Your own line", symbol: "gearshape.2.fill", tint: .purple)
                 StatTile(title: "Your queue", value: AlienFab.queueDays(s) > 0.5 ? Fmt.days(AlienFab.queueDays(s)) : "Empty",
                          detail: "\(Fmt.count(AlienFab.ownPerDay(s) * 30.4))/mo for you", symbol: "tray.full.fill", tint: .indigo)
                 StatTile(title: "For customers", value: "\(Fmt.count(AlienFab.merchantPerDay(s) * 30.4))/mo",
-                         detail: AlienFab.activeMerchantLines(s) > 0 ? "\(AlienFab.activeMerchantLines(s)) sales line\(AlienFab.activeMerchantLines(s) == 1 ? "" : "s")" : "No sales line open", symbol: "shippingbox.fill", tint: .green)
+                         detail: AlienFab.activeMerchantLines(s) > 0 ? Fmt.plural(AlienFab.activeMerchantLines(s), "sales line") : "No sales line open", symbol: "shippingbox.fill", tint: .green)
                 StatTile(title: "Chips made", value: Fmt.count(f.produced), detail: nextMilestone(f.produced), symbol: "cpu.fill", tint: .orange)
             }
             ForEach(chips) { c in orderRow(c, s) }
@@ -168,7 +171,7 @@ struct AlienFabCard: View {
                         .disabled(AlienFab.expansionBlocker(s, units: units) != nil)
                         .help(AlienFab.expansionBlocker(s, units: units) ?? "Start the expansion.")
                 }
-                Text("\(Fmt.money(AlienFab.expansionCost(s, units: units))) up front, online in about \(AlienFab.expansionDays(s) / 30 + 1) months. Orders already queued move up when it does.\(AlienFab.expansionBlocker(s, units: units).map { " \($0)" } ?? "")")
+                Text("\(Fmt.money(AlienFab.expansionCost(s, units: units))) up front, online in about \(Fmt.plural(AlienFab.expansionDays(s) / 30 + 1, "month")). Orders already queued move up when it does.\(AlienFab.expansionBlocker(s, units: units).map { " \($0)" } ?? "")")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -226,19 +229,20 @@ struct AlienChipGenerations: View {
                     Pill(text: "v\(v) · \(Fmt.trim(AlienFab.perfLeap[v], 1))×", color: v <= a.chipVersion ? .purple : .secondary,
                          symbol: v <= a.chipVersion ? "checkmark" : (a.revising && v == a.chipVersion + 1 ? "hammer.fill" : nil))
                 }
-                if a.errata > 0 { Pill(text: "\(a.errata) errat\(a.errata == 1 ? "um" : "a")", color: .orange, symbol: "ladybug.fill") }
+                if a.errata > 0 { Pill(text: Fmt.plural(a.errata, "erratum", "errata"), color: .orange, symbol: "ladybug.fill") }
                 Spacer()
             }
             if a.revising {
                 HStack {
                     Text("Designing v\(a.chipVersion + 1)\(a.reviseRespins > 0 ? " (respun)" : "")").font(.caption)
                     Meter(value: 1 - a.reviseDaysLeft / max(1, a.reviseTotal), tint: .purple, height: 6)
+                        .accessibilityLabel("Designing version \(a.chipVersion + 1) progress")
                     Text("~\(Int(a.reviseDaysLeft / 30) + 1) mo").font(.caption.monospacedDigit())
                 }
             } else if a.chipVersion >= 1 && a.chipVersion < AlienFab.maxVersion {
                 let why = AlienFab.revisionBlocker(a, s)
                 HStack {
-                    Text("v\(a.chipVersion + 1): \(Fmt.trim(AlienFab.perfLeap[a.chipVersion + 1] / AlienFab.perfLeap[a.chipVersion], 1))× faster than v\(a.chipVersion), cheaper and cooler. \(Fmt.money(AlienFab.revisionCost(a, s))), about \(Int(AlienFab.revisionDays(a, s, store.derived.bonuses) / 30) + 1) months; \(Int(AlienFab.respinChance(a, s) * 100))% respin risk at this legibility.")
+                    Text("v\(a.chipVersion + 1): \(Fmt.trim(AlienFab.perfLeap[a.chipVersion + 1] / AlienFab.perfLeap[a.chipVersion], 1))× faster than v\(a.chipVersion), cheaper and cooler. \(Fmt.money(AlienFab.revisionCost(a, s))), about \(Fmt.plural(Int(AlienFab.revisionDays(a, s, store.derived.bonuses) / 30) + 1, "month")); \(Int(AlienFab.respinChance(a, s) * 100))% respin risk at this legibility.")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Design v\(a.chipVersion + 1)") { store.act("Next-generation design started") { $0.reviseAlienChip(a.id) } }

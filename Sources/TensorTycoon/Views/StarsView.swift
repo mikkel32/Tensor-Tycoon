@@ -10,22 +10,56 @@ struct StarsPanel: View {
     var body: some View {
         let s = store.game
         let st = s.stars
+        let empByID = Dictionary(uniqueKeysWithValues: s.employees.map { ($0.id.uuidString, $0) })
+        let loyalCount = st.profiles.filter { empByID[$0.id]?.talent == .loyal }.count
+        let sabCount = st.profiles.filter { $0.sabbaticalUntil != nil }.count
+        let ret = clamp(s.traits.retention, -0.5, 0.75)
+        let prizeCount = st.awards.filter(\.mine).count
         Card {
             CardHeader(title: "Stars", symbol: "star.fill",
                        subtitle: "Your best people: what drives them, who they work well with, and who's trying to hire them") {
-                if st.wars + st.raidsWon + st.awards.filter(\.mine).count > 0 {
-                    Text("Wars won \(st.warsWon) of \(st.wars) · raids \(st.raidsWon) · prizes \(st.awards.filter(\.mine).count)")
+                if st.wars + st.raidsWon + prizeCount > 0 {
+                    Text("Wars won \(Fmt.int(st.warsWon)) of \(Fmt.int(st.wars)) · \(Fmt.plural(st.raidsWon, "raid")) · \(Fmt.plural(prizeCount, "prize"))")
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
-            if let o = st.offer, !o.outgoing { BiddingWarCard(offer: o, state: s) }
+            if !st.profiles.isEmpty || abs(ret) >= 0.005 || st.offer != nil || st.lastRaid != nil {
+                HStack(spacing: 6) {
+                    CultureRetentionPill(retention: s.traits.retention)
+                    if loyalCount > 0 {
+                        Pill(text: "\(Fmt.int(loyalCount)) poach-proof", color: .green, symbol: "lock.shield.fill")
+                            .help("\(Fmt.plural(loyalCount, "star")) with the Loyal trait — immune to poaching rolls and rival bidding wars.")
+                    }
+                    if sabCount > 0 {
+                        Pill(text: "\(Fmt.int(sabCount)) on sabbatical", color: .teal, symbol: "beach.umbrella.fill")
+                            .help("\(Fmt.plural(sabCount, "star")) currently on paid three-month sabbatical (excluded from research and MFU until return).")
+                    }
+                    if let o = st.offer, o.outgoing {
+                        Pill(text: "Outgoing raid: \(o.name) (R\(o.round))", color: .purple, symbol: "paperplane.fill")
+                            .help("\(Stars.labName(s, o.lab)) countered your offer — answer it in your Inbox.")
+                    } else if let last = st.lastRaid, GameCalendar.daysBetween(last, s.date) < 60 {
+                        let ready = GameCalendar.addDays(last, 60)
+                        Pill(text: "Raid cooldown to \(ready.gameShort)", color: .secondary, symbol: "clock")
+                            .help("You can make one rival star approach every 60 days.")
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            if let o = st.offer {
+                if o.outgoing {
+                    OutgoingOfferBanner(offer: o, state: s)
+                } else {
+                    BiddingWarCard(offer: o, state: s)
+                }
+            }
             if st.profiles.isEmpty {
-                Text("No stars yet. Star candidates (gold border) come onto the market every few months, and a veteran with skill 82+ after two years can become one. Each star has a personality, a specialty and an ambition — and rival labs will try to hire them.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                EmptyStateView(symbol: "star", title: "No stars yet",
+                               message: "Star candidates (gold border) come onto the market every few months, and a veteran with skill 82+ after two years can become one. Each star has a personality, a specialty, a trait and an ambition — and rival labs will try to hire them unless they're Loyal.",
+                               compact: true)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 330), spacing: 12)], alignment: .leading, spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 340), spacing: 12)], alignment: .leading, spacing: 12) {
                     ForEach(st.profiles) { p in
-                        if let e = s.employees.first(where: { $0.id.uuidString == p.id }) { StarCard(profile: p, employee: e, state: s) }
+                        if let e = empByID[p.id] { StarCard(profile: p, employee: e, state: s) }
                     }
                 }
             }
@@ -51,6 +85,38 @@ private func starColor(_ p: StarPersonality) -> Color {
 
 private func initials(_ name: String) -> String {
     name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined()
+}
+
+/// Compact status card when you are actively raiding a rival star and they countered.
+private struct OutgoingOfferBanner: View {
+    @Environment(GameStore.self) private var store
+    let offer: StarOffer
+    let state: GameState
+
+    var body: some View {
+        let lab = Stars.labName(state, offer.lab)
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "paperplane.fill").foregroundStyle(.purple).padding(.top, 2)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("Pending raid: \(offer.name) from \(lab)").font(.callout.weight(.semibold))
+                    Pill(text: "Round \(offer.round)", color: .purple)
+                }
+                Text("\(lab) countered your approach. Raise to \(Fmt.money(offer.salary))/yr or walk away from your Inbox.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Button("Open Inbox") { store.open(.events) }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Go to Events & Inbox to answer \(lab)'s counter")
+        }
+        .padding(10)
+        .background(Color.purple.opacity(0.08), in: .rect(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.purple.opacity(0.35), lineWidth: 1))
+    }
 }
 
 /// A rival's offer and your counter, lever by lever, with the odds as you build it.
@@ -89,14 +155,23 @@ private struct BiddingWarCard: View {
                     }
                 }
                 let odds = Stars.stayOdds(s, levers) ?? 0
+                let ret = clamp(s.traits.retention, -0.5, 0.75)
+                if abs(ret) >= 0.005 {
+                    Label("Culture retention shifts staying hold by \(Fmt.signed(ret * 3, 1)) (\(ret > 0 ? "−" : "+")\(Fmt.pct(abs(ret), decimals: 0)) baseline poaching risk).",
+                          systemImage: ret > 0 ? "shield.lefthalf.filled" : "exclamationmark.shield.fill")
+                        .font(.caption)
+                        .foregroundStyle(ret > 0 ? Color.green : Color.orange)
+                }
                 HStack(spacing: 10) {
                     Text("Chance they stay").font(.caption)
-                    Meter(value: odds, tint: odds >= 0.6 ? Theme.good : (odds >= 0.35 ? Theme.warning : Theme.bad), height: 8).frame(width: 160)
+                    Meter(value: odds, tint: odds >= 0.6 ? Color.green : (odds >= 0.35 ? Color.orange : Color.red), height: 8).frame(width: 160)
                     Text(Fmt.pct(odds, decimals: 0)).font(.callout.weight(.bold).monospacedDigit())
                     Spacer()
                     Button("Let them go gracefully") { store.act("You let \(Stars.firstName(o.name)) go") { $0.starLetGo() } }
+                        .help("Part on good terms — they may ask to return later as a boomerang star.")
                     Button(levers.isEmpty ? "Just talk to them" : "Send counter-offer") { store.act(nil) { $0.starCounter(levers) } }
                         .buttonStyle(.borderedProminent)
+                        .help(levers.isEmpty ? "Appeal to loyalty and morale with no extra package" : "Send the selected retention package")
                 }
                 Text(s.isPublicProgram ? "If they turn you down, \(Stars.labName(s, o.lab)) may go higher for another round — or win. Public retention uses pay, titles and research resources, never equity." : "If they turn you down, \(Stars.labName(s, o.lab)) may go higher for another round — or win. Pay rises are permanent; stock, titles and clusters stay given.")
                     .font(.caption2).foregroundStyle(.tertiary)
@@ -133,14 +208,26 @@ private struct StarCard: View {
         let e = employee
         let s = state
         let met = Stars.wantMet(s, p, e)
+        let activeOffer: StarOffer? = (s.stars.offer?.star == p.id && !(s.stars.offer?.outgoing ?? false)) ? s.stars.offer : nil
+        let loyal = e.talent == .loyal
+        let highPoachRisk = !loyal && activeOffer == nil && p.sabbaticalUntil == nil && (p.unmetMonths >= 3 || Stars.recentAward(s, p) || e.morale < 50)
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 PersonAvatar(initials: initials(p.name), color: starColor(p.personality), size: 38)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Text(p.name).font(.headline)
-                        if p.boomerang { Image(systemName: "arrow.uturn.backward.circle.fill").foregroundStyle(.teal).help("Came back after leaving") }
-                        ForEach(p.awards, id: \.self) { a in Image(systemName: "rosette").foregroundStyle(.yellow).help(a.replacingOccurrences(of: "|", with: " ")) }
+                        if p.boomerang {
+                            Image(systemName: "arrow.uturn.backward.circle.fill").foregroundStyle(.teal)
+                                .help("Returned after leaving (boomerang star — extra loyal in bidding wars)")
+                                .accessibilityLabel("Boomerang star")
+                        }
+                        ForEach(p.awards, id: \.self) { a in
+                            let clean = a.replacingOccurrences(of: "|", with: " ").capitalized
+                            Image(systemName: "rosette").foregroundStyle(.yellow)
+                                .help(clean)
+                                .accessibilityLabel("Award: \(clean)")
+                        }
                     }
                     Text(p.title.isEmpty ? e.role.title : "\(p.title) · \(e.role.title)").font(.caption).foregroundStyle(.secondary)
                 }
@@ -152,8 +239,38 @@ private struct StarCard: View {
             }
             HStack(spacing: 4) {
                 Pill(text: p.personality.title, color: starColor(p.personality), symbol: p.personality.symbol).help(p.personality.blurb)
-                Pill(text: p.specialty.title, color: .secondary, symbol: "scope")
-                if let until = p.sabbaticalUntil { Pill(text: "Sabbatical to \(until.gameShort)", color: .teal, symbol: "beach.umbrella.fill") }
+                Pill(text: p.specialty.title, color: .secondary, symbol: "scope").help("Signature research specialty")
+                Spacer(minLength: 0)
+            }
+            if let t = e.talent {
+                HStack(spacing: 4) {
+                    TalentTraitBadge(trait: t)
+                    if loyal {
+                        Pill(text: "Poach-proof", color: .green, symbol: "lock.shield.fill")
+                            .help("Immune to monthly poaching rolls and rival bidding wars.")
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            if activeOffer != nil || highPoachRisk || p.sabbaticalUntil != nil || p.fatigue >= 75 {
+                HStack(spacing: 4) {
+                    if let activeOffer {
+                        Pill(text: "Offer: \(Stars.labName(s, activeOffer.lab)) (R\(activeOffer.round))", color: .orange, symbol: "flame.fill")
+                            .help("Weighing \(Stars.offerSummary(s, activeOffer)). Respond in the bidding-war banner above.")
+                    } else if highPoachRisk {
+                        Pill(text: "Poach risk", color: .orange, symbol: "eye.trianglebadge.exclamationmark")
+                            .help("Elevated poaching odds from unmet wants, low morale or a recent major prize.")
+                    }
+                    if let until = p.sabbaticalUntil {
+                        let leftDays = max(0, GameCalendar.daysBetween(s.date, until))
+                        Pill(text: "Sabbatical to \(until.gameShort)", color: .teal, symbol: "beach.umbrella.fill")
+                            .help("On paid three-month sabbatical (\(Fmt.plural(leftDays, "day")) left): excluded from research/MFU; fatigue recovers −15/mo and resets on return.")
+                    } else if p.fatigue >= 75 {
+                        Pill(text: p.fatigue >= 85 ? "Burnout risk" : "Fatigued", color: p.fatigue >= 85 ? .red : .orange, symbol: "exclamationmark.triangle.fill")
+                            .help(p.fatigue >= 85 ? "Over 85 fatigue: may trigger a burnout event." : "Over 75 fatigue: output slips and morale drops each month.")
+                    }
+                    Spacer(minLength: 0)
+                }
             }
             Text(p.origin).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
             Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
@@ -176,15 +293,28 @@ private struct StarCard: View {
                 .help("How well known they are in the field: breakthroughs, fended-off offers and prizes raise it. Renowned stars win prizes — and get more offers.")
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: met ? "checkmark.circle.fill" : "exclamationmark.circle.fill").foregroundStyle(met ? Theme.good : Theme.warning)
+                Image(systemName: met ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                    .foregroundStyle(met ? Color.green : Color.orange)
+                    .accessibilityHidden(true)
                 Text("Wants: \(Stars.wantText(s, p))").font(.caption).fixedSize(horizontal: false, vertical: true)
             }
             .help(met ? "Their want is met: mood rises a little every month." : "Unmet: mood drops every month, faster after four, and offers from rivals tempt them more.")
             HStack(spacing: 6) {
-                if p.computeBudget > 0 { Pill(text: "Cluster \(Fmt.money(p.computeBudget))/mo", color: .orange, symbol: "cpu") }
-                if p.mandate { Pill(text: "Own agenda", color: .indigo, symbol: "map") }
-                if p.breakthroughs > 0 { Pill(text: "\(p.breakthroughs) breakthrough\(p.breakthroughs == 1 ? "" : "s")", color: .purple, symbol: "sparkles") }
-                if p.offersFended > 0 { Pill(text: "Turned down \(p.offersFended)", color: .green, symbol: "shield.fill") }
+                if p.computeBudget > 0 {
+                    Pill(text: "Cluster \(Fmt.money(p.computeBudget))/mo", color: .orange, symbol: "cpu")
+                        .help("Dedicated monthly compute budget speeding up breakthroughs.")
+                }
+                if p.mandate {
+                    Pill(text: "Own agenda", color: .indigo, symbol: "map")
+                        .help("Publishes breakthroughs as papers and renown instead of roadmap research points.")
+                }
+                if p.breakthroughs > 0 {
+                    Pill(text: Fmt.plural(p.breakthroughs, "breakthrough"), color: .purple, symbol: "sparkles")
+                }
+                if p.offersFended > 0 {
+                    Pill(text: "Turned down \(Fmt.int(p.offersFended))", color: .green, symbol: "shield.fill")
+                        .help("Fended off \(Fmt.plural(p.offersFended, "rival offer"))")
+                }
                 Spacer(minLength: 0)
             }
             HStack(spacing: 10) {
@@ -194,17 +324,19 @@ private struct StarCard: View {
                         Button("Stock worth \(Fmt.money(Stars.equityValue(s, nil, e)))") { store.act("Granted stock") { $0.starGrant(p.id, .equity) } }
                     }
                     if p.title.isEmpty { Button("The title \(Stars.titleFor(s, p))") { store.act("\(p.name) is now \(Stars.titleFor(s, p))") { $0.starGrant(p.id, .title) } } }
-                    if !Stars.fits(p, .compute) {
-                    } else if p.computeBudget == 0 {
-                        Button("A \(Fmt.int(Stars.computeGPUs(s)))-GPU cluster (\(Fmt.money(Stars.computeBudget(s)))/mo)") { store.act("Cluster approved") { $0.starGrant(p.id, .compute) } }
-                    } else {
-                        Button("Take back their cluster") { store.mutate { $0.starRevoke(p.id, .compute) } }
+                    if Stars.fits(p, .compute) {
+                        if p.computeBudget == 0 {
+                            Button("A \(Fmt.int(Stars.computeGPUs(s)))-GPU cluster (\(Fmt.money(Stars.computeBudget(s)))/mo)") { store.act("Cluster approved") { $0.starGrant(p.id, .compute) } }
+                        } else {
+                            Button("Take back their cluster") { store.mutate { $0.starRevoke(p.id, .compute) } }
+                        }
                     }
-                    if !Stars.fits(p, .mandate) {
-                    } else if !p.mandate {
-                        Button("Their own research agenda") { store.act("Mandate granted") { $0.starGrant(p.id, .mandate) } }
-                    } else {
-                        Button("Put them back on the roadmap") { store.mutate { $0.starRevoke(p.id, .mandate) } }
+                    if Stars.fits(p, .mandate) {
+                        if !p.mandate {
+                            Button("Their own research agenda") { store.act("Mandate granted") { $0.starGrant(p.id, .mandate) } }
+                        } else {
+                            Button("Put them back on the roadmap") { store.mutate { $0.starRevoke(p.id, .mandate) } }
+                        }
                     }
                 }
                 .menuStyle(.borderlessButton)
@@ -215,14 +347,16 @@ private struct StarCard: View {
                     .buttonStyle(.borderless).disabled(why != nil)
                     .help(why ?? "Three months away on full pay: fatigue resets, and they often come back with an idea.")
                 Spacer()
-                Button(storyOpen ? "Hide story" : "Story") { storyOpen.toggle() }.buttonStyle(.borderless)
+                Button(storyOpen ? "Hide story" : "Story") { storyOpen.toggle() }
+                    .buttonStyle(.borderless)
+                    .help(storyOpen ? "Hide career timeline" : "Show career timeline")
             }
             .font(.caption)
             if storyOpen { StoryList(beats: p.story) }
         }
         .padding(12)
         .background(.background, in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(starColor(p.personality).opacity(0.35), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder((activeOffer != nil ? Color.orange : (p.sabbaticalUntil != nil ? Color.teal : starColor(p.personality))).opacity(activeOffer != nil ? 0.65 : 0.35), lineWidth: activeOffer != nil ? 1.5 : 1))
     }
 }
 
@@ -234,7 +368,7 @@ private struct StoryList: View {
             ForEach(Array(beats.enumerated()), id: \.offset) { _, b in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(b.date.gameMonth).font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
-                    Text(b.text).font(.caption).foregroundStyle(b.tone > 0 ? Theme.good : (b.tone < 0 ? Theme.warning : .primary))
+                    Text(b.text).font(.caption).foregroundStyle(b.tone > 0 ? Color.green : (b.tone < 0 ? Color.orange : Color.primary))
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -255,7 +389,9 @@ private struct ChemistryStrip: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 10)], alignment: .leading, spacing: 6) {
                 ForEach(Array(pairs.enumerated()), id: \.offset) { _, x in
                     HStack(spacing: 6) {
-                        Image(systemName: x.c >= 0.3 ? "link" : (x.c <= -0.3 ? "bolt.horizontal.fill" : "equal")).foregroundStyle(x.c >= 0.3 ? Theme.good : (x.c <= -0.3 ? Theme.bad : .secondary))
+                        Image(systemName: x.c >= 0.3 ? "link" : (x.c <= -0.3 ? "bolt.horizontal.fill" : "equal"))
+                            .foregroundStyle(x.c >= 0.3 ? Color.green : (x.c <= -0.3 ? Color.red : Color.secondary))
+                            .accessibilityHidden(true)
                         Text("\(Stars.firstName(x.a.name)) & \(Stars.firstName(x.b.name))").font(.caption.weight(.semibold))
                         Text(x.c >= 0.6 ? "dream team" : (x.c >= 0.3 ? "work well together" : (x.c <= -0.4 ? "feud" : (x.c < 0 ? "friction" : "fine")))).font(.caption).foregroundStyle(.secondary)
                         Spacer(minLength: 0)
@@ -284,11 +420,13 @@ private struct PrizesStrip: View {
             }
             ForEach(s.stars.awards.prefix(5)) { a in
                 HStack(spacing: 6) {
-                    Image(systemName: "rosette").foregroundStyle(a.mine ? .yellow : .secondary)
+                    Image(systemName: "rosette").foregroundStyle(a.mine ? Color.yellow : Color.secondary)
+                        .accessibilityHidden(true)
                     Text("\(a.year) \(a.prize)").font(.caption.weight(.semibold).monospacedDigit())
                     Text("\(a.winner)\(a.mine ? " (yours)" : (Cast.orgName(a.org, s, short: true).isEmpty ? "" : ", \(Cast.orgName(a.org, s, short: true))")) — \(a.citation)")
-                        .font(.caption).foregroundStyle(a.mine ? .primary : .secondary).lineLimit(1)
+                        .font(.caption).foregroundStyle(a.mine ? Color.primary : Color.secondary).lineLimit(1)
                 }
+                .help("\(a.year) \(a.prize) — \(a.winner): \(a.citation)")
             }
         }
     }
@@ -320,11 +458,14 @@ private struct AlumniStrip: View {
             Text("The ones who got away").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             ForEach(s.stars.alumni.prefix(6)) { a in
                 HStack(spacing: 6) {
-                    Image(systemName: a.returned ? "arrow.uturn.backward.circle.fill" : "door.left.hand.open").foregroundStyle(a.returned ? .teal : .secondary)
+                    Image(systemName: a.returned ? "arrow.uturn.backward.circle.fill" : "door.left.hand.open")
+                        .foregroundStyle(a.returned ? Color.teal : Color.secondary)
+                        .accessibilityHidden(true)
                     Text(a.name).font(.caption.weight(.semibold))
                     Text("\(a.reason)\(a.lab.isEmpty ? "" : " → \(Stars.labName(s, a.lab))") · \(a.left.gameMonth)\(a.returned ? " · came back" : (a.asked ? " · asked to come back" : ""))")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
+                .help("\(a.name): \(a.reason)\(a.lab.isEmpty ? "" : " to \(Stars.labName(s, a.lab))") in \(a.left.gameMonth)")
             }
         }
     }
@@ -372,10 +513,16 @@ private struct RaidRow: View {
                 Text("\(m.role), \(Stars.labName(s, m.org)) · \(Stars.castPersonality(m).title) · \(Stars.castSpecialty(m).title)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
-            Button("Make an offer…") { open = true }
-                .buttonStyle(.borderless).font(.caption)
-                .disabled(Stars.raidBlocker(s) != nil)
-                .popover(isPresented: $open) { popover(s, m) }
+            if s.stars.offer?.outgoing == true && s.stars.offer?.star == m.id {
+                Pill(text: "Pending", color: .purple, symbol: "paperplane.fill")
+                    .help("Counter-offer waiting in your Inbox")
+            } else {
+                Button("Make an offer…") { open = true }
+                    .buttonStyle(.borderless).font(.caption)
+                    .disabled(Stars.raidBlocker(s) != nil)
+                    .help(Stars.raidBlocker(s) ?? "Make a poaching offer to \(m.name) at \(Stars.labName(s, m.org))")
+                    .popover(isPresented: $open) { popover(s, m) }
+            }
         }
     }
 
@@ -411,6 +558,8 @@ private struct RaidRow: View {
                     store.act(nil) { $0.starRaid(m.id, mult: mult, levers: levers) }
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(cost.signing > s.cash)
+                .help(cost.signing > s.cash ? "Need \(Fmt.money(cost.signing)) cash for the signing bonus" : "Send poaching offer to \(m.name)")
             }
         }
         .padding(16)

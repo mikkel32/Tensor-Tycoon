@@ -17,6 +17,8 @@ struct DatacenterDiagramSection: View {
                         ForEach(s.sites) { st in Text(st.name).tag(st.id) }
                     }
                     .labelsHidden()
+                    .accessibilityLabel("Site to inspect")
+                    .help("Choose a site to inspect its power, cooling, and network schematic.")
                     .frame(maxWidth: 260)
                 }
                 InfraDiagram(m: InfraFacts(site: site, s))
@@ -30,6 +32,7 @@ struct DatacenterDiagramSection: View {
 /// Everything the diagram shows, read from the game state once per redraw.
 struct InfraFacts {
     let site: Site
+    let capacityKW: Double
     let ready: Bool
     let status: String
     let loadKW: Double
@@ -45,6 +48,7 @@ struct InfraFacts {
 
     init(site: Site, _ s: GameState) {
         self.site = site
+        capacityKW = Economy.siteCapacityKW(site, s)
         ready = site.isReady(s.date)
         status = DCText.status(site, s)
         loadKW = Economy.siteLoadKW(s, site.id)
@@ -57,7 +61,8 @@ struct InfraFacts {
         let ranked = byChip.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
         topChips = ranked.prefix(3).map { (HardwareCatalog.get($0.key)?.name ?? $0.key, $0.value) }
         fabric = ranked.first.flatMap { HardwareCatalog.get($0.key) }.map { a in
-            "\(a.interconnect) · \(Fmt.trim(a.interconnectGBs, 0)) GB/s · \(Fmt.int(a.scaleUp))-chip domains"
+            let domain = a.scaleUp == 1 ? "single-chip" : "\(Fmt.int(a.scaleUp))-chip domains"
+            return "\(a.interconnect) · \(Fmt.trim(a.interconnectGBs, 0)) GB/s · \(domain)"
         }
         contracts = s.powerContracts.filter { $0.siteID == site.id || ($0.siteID == nil && $0.locationID == site.locationID) }
         let outageNews = s.news.filter { $0.title == "Power outage at \(site.name)" }
@@ -107,7 +112,7 @@ private struct InfraDiagram: View {
         if site.onsiteKW > 0 { lines.append(("On-site gen", Fmt.watts(site.onsiteKW * 1000))) }
         let ppa = m.contracts.filter { $0.kind.suppliesEnergy }
         if !ppa.isEmpty {
-            lines.append(("Contracts", "\(ppa.count) · \(Fmt.watts(ppa.reduce(0) { $0 + $1.mw } * 1e6))"))
+            lines.append(("Contracts", "\(Fmt.plural(ppa.count, "deal")) · \(Fmt.watts(ppa.reduce(0) { $0 + $1.mw } * 1e6))"))
         } else {
             lines.append(("Contracts", "none here"))
         }
@@ -118,13 +123,17 @@ private struct InfraDiagram: View {
     }
 
     private func substation(_ site: Site) -> InfraBoxSpec {
-        var lines: [(String, String)] = [("IT capacity", Fmt.watts(site.capacityKW * 1000))]
+        var lines: [(String, String)] = [("IT capacity", Fmt.watts(m.capacityKW * 1000))]
         lines.append(("Facility draw", Fmt.watts(m.facilityKW * 1000)))
+        if site.expanding == 0 && site.plannedKW == 0 && site.rampKW == 0 {
+            lines.append(("Free IT", Fmt.watts(max(0, m.capacityKW - m.loadKW) * 1000)))
+        }
         if site.expanding > 0 { lines.append(("Building", "+\(Fmt.watts(site.expanding * 1000))\(site.expansionReady.map { " · \($0.gameShort)" } ?? "")")) }
         if site.plannedKW > 0 { lines.append(("Later phases", Fmt.watts(site.plannedKW * 1000))) }
         if site.rampKW > 0 { lines.append(("To hand over", Fmt.watts(site.rampKW * 1000))) }
         if site.kind == .datacenter { lines.append(("Electrical", "Gen \(site.generation + 1)")) }
-        return InfraBoxSpec(title: "Substation", symbol: "bolt.fill", tint: .orange, lines: lines)
+        let note = site.kind == .garage && m.capacityKW < 16 ? "Upgrade to 16 kW ($45K) on the Sites tab." : nil
+        return InfraBoxSpec(title: "Substation", symbol: "bolt.fill", tint: .orange, lines: lines, note: note)
     }
 
     private func backup(_ site: Site) -> InfraBoxSpec {
@@ -145,7 +154,7 @@ private struct InfraDiagram: View {
     }
 
     private func halls(_ site: Site) -> InfraBoxSpec {
-        let used = m.loadKW / max(site.capacityKW, 0.001)
+        let used = m.loadKW / max(m.capacityKW, 0.001)
         var lines: [(String, String)] = [("In use", "\(Fmt.watts(m.loadKW * 1000)) · \(Int((used * 100).rounded()))%")]
         lines.append(("Chips", m.chips > 0 ? Fmt.int(m.chips) : "none"))
         if m.onOrder > 0 { lines.append(("On order", Fmt.int(m.onOrder))) }
@@ -188,7 +197,7 @@ private struct InfraDiagram: View {
     private func operations(_ site: Site) -> InfraBoxSpec {
         var lines: [(String, String)] = [("Status", m.ready ? (site.kind == .colo ? "Handed over" : "Online") : m.status),
                                          ("Kind", "\(DCText.kind(site)) · \(site.kind == .garage || site.kind == .office ? "Home base" : site.location.name)")]
-        lines.append(("Outages", m.outages == 0 ? "none on record" : "\(m.outages)\(m.lastOutage.map { " · last \($0.gameShort)" } ?? "")"))
+        lines.append(("Outages", m.outages == 0 ? "none on record" : "\(Fmt.plural(m.outages, "outage"))\(m.lastOutage.map { " · last \($0.gameShort)" } ?? "")"))
         if !site.partner.isEmpty { lines.append(("Run by", site.partner)) }
         if site.monthlyFee > 0 { lines.append(("Rent", "\(Fmt.money(site.monthlyFee))/mo")) }
         return InfraBoxSpec(title: "Operations", symbol: "gauge.with.dots.needle.67percent", tint: Theme.neutral, lines: lines,

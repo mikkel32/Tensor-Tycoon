@@ -24,7 +24,8 @@ enum HintStore {
 }
 
 /// The first-visit hint for a screen: what it's for and the first useful thing to do, until dismissed. One line at the
-/// top of a page's content: `ScreenHint(.models)`. Shows nothing for screens without a hint (`ScreenGuide`).
+/// top of a page's content: `ScreenHint(.models)`. Uses refreshed v4.0 guidance for screens with new mechanics and falls
+/// back to `ScreenGuide` for all others.
 struct ScreenHint: View {
     @AppStorage(HintStore.seenKey) private var seen = ""
     @AppStorage(HintStore.enabledKey) private var enabled = true
@@ -35,7 +36,7 @@ struct ScreenHint: View {
     }
 
     var body: some View {
-        if enabled, !HintStore.screens(in: seen).contains(screen.rawValue), let hint = ScreenGuide.hint(for: screen) {
+        if enabled, !HintStore.screens(in: seen).contains(screen.rawValue), let hint = Self.resolvedHint(for: screen) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "lightbulb.fill")
                     .font(.title3)
@@ -53,6 +54,7 @@ struct ScreenHint: View {
                         Button("Got it") { seen = HintStore.adding(screen, to: seen) }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
+                            .help("Dismiss this hint for \(screen.title)")
                         if let term = hint.term { HelpLink(term: term) }
                         Spacer(minLength: 0)
                         Button("Hide all hints") { enabled = false }
@@ -69,6 +71,70 @@ struct ScreenHint: View {
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.yellow.opacity(0.35), lineWidth: 1))
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Hint: \(hint.title)")
+        }
+    }
+
+    /// Updated v4.0 hint copy where mechanics changed (Paper Sprints, Boutique LoRA, Lean path, 1/1/2/3/4 CP culture).
+    private static func resolvedHint(for screen: Screen) -> ScreenGuide.Hint? {
+        switch screen {
+        case .lab:
+            return ScreenGuide.Hint(
+                title: "Model Lab",
+                text: "Design a base pre-training run or a Boutique LoRA fine-tune (≤16 GPUs, sharp domain specialist). Every choice updates the forecast on the right: Intelligence Index, confidence band, cost and duration. Completed runs also feed empirical RP insights into research.",
+                firstStep: "Pick a recipe card — including Boutique LoRA for lean labs — check the forecast, then start training.",
+                term: .forecast
+            )
+        case .training:
+            return ScreenGuide.Hint(
+                title: "Training Runs",
+                text: "Your runs in progress. Compare the loss curve with the forecast and answer incidents such as loss spikes. Finished models go to Models & Serving, and completed runs reward empirical RP insights to your research queue.",
+                firstStep: "If a run falls behind schedule, inspect its goodput and ops coverage.",
+                term: .goodput
+            )
+        case .research:
+            return ScreenGuide.Hint(
+                title: "Research",
+                text: "Researchers generate research points with no hard RP cap — leftover points bank automatically for your next project, and completed training runs add bonus RP. Hit 25%/50%/75%/100% Category Mastery tiers for speed and RP bonuses, or fund a Paper Sprint (\(ResearchLab.paperSprintCooldownDays)-day cooldown) for an instant burst.",
+                firstStep: "Queue techniques (or enable the research director), and use Paper Sprint when cash is healthy.",
+                term: .researchPoints
+            )
+        case .team:
+            return ScreenGuide.Hint(
+                title: "Team",
+                text: "Researchers drive RP, ML engineers lift training efficiency, infra keeps clusters healthy and sales closes enterprise deals. Small-Lab Agility boosts RP strongest at ≤4 staff and tapers smoothly to 1× at 30.",
+                firstStep: "Stay lean early if you want the agility boost, and pay competitively so stars aren't poached.",
+                term: nil
+            )
+        case .hardware:
+            return ScreenGuide.Hint(
+                title: "Hardware Store",
+                text: "Real accelerators with real specs. Rent cloud chips by the hour, reserve them for a discount, or buy chips for a site you own. Early garages start at 4 kW and can upgrade to 16 kW ($45K).",
+                firstStep: "Upgrade your garage circuit or rent a few chips to start training; buy once utilization is steady.",
+                term: .reservedCloud
+            )
+        case .progression:
+            return ScreenGuide.Hint(
+                title: "Progression",
+                text: "Track your stage from Garage to Civilisational. Small labs benefit from Small-Lab Agility, and can graduate via the standard scale path or the Lean/Specialist path (domain ranks, accepted papers or Indie & Efficiency wins) without hyperscale burn.",
+                firstStep: "Pick the criterion closest to clearing — or win an Indie & Efficiency contest to fast-track your jump.",
+                term: .indieEfficiencyTrack
+            )
+        case .events:
+            return ScreenGuide.Hint(
+                title: "Events & Records",
+                text: "Conferences, hackathons, headlines and public challenges. Alongside open brackets, the Indie & Efficiency Track lets lean labs win $75K–$250K purses plus $250K in cloud credits — and your first win grants +1 culture point.",
+                firstStep: "Check the next Indie & Efficiency countdown and ship a model in its domain before it lands.",
+                term: .indieEfficiencyTrack
+            )
+        case .strategy:
+            return ScreenGuide.Hint(
+                title: "Strategy & Traits",
+                text: "Shape your doctrine, background, signature secret and culture tree. Culture tiers cost 1/1/2/3/4 CP (respec fee: \(CultureCatalog.respecCost) CP), mastering all 5 tiers in a branch unlocks a free capstone, and matching traits activate build synergies.",
+                firstStep: "Check near-miss synergies to see which single perk unlocks your next bonus stack.",
+                term: nil
+            )
+        default:
+            return ScreenGuide.hint(for: screen)
         }
     }
 }
@@ -112,6 +178,8 @@ struct NextStep: View {
                 }
             }
             .controlSize(.small)
+            .help(screen.map { "Open \($0.title)" } ?? action)
+            .accessibilityLabel("\(action). \(text)")
         }
     }
 }

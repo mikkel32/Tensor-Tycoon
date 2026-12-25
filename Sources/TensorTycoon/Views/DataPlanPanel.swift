@@ -14,38 +14,73 @@ struct DataPlanPanel: View {
         let focus = Set(design.objective.focus + DataEconomy.wantedShare(design).map(\.0))
         let shown = CapDomain.allCases.filter { focus.contains($0) || p.relevantT[$0.index] > 0.0005 || p.gains[$0.index] != 0 }
         let top = max(1e-9, shown.map { p.effective[$0.index] }.max() ?? 1)
+        let activeModern = s.dataEco.holdings.filter { $0.active && DataView.isModernSource($0.source) }
+        let suggestedModern: [DatasetDef] = activeModern.isEmpty ? Array(DataMarketCatalog.market.filter {
+            DataView.isModernSource($0.id) && s.year >= $0.available && DataEconomy.exclusiveHolder(s, $0.id) == nil
+                && ($0.focus.map { focus.contains($0) } ?? true)
+        }.prefix(3)) : []
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Data plan").font(.subheadline.weight(.semibold))
                 Spacer()
                 if p.datasets {
                     Pill(text: "Datasets in play", color: .purple, symbol: "externaldrive.fill.badge.plus")
+                        .help("Your active purchased, licensed, partnership, and synthetic holdings are folded into this run and snapshotted at start.")
                 }
             }
             Text("Unique tokens relevant to each domain, and quality-weighted (curated tokens count many times raw crawl; noise counts for nothing). Domains this design is built for count 30% more. Frozen when the run starts.")
                 .font(.caption2).foregroundStyle(.secondary)
+            if shown.isEmpty {
+                Text("No domain-relevant tokens yet. Enable a data source or acquire datasets on Training Data.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             ForEach(shown) { dm in
                 let e = p.effective[dm.index]
                 let g = p.gains[dm.index]
                 HStack(spacing: 6) {
                     Image(systemName: dm.symbol).frame(width: 14).foregroundStyle(focus.contains(dm) ? Color.accentColor : Color.secondary)
                     Text(dm.short).font(.caption).frame(width: 64, alignment: .leading)
-                    Meter(value: log10(1 + 9 * e / top), tint: focus.contains(dm) ? .accentColor : .gray, height: 6)
+                    Meter(value: log10(1 + 9 * e / top), tint: focus.contains(dm) ? Color.accentColor : Color.gray, height: 6)
+                        .accessibilityLabel("\(dm.label) relevant tokens")
+                        .accessibilityValue(Fmt.tokens(p.relevantT[dm.index]))
                     Text(Fmt.tokens(p.relevantT[dm.index])).font(.caption2.monospacedDigit()).frame(width: 56, alignment: .trailing)
+                        .help("Unique tokens relevant to \(dm.label.lowercased()) (\(focus.contains(dm) ? "+30% design-focus weight" : "standard weight")).")
                     Text(abs(g) < 0.005 ? "—" : String(format: "%+.2f", g))
                         .font(.caption2.monospacedDigit()).frame(width: 36, alignment: .trailing)
                         .foregroundStyle(Self.gainColor(g))
-                        .help("log10 of quality-weighted tokens vs. your original sources alone, weighted by what the design is for")
+                        .help("log10 of quality-weighted tokens vs. your original sources alone, weighted by what the design is for.")
+                }
+            }
+            if !activeModern.isEmpty {
+                HStack(spacing: 6) {
+                    Text("Modern corpora:").font(.caption2).foregroundStyle(.secondary)
+                    ForEach(activeModern.prefix(3)) { h in
+                        Pill(text: h.name, color: .teal, symbol: "sparkles")
+                            .help("\(Fmt.tokens(h.tokensT)) tokens · Q\(Int(h.quality.effective * 100)) (×\(Fmt.trim(DataQuality.weight(h.quality.effective), 2)) token weight)\(h.focus.map { " · \($0.label)" } ?? "").")
+                    }
+                    if activeModern.count > 3 {
+                        Text("+\(activeModern.count - 3) more").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            } else if !suggestedModern.isEmpty {
+                HStack(spacing: 4) {
+                    Image(systemName: "sparkles").font(.caption2).foregroundStyle(.teal)
+                    Text("Modern options on Market: " + suggestedModern.map(\.name).joined(separator: ", ") + ".")
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .help("Browse Training Data → Market to acquire modern 2024–2027 corpora for this run.")
                 }
             }
             if p.active {
                 let adds = Self.addsLine(p)
                 if !adds.isEmpty {
                     Text(adds).font(.caption).foregroundStyle(.purple)
+                        .help("Net skill and domain benchmark adjustments from your active datasets beyond original standard sources.")
                 }
                 if p.syntheticRawT > 0.0005 {
                     Text(Self.syntheticLine(p))
                         .font(.caption2).foregroundStyle(p.collapseFactor < 1 ? Tone.warning.color : Color.secondary)
+                        .help("Combined synthetic tokens from the Model Lab slider and generated datasets. Model collapse begins above \(Int(DataEconomy.collapseStart * 100))%.")
                 }
             }
             ForEach(warnings, id: \.self) { w in

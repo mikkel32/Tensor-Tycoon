@@ -203,6 +203,7 @@ enum PublicProgram {
         s.publicProgram.completedMissions += 1
         s.publicProgram.deliveryStreak += 1
         s.publicProgram.oversight = clamp(s.publicProgram.oversight + 4, 0, 100)
+        s.boardConfidence = s.publicProgram.oversight
         s.cash += mission.reward
         s.month.revContracts += mission.reward
         s.publicProgram.totalReceived += mission.reward
@@ -222,6 +223,7 @@ enum PublicProgram {
         s.publicProgram.failedMissions += 1
         s.publicProgram.deliveryStreak = 0
         s.publicProgram.oversight = clamp(s.publicProgram.oversight - 8, 0, 100)
+        s.boardConfidence = s.publicProgram.oversight
         note(&s, "Mission missed: \(mission.title). Oversight confidence fell by 8.", good: false)
         Sim.news(&s, "Public mission missed", "\(mission.title). The deadline passed; oversight confidence falls and the next authorisation may be tighter.",
                  .policy, important: true, good: false)
@@ -247,12 +249,13 @@ enum PublicProgram {
         guard s.publicProgram.oversight < 45, s.gameOver == nil else { return }
         if let last = s.publicProgram.lastReview, GameCalendar.daysBetween(last, s.date) < 120 { return }
         s.publicProgram.lastReview = s.date
+        let activeCount = s.publicProgram.missions.filter { $0.status == .active }.count
         Events.addDecision(&s, kind: "public_review", title: "Oversight review of \(s.companyName)",
                            body: "Confidence is \(Int(s.publicProgram.oversight))/100. The committee wants a credible response before the next appropriation.",
                            image: "gov_capitol",
                            options: [DecisionOption(label: "Accept an independent audit", detail: "Oversight +10; active mission deadlines move out 30 days while the audit runs."),
                                      DecisionOption(label: "Commit to a delivery plan", detail: "Oversight +5 immediately; no deadline extension."),
-                                     DecisionOption(label: "Reorganise the programme", detail: "Oversight +7; replace both active missions and lose 5 days on their deadlines.")])
+                                     DecisionOption(label: "Reorganise the programme", detail: "Oversight +7; replace \(activeCount == 1 ? "the active mission" : "both active missions") and lose 5 days on new deadlines.")])
     }
 
     static func resolveReview(_ s: inout GameState, option: Int) {
@@ -400,7 +403,7 @@ extension GameState {
         publicProgram.lastReroll = date
         publicProgram.oversight = clamp(publicProgram.oversight - 3, 0, 100)
         boardConfidence = publicProgram.oversight
-        PublicProgram.note(&self, "Mission renegotiated: oversight -3 and a replacement was issued.", good: nil)
+        PublicProgram.note(&self, "Mission renegotiated: oversight −3 and a replacement was issued.", good: nil)
         PublicProgram.fillMissions(&self)
         return nil
     }

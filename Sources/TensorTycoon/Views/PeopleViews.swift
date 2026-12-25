@@ -37,6 +37,25 @@ enum PulseStyle {
         }
     }
 
+    static func castSymbol(_ k: CastKind) -> String {
+        switch k {
+        case .leader: "star.circle.fill"
+        case .scientist: "flask.fill"
+        case .researcher: "brain"
+        case .analyst: "chart.bar.xaxis"
+        case .investor: "dollarsign.circle.fill"
+        case .journalist: "newspaper.fill"
+        case .official: "building.columns.fill"
+        case .critic: "exclamationmark.bubble.fill"
+        case .academic: "graduationcap.fill"
+        case .free: "person.badge.clock"
+        }
+    }
+
+    static func talentColor(_ t: TalentTrait) -> Color {
+        t == .loyal ? .green : (t == .diva ? .orange : .purple)
+    }
+
     /// A lab's colour, or yours.
     static func orgColor(_ id: String, _ s: GameState) -> Color {
         id == "player" ? Theme.logoColor(s.logoColor) : Theme.competitorColor(CompetitorCatalog.def(id).color)
@@ -67,6 +86,40 @@ enum PulseStyle {
 }
 
 // MARK: - Small pieces
+
+/// Crisp badge for any of the 18 `TalentTrait` values: shows `t.short` inline and `t.detail` on hover.
+struct TalentTraitBadge: View {
+    let trait: TalentTrait
+    var showShort = true
+
+    var body: some View {
+        let detail = trait == .loyal ? "\(trait.detail) Immune to poaching rolls and rival bidding wars." : trait.detail
+        Pill(text: showShort ? "\(trait.title) · \(trait.short)" : trait.title,
+             color: PulseStyle.talentColor(trait),
+             symbol: trait.symbol)
+            .help("\(trait.title) (\(trait.short)): \(detail)")
+            .accessibilityLabel("\(trait.title), \(trait.short). \(detail)")
+    }
+}
+
+/// Compact culture-retention badge reflecting `s.traits.retention` (clamped −0.5…0.75 in People & Stars).
+struct CultureRetentionPill: View {
+    let retention: Double
+
+    var body: some View {
+        let r = clamp(retention, -0.5, 0.75)
+        if r > 0.005 {
+            Pill(text: "Poach risk −\(Fmt.pct(r, decimals: 0))", color: .green, symbol: "shield.lefthalf.filled")
+                .help("Culture retention (doctrine, background, perks and synergies): multiplies monthly poaching risk by \(Fmt.trim(1 - r, 2))× and adds \(Fmt.signed(r * 3, 1)) to star staying hold.")
+        } else if r < -0.005 {
+            Pill(text: "Poach risk +\(Fmt.pct(abs(r), decimals: 0))", color: .red, symbol: "exclamationmark.shield.fill")
+                .help("Culture retention penalty: multiplies monthly poaching risk by \(Fmt.trim(1 - r, 2))× and shifts star staying hold by \(Fmt.signed(r * 3, 1)).")
+        } else {
+            Pill(text: "Poach risk: baseline", color: .secondary, symbol: "shield")
+                .help("No culture retention modifier yet. Loyal staff remain immune to poaching.")
+        }
+    }
+}
 
 /// A round avatar with initials, or an @ for anonymous accounts.
 struct PersonAvatar: View {
@@ -100,26 +153,41 @@ struct PulsePostRow: View {
         let s = state
         let person = post.author.isEmpty ? nil : Cast.person(s, id: post.author)
         let kind = PulseKind(rawValue: post.kind) ?? .reaction
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: compact ? 8 : 9) {
             PersonAvatar(initials: person?.initials ?? "", color: person.map { PulseStyle.personColor($0, s) } ?? .gray,
-                         anonymous: person == nil, size: compact ? 26 : 34)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(post.name).font(.callout.weight(.semibold)).lineLimit(1)
-                    Text(post.handle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    if let person, !compact {
-                        Text("· " + PulseStyle.roleLine(person, s)).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+                         anonymous: person == nil, size: compact ? 24 : 32)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(post.name).font((compact ? Font.caption : Font.callout).weight(.semibold)).lineLimit(1)
+                    Text(post.handle).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                    if !compact {
+                        if let person {
+                            Pill(text: person.castKind.title, color: PulseStyle.castColor(person.castKind), symbol: PulseStyle.castSymbol(person.castKind))
+                                .help(person.focus.isEmpty ? PulseStyle.roleLine(person, s) : "\(PulseStyle.roleLine(person, s)) · \(person.focus)")
+                        } else {
+                            Pill(text: "Anon", color: .secondary, symbol: "at")
+                                .help("Anonymous industry account")
+                        }
                     }
                     Spacer(minLength: 4)
-                    Text(post.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(post.date.gameShort).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                if let person, !compact {
+                    Text(person.focus.isEmpty ? PulseStyle.roleLine(person, s) : "\(PulseStyle.roleLine(person, s)) · \(person.focus)")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
                 }
                 Text(post.text)
                     .font(compact ? .caption : .callout)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, compact ? 0 : 1)
                 if !compact {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         Label(Fmt.count(Double(post.likes)), systemImage: "heart")
+                            .help(Fmt.plural(post.likes, "like"))
                         Label(Fmt.count(Double(post.reposts)), systemImage: "arrow.2.squarepath")
+                            .help(Fmt.plural(post.reposts, "repost"))
                         Pill(text: kind.title, color: PulseStyle.kindColor(kind))
                         if showLabs {
                             ForEach(post.labs, id: \.self) { id in
@@ -130,11 +198,13 @@ struct PulsePostRow: View {
                     }
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .padding(.top, 1)
                 }
             }
         }
-        .padding(compact ? 6 : 10)
-        .background(.background.secondary, in: .rect(cornerRadius: 12))
+        .padding(compact ? 6 : 8)
+        .background(.background.secondary, in: .rect(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.hairline, lineWidth: 0.5))
         .accessibilityElement(children: .combine)
     }
 }
@@ -154,7 +224,9 @@ struct BuzzSparkline: View {
             }
         }
         .frame(height: height, alignment: .bottom)
-        .help("Attention over the last \(values.count) weeks")
+        .help("Attention over the last \(Fmt.plural(values.count, "week"))")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Attention trend over the last \(Fmt.plural(values.count, "week"))")
     }
 }
 
@@ -168,7 +240,7 @@ struct BuzzMeterRow: View {
             Text("\(Int(buzz.attention.rounded()))").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 26, alignment: .trailing)
             Pill(text: buzz.label, color: PulseStyle.toneColor(buzz.tone))
         }
-        .help("Attention \(Int(buzz.attention.rounded())) of 100 from \(buzz.posts) posts in the last \(Pulse.window) days; tone \(Fmt.trim(buzz.tone, 2)) (−1 hostile … +1 glowing).")
+        .help("Attention \(Int(buzz.attention.rounded())) of 100 from \(Fmt.plural(buzz.posts, "post")) in the last \(Fmt.plural(Pulse.window, "day")); tone \(Fmt.trim(buzz.tone, 2)) (−1 hostile … +1 glowing).")
     }
 }
 
@@ -194,6 +266,9 @@ struct StanceBars: View {
             .frame(width: 110, height: 9, alignment: .leading)
             Text(high).font(.caption2).foregroundStyle(.secondary)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(low) to \(high)")
+        .accessibilityValue("\(Int((clamp(v, 0, 1) * 100).rounded())) percent")
     }
 }
 
@@ -202,11 +277,18 @@ struct PersonRow: View {
     let person: CastMember
     let state: GameState
     var showOrg = false
+    var employee: Employee? = nil
+    var star: StarProfile? = nil
+    var offer: StarOffer? = nil
     @State private var expanded = false
 
     var body: some View {
         let p = person
         let s = state
+        let activeOffer: StarOffer? = {
+            guard let o = offer, !o.outgoing, let eid = employee?.id.uuidString, o.star == eid else { return nil }
+            return o
+        }()
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 expanded.toggle()
@@ -214,26 +296,56 @@ struct PersonRow: View {
                 HStack(alignment: .top, spacing: 10) {
                     PersonAvatar(initials: p.initials, color: PulseStyle.personColor(p, s), size: 32)
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(p.name).font(.callout.weight(.semibold))
-                            Text(p.handle).font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 5) {
+                            Text(p.name).font(.callout.weight(.semibold)).lineLimit(1)
+                            Text(p.handle).font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                            Pill(text: p.castKind.title, color: PulseStyle.castColor(p.castKind), symbol: PulseStyle.castSymbol(p.castKind))
                         }
-                        Text(showOrg ? PulseStyle.roleLine(p, s) : "\(p.role) since \(p.since.gameMonth)")
+                        let baseRole = showOrg ? PulseStyle.roleLine(p, s) : "\(p.role) since \(p.since.gameMonth)"
+                        Text(p.focus.isEmpty ? baseRole : "\(baseRole) · \(p.focus)")
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if let t = employee?.talent {
+                            HStack(spacing: 4) {
+                                TalentTraitBadge(trait: t)
+                                if t == .loyal {
+                                    Pill(text: "Poach-proof", color: .green, symbol: "lock.shield.fill")
+                                        .help("Immune to poaching rolls and rival bidding wars.")
+                                }
+                            }
+                        }
+                        if activeOffer != nil || star?.sabbaticalUntil != nil {
+                            HStack(spacing: 4) {
+                                if let activeOffer {
+                                    Pill(text: "Offer: \(Stars.labName(s, activeOffer.lab)) (R\(activeOffer.round))", color: .orange, symbol: "flame.fill")
+                                        .help("Active bidding war — respond on the Stars panel.")
+                                }
+                                if let until = star?.sabbaticalUntil {
+                                    Pill(text: "Sabbatical to \(until.gameShort)", color: .teal, symbol: "beach.umbrella.fill")
+                                        .help("On paid three-month sabbatical until \(until.gameShort).")
+                                }
+                            }
+                        }
                         HStack(spacing: 4) {
                             ForEach(p.castTraits, id: \.self) { t in Pill(text: t.title, color: .secondary) }
                         }
                     }
                     Spacer(minLength: 0)
                     Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption).foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                 }
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .help(p.blurb.isEmpty ? "Show career" : p.blurb)
+            .help(p.blurb.isEmpty ? "Show career timeline" : p.blurb)
+            .accessibilityHint(expanded ? "Collapse career timeline" : "Expand career timeline")
             if expanded {
                 VStack(alignment: .leading, spacing: 8) {
                     if !p.blurb.isEmpty { Text(p.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                    if !p.focus.isEmpty {
+                        Label("Beat: \(p.focus)", systemImage: "scope")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
                     StanceBars(person: p)
                     CareerTimeline(entries: p.history)
                 }
@@ -275,7 +387,7 @@ struct LabPeopleSection: View {
         HStack(alignment: .top, spacing: 16) {
             Card {
                 CardHeader("People", symbol: "person.2.fill",
-                           subtitle: staff.isEmpty ? "Nobody the press knows by name" : "\(staff.count) known by name · click someone for their career")
+                           subtitle: staff.isEmpty ? "Nobody the press knows by name" : "\(Fmt.int(staff.count)) known by name · click someone for their career")
                 if staff.isEmpty {
                     Text(s.cast.isEmpty ? "The cast arrives with the next month." : "Its people have moved on, or the press hasn't learned their names yet.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -294,10 +406,13 @@ struct LabPeopleSection: View {
                     if b.trend.count > 1 { BuzzSparkline(values: b.trend, tint: PulseStyle.toneColor(b.tone)) }
                 }
                 if posts.isEmpty {
-                    Text("Nobody's talking about it right now.").font(.callout).foregroundStyle(.secondary)
+                    EmptyStateView(symbol: "bubble.left", title: "Quiet right now",
+                                   message: "Nobody's talking about this lab at the moment.", compact: true)
                 }
                 ForEach(posts) { p in PulsePostRow(post: p, state: s, compact: true) }
-                Button("All posts on the Pulse") { store.open(.pulse) }.buttonStyle(.link)
+                Button("All posts on the Pulse") { store.open(.pulse) }
+                    .buttonStyle(.link)
+                    .help("Open The Pulse feed")
             }
             .frame(width: 440)
         }
@@ -316,22 +431,46 @@ struct NotablePeopleCard: View {
         let mine = s.cast.filter { $0.active && $0.org == "player" }.sorted { $0.stature > $1.stature }
         let gone = s.cast.filter { p in p.org != "player" && (p.lastLab == "player" || p.history.contains { $0.org == "player" }) }
             .sorted { $0.since > $1.since }
+        let empByID = Dictionary(uniqueKeysWithValues: s.employees.map { ($0.id.uuidString, $0) })
+        let starByID = Dictionary(uniqueKeysWithValues: s.stars.profiles.map { ($0.id, $0) })
+        let loyalCount = s.employees.filter { $0.talent == .loyal }.count
+        let sabCount = s.stars.profiles.filter { $0.sabbaticalUntil != nil }.count
         Card {
             CardHeader("Notable people", symbol: "star.circle.fill",
                        subtitle: "Your people the press knows by name, and where the ones who left ended up")
+            HStack(spacing: 6) {
+                CultureRetentionPill(retention: s.traits.retention)
+                if loyalCount > 0 {
+                    Pill(text: "\(Fmt.int(loyalCount)) loyal · poach-proof", color: .green, symbol: "lock.shield.fill")
+                        .help("\(Fmt.plural(loyalCount, "employee")) with the Loyal trait — immune to poaching rolls and bidding wars.")
+                }
+                if sabCount > 0 {
+                    Pill(text: "\(Fmt.int(sabCount)) on sabbatical", color: .teal, symbol: "beach.umbrella.fill")
+                        .help("\(Fmt.plural(sabCount, "star")) currently on paid three-month sabbatical.")
+                }
+                if let o = s.stars.offer {
+                    Pill(text: o.outgoing ? "Outgoing raid: \(o.name)" : "Incoming offer: \(Stars.firstName(o.name))",
+                         color: o.outgoing ? .purple : .orange,
+                         symbol: o.outgoing ? "paperplane.fill" : "flame.fill")
+                        .help(o.outgoing ? "Awaiting your answer on \(Stars.labName(s, o.lab))'s counter in the Inbox." : "Active bidding war from \(Stars.labName(s, o.lab)) (round \(o.round) of \(Stars.maxRounds)).")
+                }
+                Spacer(minLength: 0)
+            }
             if mine.isEmpty && gone.isEmpty {
-                Text("Nobody here is known outside the company yet. Stars who get a big title, get poached or leave to found a lab make the news — and the Pulse.")
-                    .font(.callout).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "star.circle", title: "No public names yet",
+                               message: "Stars who get a big title, get poached or leave to found a lab make the news — and the Pulse.", compact: true)
             }
             if !mine.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 12)], alignment: .leading, spacing: 10) {
-                    ForEach(mine.prefix(12)) { p in PersonRow(person: p, state: s) }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], alignment: .leading, spacing: 10) {
+                    ForEach(mine.prefix(12)) { p in
+                        PersonRow(person: p, state: s, employee: empByID[p.employeeID], star: starByID[p.employeeID], offer: s.stars.offer)
+                    }
                 }
             }
             if !gone.isEmpty {
                 Divider()
                 Text("Alumni").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 12)], alignment: .leading, spacing: 10) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], alignment: .leading, spacing: 10) {
                     ForEach(gone.prefix(12)) { p in PersonRow(person: p, state: s, showOrg: true) }
                 }
             }
@@ -353,11 +492,14 @@ struct IndustryBuzzCard: View {
         let rows = s.buzz.filter { alive.contains($0.key) && $0.value.attention >= 1 }.sorted { $0.value.attention > $1.value.attention }.prefix(8)
         Card {
             CardHeader(title: "Industry buzz", symbol: "waveform",
-                       subtitle: "Who's being talked about, and how kindly — the last \(Pulse.window) days of the Pulse") {
-                Button("The Pulse") { store.open(.pulse) }.buttonStyle(.link)
+                       subtitle: "Who's being talked about, and how kindly — the last \(Fmt.plural(Pulse.window, "day")) of the Pulse") {
+                Button("The Pulse") { store.open(.pulse) }
+                    .buttonStyle(.link)
+                    .help("Open The Pulse feed and buzz board")
             }
             if rows.isEmpty {
-                Text("The industry hasn't found anything to talk about yet.").font(.callout).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "waveform", title: "No buzz yet",
+                               message: "The industry hasn't found anything to talk about yet.", compact: true)
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 12)], alignment: .leading, spacing: 12) {
                 ForEach(Array(rows), id: \.key) { entry in
@@ -397,8 +539,11 @@ struct BuzzTile: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.background.secondary, in: .rect(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.hairline, lineWidth: 0.5))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .help(id == "player" ? "Open your buzz on The Pulse" : "Open \(Cast.orgName(id, s))'s profile")
+        .accessibilityElement(children: .combine)
     }
 }

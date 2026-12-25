@@ -326,7 +326,7 @@ extension Drama {
         weight: { s in s.year >= 2024.5 && s.agentModelID != nil && s.agentSeats >= 1_000 ? 1.0 : 0 },
         fire: { s, def in
             s.brand = max(0, s.brand - 2)
-            let bounty = scaled(s, floor: 1e6, share: 0.001, cap: 20e6)
+            let bounty = scaled(s, floor: Progression.isSmallLab(s) ? 150_000 : 1e6, share: 0.001, cap: 20e6)
             post(&s, def, title: "Prompt injection hijacks your agents",
                  body: "A security researcher showed that one hidden line of text on a web page makes your agents email a user's files to an attacker. The demo has 4M views, and three enterprise customers paused their rollouts.",
                  options: [
@@ -543,7 +543,7 @@ extension Drama {
             let (who, name) = s.rng.pick(celebrities)
             s.brand = min(100, s.brand + 2)
             s.consumerUsers *= 1.02
-            let fee = scaled(s, floor: 500_000, share: 0.004, cap: 40e6)
+            let fee = scaled(s, floor: Progression.isSmallLab(s) ? 100_000 : 500_000, share: 0.004, cap: 40e6)
             post(&s, def, title: "\(name) can't stop talking about \(chatName(s))",
                  body: "\(who) \(name) told 30 million followers that \(chatName(s)) planned their tour, wrote their wedding speech and \"basically runs my life\". Their agent called: they'd do a campaign.",
                  options: [
@@ -631,7 +631,7 @@ extension Drama {
         fire: { s, def in
             let who = s.rng.pick(publishers)
             let m = bestReleased(s)?.name ?? "your model"
-            let licence = scaled(s, floor: 2e6, share: 0.004, cap: 250e6)
+            let licence = scaled(s, floor: Progression.isSmallLab(s) ? 350_000 : 2e6, share: 0.004, cap: 250e6)
             post(&s, def, title: "\(who) sues \(s.companyName)",
                  body: "\(who) says \(m) was trained on millions of its paywalled articles and can recite some of them word for word. It wants damages and the destruction of every model trained on its work.",
                  options: [
@@ -773,14 +773,16 @@ extension Drama {
         fire: { s, def in
             let gang = s.rng.pick(gangs)
             s.reliability *= 0.93
-            let ransom = scaled(s, floor: 500_000, share: 0.004, cap: 80e6)
-            let ir = scaled(s, floor: 200_000, share: 0.0015, cap: 30e6)
+            let small = Progression.isSmallLab(s)
+            let ransom = scaled(s, floor: small ? 150_000 : 500_000, share: 0.004, cap: 80e6)
+            let ir = scaled(s, floor: small ? 60_000 : 200_000, share: 0.0015, cap: 30e6)
+            let law = HQ.region(s) == .us ? "the FBI" : "cyber-crime police"
             post(&s, def, title: "Ransomware hits \(s.companyName)",
                  body: "\(gang) encrypted laptops, the HR system and part of the research cluster's storage, and want \(Fmt.money(ransom)) in bitcoin. They claim to have copied 400 GB of internal documents. Model weights sit on a separate network and look untouched.",
                  options: [
                     DecisionOption(label: "Restore from backups with an incident-response firm (\(Fmt.money(ir)))", detail: "Back in about a week, with a retainer that makes the next attack much harder."),
                     DecisionOption(label: "Pay the ransom (\(Fmt.money(ransom)))", detail: "Usually works, sometimes doesn't. Governments frown on paying criminals."),
-                    DecisionOption(label: "Rebuild slowly and call the FBI", detail: "Free, slow: research loses a couple of weeks. Officials appreciate it."),
+                    DecisionOption(label: "Rebuild slowly and call \(law)", detail: "Free, slow: research loses a couple of weeks. Officials appreciate it."),
                  ], costs: [0: ir, 1: ransom], ref: ["gang": gang])
         },
         resolve: { s, d, o in
@@ -808,7 +810,8 @@ extension Drama {
                 slow(0.06)
                 s.reliability *= 0.95
                 Stakeholders.move(&s, [home(s): 2, "public": 1], "Refused a ransom and worked with law enforcement")
-                return Outcome(title: "You refuse to pay \(gang)", body: "Two slow weeks of rebuilding, and federal agents traced part of the gang's infrastructure.\(leak)", tone: dump ? .bad : .mixed)
+                let investigators = HQ.region(s) == .us ? "federal agents" : "cyber-crime investigators"
+                return Outcome(title: "You refuse to pay \(gang)", body: "Two slow weeks of rebuilding, and \(investigators) traced part of the gang's infrastructure.\(leak)", tone: dump ? .bad : .mixed)
             }
         })
 
@@ -904,7 +907,7 @@ extension Drama {
         fire: { s, def in
             let uni = university(&s)
             let prof = person(&s)
-            let fund = scaled(s, floor: 1e6, share: 0.004, cap: 60e6)
+            let fund = scaled(s, floor: Progression.isSmallLab(s) ? 150_000 : 1e6, share: 0.004, cap: 60e6)
             let field = s.rng.pick(["reinforcement learning", "interpretability", "efficient training", "multilingual models", "robot learning"])
             post(&s, def, title: "Professor \(prof) wants to work with you",
                  body: "Professor \(prof), who runs the \(field) group at \(uni.name), wants a joint appointment: two days a week in your lab, and a sponsored research lab on campus whose best PhD students would intern with you.",
@@ -977,9 +980,12 @@ extension Drama {
             default:
                 morale(&s, -15, role: .infra)
                 if s.rng.chance(0.35) {
-                    let gone = s.employees.filter { $0.role == .infra }.sorted { $0.morale < $1.morale }.prefix(2)
-                    for e in gone { lose(&s, e, why: "burned out") }
-                    return Outcome(title: "\(gone.count) infrastructure engineers quit", body: "\(gone.map(\.name).joined(separator: " and ")) left for calmer jobs.", tone: .bad)
+                    let gone = s.employees.filter { $0.role == .infra && $0.talent != .loyal }.sorted { ($0.morale, $0.id.uuidString) < ($1.morale, $1.id.uuidString) }.prefix(2)
+                    if !gone.isEmpty {
+                        for e in gone { lose(&s, e, why: "burned out") }
+                        return Outcome(title: "\(gone.count) infrastructure engineer\(gone.count == 1 ? "" : "s") quit", body: "\(gone.map(\.name).joined(separator: " and ")) left for calmer jobs.", tone: .bad)
+                    }
+                    return Outcome(title: "Infra holds together, barely", body: "Loyalty kept the team from walking, though morale dropped hard (−15).", tone: .bad)
                 }
                 return Outcome(title: "Infra pushes through, grudgingly", body: "Nobody quit. Nobody's happy. Infra morale −15.", tone: .bad)
             }
@@ -1167,7 +1173,7 @@ extension Drama {
         fire: { s, def in
             let m = chatName(s)
             s.brand = min(100, s.brand + 2)
-            let pilot = scaled(s, floor: 500_000, share: 0.002, cap: 25e6)
+            let pilot = scaled(s, floor: Progression.isSmallLab(s) ? 150_000 : 500_000, share: 0.002, cap: 25e6)
             post(&s, def, title: "A doctor credits \(m) with saving a patient",
                  body: "An emergency doctor's post (\"\(m) spotted the drug interaction three specialists missed\") has been shared 2M times. Two hospital networks are asking about a clinical version.",
                  options: [
@@ -1259,7 +1265,7 @@ extension Drama {
                     s.brand = max(0, s.brand - 8)
                     Stakeholders.move(&s, ["public": -4, "researchers": -3], "Read a rival's leaked roadmap")
                     s.pendingSuits.append(PendingSuit(lab: id, tech: "roadmap", due: GameCalendar.addDays(s.date, s.rng.int(20, 60)),
-                                                      amount: scaled(s, floor: 2e6, share: 0.01, cap: 1e9)))
+                                                      amount: scaled(s, floor: Progression.isSmallLab(s) ? 250_000 : 2e6, share: 0.01, cap: 1e9)))
                     return Outcome(title: "It comes out that you read \(World.possessive(name)) roadmap", body: "A forwarded email, a screenshot, a lawsuit on the way. Brand −8.\(peek)", tone: .bad, category: .competitor)
                 }
                 return Outcome(title: "You read \(World.possessive(name)) roadmap", body: "Nobody knows.\(peek)", tone: .mixed, category: .competitor)
@@ -1276,7 +1282,8 @@ extension Drama {
             return s.drama.hardened.contains("kyc_telemetry") ? 0.2 : 0.65
         },
         fire: { s, def in
-            let audit = scaled(s, floor: 400_000, share: 0.002, cap: 30e6)
+            let audit = scaled(s, floor: Progression.isSmallLab(s) ? 90_000 : 400_000, share: 0.002, cap: 30e6)
+            let estFine = round2(audit * 3 * Policy.fineFactor(s))
             post(&s, def, title: "BIS flags remote-access traffic on your cluster",
                  body: "Under the new \"Addressing Remote Access to Advanced Semiconductors\" rule, Commerce Department investigators traced a shell reseller routing frontier distillation and training workloads through your API and leased capacity.",
                  options: [
@@ -1285,7 +1292,7 @@ extension Drama {
                     DecisionOption(label: "Cut off the flagged accounts immediately",
                                    detail: "Free, fast and compliant. You lose a sliver of enterprise API traffic and some developer grumbling."),
                     DecisionOption(label: "Challenge the rule's reach in court and keep serving",
-                                   detail: "Developers cheer, Washington fumes. About 40% odds an injunction sticks; otherwise expect a steep compliance fine."),
+                                   detail: "Developers cheer, Washington fumes. About 40% odds an injunction sticks; otherwise expect a fine around \(Fmt.money(estFine))."),
                  ], costs: [0: audit], ref: ["fine": String(Int(round2(audit * 3)))], category: .policy)
         },
         resolve: { s, d, o in
@@ -1389,10 +1396,10 @@ extension Drama {
     static let evSupplierCeoShock = Def(
         id: "supplier_ceo", name: "Chip-supplier boardroom shock", blurb: "Your main accelerator vendor's CEO resigns abruptly and markets convulse.", image: "nvidia_hq",
         safe: 1, cooldownDays: 1_400, days: 10,
-        weight: { s in s.year >= 2026.5 && !s.owned.isEmpty ? 0.55 : 0 },
+        weight: { s in s.year >= 2026.5 && s.owned.reduce(0, { $0 + $1.count }) >= 32 ? 0.55 : 0 },
         fire: { s, def in
             s.market.hype = max(0.5, s.market.hype - 0.03)
-            let deposit = scaled(s, floor: 5_000_000, share: 0.008, cap: 250e6)
+            let deposit = scaled(s, floor: Progression.isSmallLab(s) ? 250_000 : 5_000_000, share: 0.008, cap: 250e6)
             post(&s, def, title: "Accelerator giant's CEO resigns overnight",
                  body: "Your primary GPU supplier's longtime chief executive stepped down without warning after a boardroom dispute. Chip stocks are down 9%, allocation schedules are under review, and rival silicon vendors are calling your COO.",
                  options: [
@@ -1429,7 +1436,7 @@ extension Drama {
             let m = bestReleased(s)?.name ?? "your model"
             let bounty = scaled(s, floor: 1_000_000, share: 0.003, cap: 50e6)
             post(&s, def, title: "\(m) finds 19 unpatched zero-days across major operating systems",
-                 body: "During a routine cyber evaluation, an internal checkpoint of \(m) autonomously discovered nineteen critical memory-corruption vulnerabilities across every major OS kernel and cloud hypervisor. Your security lead warns an ungated release would outpace patching.",
+                 body: "During a routine cyber evaluation, an internal successor checkpoint built on \(m) autonomously discovered nineteen critical memory-corruption vulnerabilities across every major OS kernel and cloud hypervisor. Your security lead warns an ungated release would outpace patching.",
                  options: [
                     DecisionOption(label: "Gate offensive cyber tools and launch a vetted defender tier",
                                    detail: "Free. Restrict the raw capability to verified security teams. Safety +4, brand +2, strong standing with governments."),
@@ -1466,7 +1473,7 @@ extension Drama {
         safe: 1, cooldownDays: 1_300, days: 14,
         weight: { s in s.year >= 2026.8 && !s.releasedModels.isEmpty ? 0.6 : 0 },
         fire: { s, def in
-            let ops = scaled(s, floor: 300_000, share: 0.001, cap: 15e6)
+            let ops = scaled(s, floor: Progression.isSmallLab(s) ? 60_000 : 300_000, share: 0.001, cap: 15e6)
             post(&s, def, title: "Nordic supercomputer offers a 72-hour sovereign coding RL sprint",
                  body: "Copenhagen's national AI supercomputer consortium has a 72-hour maintenance window across thousands of liquid-cooled GPUs. They're inviting \(s.companyName) to run an end-to-end containerised coding RL sprint — on the condition that you release the recipe and evaluation harness openly.",
                  options: [
@@ -1498,11 +1505,11 @@ extension Drama {
     // MARK: 3.6: Serving stack, spot compute, RL gyms & photonics
 
     static let evSpotSqueeze = Def(
-        id: "spot_squeeze", name: "Spot GPU market flash squeeze", blurb: "Three rival labs launch mega-runs simultaneously and interruptible cloud rates double overnight.", image: "dc_rows",
+        id: "spot_squeeze", name: "Spot GPU market flash squeeze", blurb: "Hyperscalers and a sovereign cluster launch mega-runs simultaneously and interruptible cloud rates jump overnight.", image: "dc_rows",
         safe: 1, cooldownDays: 1_100, days: 10,
         weight: { s in s.year >= 2024 && !s.rentals.isEmpty ? (s.rentals.contains { $0.term == .spot } ? 0.9 : 0.45) : 0 },
         fire: { s, def in
-            let lock = scaled(s, floor: 500_000, share: 0.003, cap: 60e6)
+            let lock = scaled(s, floor: Progression.isSmallLab(s) ? 75_000 : 500_000, share: 0.003, cap: 60e6)
             post(&s, def, title: "Cloud spot market snaps tight overnight",
                  body: "Two hyperscalers and a sovereign cluster simultaneously pulled spare GPUs off the interruptible market for emergency post-training runs. Cloud rental prices jumped and spot queues are backing up.",
                  options: [
@@ -1536,7 +1543,7 @@ extension Drama {
         safe: 0, cooldownDays: 1_200, days: 10,
         weight: { s in s.researched.contains("speculative") && !s.releasedModels.isEmpty ? 0.65 : 0 },
         fire: { s, def in
-            let patch = scaled(s, floor: 400_000, share: 0.002, cap: 40e6)
+            let patch = scaled(s, floor: Progression.isSmallLab(s) ? 80_000 : 400_000, share: 0.002, cap: 40e6)
             post(&s, def, title: "Researchers publish a speculative-decoding timing side-channel",
                  body: "An academic security group demonstrated that measuring millisecond gaps between accepted speculative draft tokens can partially reconstruct confidential enterprise prompts over shared API endpoints.",
                  options: [
@@ -1608,7 +1615,7 @@ extension Drama {
         safe: 0, cooldownDays: 1_200, days: 12,
         weight: { s in s.researched.contains("synthetic_data") && !s.models.isEmpty ? 0.6 : 0 },
         fire: { s, def in
-            let audit = scaled(s, floor: 800_000, share: 0.003, cap: 60e6)
+            let audit = scaled(s, floor: Progression.isSmallLab(s) ? 120_000 : 800_000, share: 0.003, cap: 60e6)
             post(&s, def, title: "Model-collapse warning in the new crawl",
                  body: "Your data team traced a subtle drop in tail-entropy scores to billions of LLM-written pages silently flooding recent web crawls. Training blind on the raw dump risks dull, repetitive models.",
                  options: [
@@ -1643,7 +1650,7 @@ extension Drama {
         safe: 0, cooldownDays: 1_300, days: 12,
         weight: { s in s.rlGyms.builtCount >= 1 || s.rlLabLevel >= 2 ? 0.6 : 0 },
         fire: { s, def in
-            let legal = scaled(s, floor: 600_000, share: 0.002, cap: 35e6)
+            let legal = scaled(s, floor: Progression.isSmallLab(s) ? 100_000 : 600_000, share: 0.002, cap: 35e6)
             post(&s, def, title: "Your internal RL verifier sandboxes turn up at a rival",
                  body: "Telemetry signatures indicate a former environment contractor brought copies of your verifiable coding and math RL grading containers to a competing lab.",
                  options: [
@@ -1731,7 +1738,7 @@ extension Drama {
                 s.brand = min(100, s.brand + 1)
                 return Outcome(title: "You win the fair-use case against \(who)", body: "The judge ruled training on the articles was transformative. Every lab breathed easier.", tone: .good, category: .policy)
             }
-            let damages = round2(f.amount * 1.8)
+            let damages = round2(f.amount * 1.8 * Policy.fineFactor(s))
             pay(&s, damages)
             s.brand = max(0, s.brand - 4)
             Stakeholders.move(&s, ["public": -2], "Lost a copyright trial to \(who)")
@@ -1759,7 +1766,7 @@ extension Drama {
                 Stakeholders.move(&s, ["developers": 2], "Won an injunction narrowing remote-access compute rules")
                 return Outcome(title: "Court narrows the remote-access rule", body: "A federal judge paused the broadest API logging requirements pending formal rulemaking.", tone: .good, category: .policy)
             }
-            let fine = round2(max(500_000, f.amount))
+            let fine = round2(max(100_000, f.amount * Policy.fineFactor(s)))
             pay(&s, fine)
             Stakeholders.move(&s, ["us": -4], "Fined for violating remote-access semiconductor export controls")
             return Outcome(title: "Commerce fines \(s.companyName) \(Fmt.money(fine))", body: "Your injunction failed and BIS imposed a civil penalty plus mandatory third-party cloud audits.", tone: .bad, category: .policy)

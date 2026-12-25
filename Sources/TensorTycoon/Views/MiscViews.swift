@@ -25,15 +25,41 @@ struct NewsView: View {
                     ForEach(NewsCategory.allCases) { c in Label(c.rawValue, systemImage: c.symbol).tag(NewsCategory?.some(c)) }
                 }
                 .pickerStyle(.segmented)
-                TextField("Search", text: $search)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 180)
-                Toggle("Major only", isOn: $importantOnly).toggleStyle(.switch)
-                Toggle("Compact", isOn: $compact).toggleStyle(.switch)
+                HStack(spacing: 4) {
+                    TextField("Search news", text: $search)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 180)
+                        .accessibilityLabel("Search news")
+                    if !search.isEmpty {
+                        Button { search = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Clear search")
+                        .accessibilityLabel("Clear search")
+                    }
+                }
+                Toggle("Major only", isOn: $importantOnly)
+                    .toggleStyle(.switch)
+                    .help("Show only major headlines")
+                Toggle("Compact", isOn: $compact)
+                    .toggleStyle(.switch)
+                    .help("Show one line per story")
             }
             if items.isEmpty {
                 Card {
-                    EmptyStateView(symbol: "newspaper", title: "Nothing here", message: q.isEmpty ? "News appears as the world moves." : "No stories match \"\(search)\".")
+                    if category != nil || importantOnly || !q.isEmpty {
+                        EmptyStateView(symbol: "newspaper",
+                                       title: "Nothing matches these filters",
+                                       message: q.isEmpty ? "Try switching category or turning off Major only." : "No stories match \"\(search)\".",
+                                       actionTitle: "Clear filters") {
+                            category = nil
+                            importantOnly = false
+                            search = ""
+                        }
+                    } else {
+                        EmptyStateView(symbol: "newspaper", title: "Nothing here yet", message: "News appears as the world moves.")
+                    }
                 }
             }
             ForEach(months, id: \.key) { entry in
@@ -42,7 +68,7 @@ struct NewsView: View {
                 VStack(alignment: .leading, spacing: compact ? 4 : 10) {
                     HStack(alignment: .firstTextBaseline) {
                         Text(GameCalendar.date(ym.year, ym.month, 1).gameMonth).font(.title3.weight(.bold))
-                        Text("\(list.count) stor\(list.count == 1 ? "y" : "ies")\(list.contains(where: \.important) ? " · \(list.filter(\.important).count) major" : "")")
+                        Text("\(Fmt.plural(list.count, "story", "stories"))\(list.contains(where: \.important) ? " · \(list.filter(\.important).count) major" : "")")
                             .font(.callout).foregroundStyle(.secondary)
                         Spacer()
                     }
@@ -51,6 +77,7 @@ struct NewsView: View {
                             Label(b.headline, systemImage: "doc.text.magnifyingglass").font(.callout)
                         }
                         .buttonStyle(.link)
+                        .help("Open this month's briefing")
                     }
                     LazyVStack(spacing: compact ? 2 : 10) {
                         ForEach(list) { n in
@@ -62,7 +89,7 @@ struct NewsView: View {
             if filtered.count > limit {
                 HStack {
                     Spacer()
-                    Button("Show \(min(80, filtered.count - limit)) more stories (\(filtered.count - limit) older)", systemImage: "chevron.down.circle") {
+                    Button("Show \(Fmt.plural(min(80, filtered.count - limit), "more story", "more stories")) (\(Fmt.int(filtered.count - limit)) older)", systemImage: "chevron.down.circle") {
                         limit += 80
                     }
                     .buttonStyle(.bordered)
@@ -84,10 +111,11 @@ private struct CompactNewsRow: View, Equatable {
                 .font(.caption)
                 .foregroundStyle(Theme.categoryColor(item.category))
                 .frame(width: 16)
+                .accessibilityHidden(true)
             Text(item.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 82, alignment: .leading)
             Text(item.title)
                 .font(.callout.weight(item.important ? .semibold : .regular))
-                .foregroundStyle(item.good == false ? Color.red : .primary)
+                .foregroundStyle(item.good == false ? Color.red : Color.primary)
                 .lineLimit(1)
                 .help(item.body)
             Spacer(minLength: 0)
@@ -103,13 +131,17 @@ private struct NewsRow: View, Equatable {
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             if let img = item.image {
-                Photo(key: img, size: .icon, illustrative: item.illustrative || ImagePicker.isIllustrative(img)).frame(width: 120, height: 76).clipShape(.rect(cornerRadius: 10))
+                Photo(key: img, size: .icon, illustrative: item.illustrative || ImagePicker.isIllustrative(img))
+                    .frame(width: 120, height: 76)
+                    .clipShape(.rect(cornerRadius: 10))
+                    .accessibilityHidden(true)
             } else {
                 Image(systemName: item.category.symbol)
                     .font(.title2)
                     .foregroundStyle(.white)
                     .frame(width: 120, height: 76)
                     .background(Theme.categoryColor(item.category).gradient.opacity(0.85), in: .rect(cornerRadius: 10))
+                    .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -118,14 +150,14 @@ private struct NewsRow: View, Equatable {
                     Text(item.date.gameLong).font(.caption).foregroundStyle(.secondary)
                 }
                 Text(item.title).font(.headline)
-                    .foregroundStyle(item.good == false ? Color.red : .primary)
+                    .foregroundStyle(item.good == false ? Color.red : Color.primary)
                 Text(item.body).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
         .padding(12)
         .background(.background.secondary, in: .rect(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(item.important ? Color.orange.opacity(0.4) : .clear))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(item.important ? Color.orange.opacity(0.4) : Color.clear))
     }
 }
 
@@ -141,9 +173,10 @@ struct AchievementsView: View {
                     HStack(spacing: 12) {
                         Image(systemName: a.symbol)
                             .font(.title2)
-                            .foregroundStyle(done ? .white : .secondary)
+                            .foregroundStyle(done ? Color.white : Color.secondary)
                             .frame(width: 48, height: 48)
                             .background(done ? AnyShapeStyle(LinearGradient(colors: [.orange, .yellow], startPoint: .topLeading, endPoint: .bottomTrailing)) : AnyShapeStyle(.quaternary), in: .circle)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(a.title).font(.headline)
                             Text(a.detail).font(.caption).foregroundStyle(.secondary)
@@ -153,6 +186,9 @@ struct AchievementsView: View {
                     .padding(12)
                     .background(.background.secondary, in: .rect(cornerRadius: 14))
                     .opacity(done ? 1 : 0.55)
+                    .help(done ? "Unlocked" : "Not yet unlocked")
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(a.title): \(done ? "Unlocked" : "Locked"). \(a.detail)")
                 }
             }
         }
@@ -226,10 +262,28 @@ struct PhotoCreditsList: View {
                 TextField("Filter by subject, author or licence", text: $filter)
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 320)
+                    .accessibilityLabel("Filter photo credits")
+                if !filter.isEmpty {
+                    Button { filter = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear filter")
+                    .accessibilityLabel("Clear filter")
+                }
                 Text("\(shown.count) of \(ImageCredits.all.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 360), spacing: 12)], spacing: 12) {
-                ForEach(shown) { PhotoCreditRow(credit: $0) }
+            if shown.isEmpty {
+                EmptyStateView(symbol: "photo",
+                               title: "No matching photos",
+                               message: "Try another subject, author or licence.",
+                               actionTitle: "Clear filter",
+                               action: { filter = "" },
+                               compact: true)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 360), spacing: 12)], spacing: 12) {
+                    ForEach(shown) { PhotoCreditRow(credit: $0) }
+                }
             }
         }
     }
@@ -246,7 +300,7 @@ struct PhotoCreditRow: View {
         let unrestricted = c.restrictions == "none"
         let restrictions: String = unrestricted ? "No restrictions" : c.restrictions.capitalizedFirst
         HStack(alignment: .top, spacing: 10) {
-            Photo(key: c.id, size: .icon).frame(width: 72, height: 48).clipShape(.rect(cornerRadius: 6))
+            Photo(key: c.id, size: .icon).frame(width: 72, height: 48).clipShape(.rect(cornerRadius: 6)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(c.subject).font(.caption.weight(.semibold)).lineLimit(2).help(c.subject)
                 Text(byline).font(.caption2).foregroundStyle(.secondary).lineLimit(2)

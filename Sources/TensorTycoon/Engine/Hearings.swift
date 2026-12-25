@@ -254,7 +254,7 @@ enum Hearings {
         let y = s.date.ym.year
         if s.consumerUsers >= 5e6 && s.year >= 2023.9 && (2...6).contains(s.date.ym.month) {
             if y % 2 == 0 && us { add(.senate, .elections, "Voters go to the polls in November, and deepfakes are everywhere.", 1.2) }
-            if (y == 2024 || y == 2029) && !us { add(.europarl, .elections, "European elections are weeks away.", 1.2) }
+            if (y >= 2019 && (y - 2019) % 5 == 0) && !us { add(.europarl, .elections, "European elections are weeks away.", 1.2) }
         }
         if s.world.jobPressure >= 0.6 && Stakeholders.automationShare(s) >= 0.03 {
             add(home == .us ? .senate : .national, .jobs, "AI is taking jobs, and your agents are doing a lot of the work.", 1.5)
@@ -309,7 +309,7 @@ enum Hearings {
         let standing = s.world.government(venue.region(s))
         let broken = Double(s.gov.commitments.filter { $0.status == "broken" }.count)
         let grudges = s.gov.grudges.values.filter { $0 >= 40 }.count
-        return clamp(50 + (standing - 50) * 0.3 + Double(s.gov.prep) * 5 - broken * 6 - Double(grudges) * 3 + (h.topic == HearingTopic.champion.rawValue ? 8 : 0), 15, 85)
+        return clamp(50 + (standing - 50) * 0.3 + Double(s.gov.prep) * 5 - broken * 6 - Double(grudges) * 3 + (h.topic == HearingTopic.champion.rawValue ? 8 : 0) + s.traits.diplomacy * 15, 15, 85)
     }
 
     static func question(_ id: String) -> HearingQuestion? { bank.first { $0.id == id } }
@@ -319,7 +319,11 @@ enum Hearings {
         let model = s.releasedModels.max { $0.c < $1.c }?.name ?? "your model"
         let rival = GovRelations.leadingRival(s)?.def.name ?? "a rival lab"
         let incident = s.world.incident.isEmpty ? "the incident" : s.world.incident
+        let coin = venue == .senate ? "every dollar" : (venue == .commons ? "every penny" : "every cent")
+        let talks = venue == .senate ? "US–China" : "international"
         return text.replacingOccurrences(of: "A {member}", with: "\(venue.member.hasPrefix("M") ? "An" : "A") \(venue.member)")
+            .replacingOccurrences(of: "every dollar", with: coin)
+            .replacingOccurrences(of: "US–China", with: talks)
             .replacingOccurrences(of: "{rival's}", with: World.possessive(rival))
             .replacingOccurrences(of: "{you}", with: s.founderName)
             .replacingOccurrences(of: "{lab}", with: s.companyName)
@@ -356,8 +360,11 @@ enum Hearings {
         let names: [(String, String)] = [("gov", "\(r.short) standing"), ("public", "public trust"), ("researchers", "researchers"), ("developers", "developers"),
                                          ("investors", "board"), ("capital", "political capital"), ("china", "China standing")]
         for (k, label) in names {
-            guard let v = a.fx[k], abs(v * venue.weight) >= 0.5 else { continue }
-            parts.append("\(label) \(v > 0 ? "+" : "−")\(Fmt.trim(abs(v * venue.weight), 0))")
+            guard let raw = a.fx[k] else { continue }
+            let scaled = (k == "gov" || k == "capital") && raw > 0 ? raw * max(0.5, 1 + s.traits.diplomacy) : raw
+            let v = scaled * venue.weight
+            guard abs(v) >= 0.5 else { continue }
+            parts.append("\(label) \(v > 0 ? "+" : "−")\(Fmt.trim(abs(v), 0))")
         }
         if let c = a.fx["cost"] { parts.append("costs \(Fmt.money(cost(c, s)))") }
         if let p = a.promise { parts.append("promise: \(p.title.lowercasedFirst)") }
@@ -368,7 +375,7 @@ enum Hearings {
     }
 
     /// A cost answer's price: a share of your run-rate (a fund, a programme), within sensible bounds.
-    static func cost(_ share: Double, _ s: GameState) -> Double { clamp(Economy.runRate(s) * share, 1e6, 3e8) }
+    static func cost(_ share: Double, _ s: GameState) -> Double { clamp(Economy.runRate(s) * share, Progression.isSmallLab(s) ? 250_000 : 1e6, 3e8) }
 
     static func ask(_ s: inout GameState, _ i: Int) {
         guard let h = s.gov.hearing, h.questions.indices.contains(i), let q = question(h.questions[i]),
@@ -394,7 +401,7 @@ enum Hearings {
                 GovRelations.note(&s, "Complied with the subpoena", kind: "hearing")
             } else {
                 let r = venue.region(s)
-                GovRelations.apply(&s, ["gov": -8, "public": -3, "investors": -2], region: r, why: "Fought a congressional subpoena in court")
+                GovRelations.apply(&s, ["gov": -8, "public": -3, "investors": -2], region: r, why: "Fought a \(venue.title(s)) subpoena in court")
                 record(&s, h, grade: "Subpoena fought", mood: 20)
                 Sim.news(&s, "\(s.companyName) fights a subpoena", "Lawyers argue the committee overreached. Commentators call it the most expensive way to look guilty.", .policy, important: true, good: false)
                 s.gov.hearing = nil
@@ -411,10 +418,15 @@ enum Hearings {
         guard var h = s.gov.hearing, let q = question(d.ref), q.answers.indices.contains(option), let venue = HearingVenue(rawValue: h.venue) else { return }
         let a = q.answers[option]
         let r = venue.region(s)
-        // Prepared witnesses lose less when an answer lands badly.
-        let mood = a.mood < 0 ? a.mood * (1 - 0.2 * Double(s.gov.prep)) : a.mood
+        // Prepared and diplomatic witnesses lose less when an answer lands badly and gain more when it lands well.
+        let mood = a.mood < 0
+            ? a.mood * max(0.4, 1 - 0.2 * Double(s.gov.prep) - clamp(s.traits.diplomacy, -0.2, 0.3) * 0.5)
+            : a.mood * max(0.5, 1 + s.traits.diplomacy * 0.5)
         h.mood = clamp(h.mood + mood, 0, 100)
-        for (k, v) in a.fx where k != "cost" { h.effects[k, default: 0] += v * venue.weight }
+        for (k, v) in a.fx where k != "cost" {
+            let eff = (k == "gov" || k == "capital") && v > 0 ? v * max(0.5, 1 + s.traits.diplomacy) : v
+            h.effects[k, default: 0] += eff * venue.weight
+        }
         h.answers.append(option)
         h.lines.append("\(fill(q.asker, s, venue)): “\(fill(q.text, s, venue))” — \(fill(a.label, s, venue)).")
         if let c = a.fx["cost"] {
@@ -493,7 +505,9 @@ enum Hearings {
             fx["gov", default: 0] -= 1; fx["investors", default: 0] -= 1
         default:
             grade = "Disaster"
-            summary = "The hearing went badly from the first question. Investors called before \(s.founderName) reached the car."
+            summary = s.isPublicProgram
+                ? "The hearing went badly from the first question. The ministry called before \(s.founderName) reached the car."
+                : "The hearing went badly from the first question. Investors called before \(s.founderName) reached the car."
             fx["gov", default: 0] -= 3; fx["public", default: 0] -= 2; fx["investors", default: 0] -= 3; fx["brand", default: 0] -= 3
         }
         let who = h.witness == "policy" ? "Your head of policy testified" : "\(s.founderName) testified"
@@ -541,7 +555,7 @@ enum Hearings {
         ]),
         // General
         HearingQuestion(id: "g_test", topics: [], slot: "general", asker: "A {member} from the minority", text: "Will you commit, here and now, to let independent experts test your models before release?", answers: [
-            HearingAnswer(label: "Yes — commit to it", mood: 12, fx: ["gov": 3, "public": 1, "researchers": 1], promise: .institute),
+            HearingAnswer(label: "Yes — let them in before release", mood: 12, fx: ["gov": 3, "public": 1, "researchers": 1], promise: .institute),
             HearingAnswer(label: "We already test them internally", mood: -2, fx: [:]),
             HearingAnswer(label: "Not before release: it would leak our secrets", mood: -10, fx: ["gov": -3, "investors": 1]),
         ]),
@@ -553,7 +567,7 @@ enum Hearings {
         HearingQuestion(id: "g_lobby", topics: [], slot: "general", asker: "A {member} known for grilling witnesses", text: "How much did {lab} spend lobbying this body last year?", answers: [
             HearingAnswer(label: "Give the exact figure", mood: 5, fx: ["public": 1]),
             HearingAnswer(label: "Refer them to the public filings", mood: -1, fx: [:]),
-            HearingAnswer(label: "Say every company advocates", mood: -4, fx: ["public": -1]),
+            HearingAnswer(label: "Say every major lab advocates", mood: -4, fx: ["public": -1]),
         ]),
         HearingQuestion(id: "g_china", topics: [], slot: "general", asker: "A {member} on the intelligence committee", text: "If we slow you down, don't we just hand the lead to China?", answers: [
             HearingAnswer(label: "Safety and speed aren't opposites", mood: 6, fx: ["gov": 1, "researchers": 1]),
@@ -590,7 +604,7 @@ enum Hearings {
             HearingAnswer(label: "Give the full timeline, mistakes included", mood: 10, fx: ["gov": 3, "public": 2, "investors": -2]),
             HearingAnswer(label: "Read the prepared statement", mood: -2, fx: [:]),
             HearingAnswer(label: "Blame the users who abused it", mood: -12, fx: ["public": -3, "gov": -2], clip: 0.3,
-                          clipText: "{you} blames users for {incident}. Victims' families, seated behind, shake their heads on camera.", clipGood: false),
+                          clipText: "{you} blames users for {incident}. Victims' families, seated behind the table, shake their heads on camera.", clipGood: false),
         ]),
         HearingQuestion(id: "i_trust", topics: [.incident], slot: "topic", asker: "A {member} from the minority", text: "Why should anyone trust {lab} again?", answers: [
             HearingAnswer(label: "Announce an independent review and publish it", mood: 8, fx: ["gov": 2, "public": 2], promise: .evals),
@@ -651,7 +665,7 @@ enum Hearings {
         // Children
         HearingQuestion(id: "k_teens", topics: [.children], slot: "topic", asker: "A {member} and parent of two", text: "Teenagers spend hours a day talking to your chatbot, and some of them are in crisis. What are you doing about it?", answers: [
             HearingAnswer(label: "Age checks, parental controls, crisis hand-offs", mood: 10, fx: ["public": 3, "developers": -1, "investors": -1]),
-            HearingAnswer(label: "Users must be 13 or older", mood: -5, fx: ["public": -1]),
+            HearingAnswer(label: "Point to the 13+ age gate", mood: -5, fx: ["public": -1]),
             HearingAnswer(label: "Parents are responsible", mood: -12, fx: ["public": -4], clip: 0.35,
                           clipText: "“Parents are responsible,” says {you}, as grieving families hold up photos behind the witness table.", clipGood: false),
         ]),
@@ -681,7 +695,7 @@ enum Hearings {
         ]),
         HearingQuestion(id: "l_rules", topics: [.lobbying], slot: "topic", asker: "The ranking member", text: "You say you want regulation. Why do your lobbyists fight every bill?", answers: [
             HearingAnswer(label: "Publish all political spending; back safety bills", mood: 6, fx: ["public": 2], promise: .safetyBills),
-            HearingAnswer(label: "We support smart rules", mood: -2, fx: [:]),
+            HearingAnswer(label: "Say you back “smart, targeted rules”", mood: -2, fx: [:]),
             HearingAnswer(label: "Lobbying is legal", mood: -6, fx: ["public": -1]),
         ]),
         // Competition
@@ -700,11 +714,11 @@ enum Hearings {
         HearingQuestion(id: "n_needs", topics: [.champion], slot: "topic", asker: "The committee chair", text: "What does {lab} need from {country} to keep building here?", answers: [
             HearingAnswer(label: "Cheaper power and faster permits", mood: 5, fx: ["gov": 2, "investors": 1]),
             HearingAnswer(label: "Fast visas for researchers", mood: 6, fx: ["researchers": 2, "gov": 1]),
-            HearingAnswer(label: "Public contracts on a level field", mood: 4, fx: ["capital": 3]),
+            HearingAnswer(label: "Public contracts on a level playing field", mood: 4, fx: ["capital": 3]),
         ]),
         HearingQuestion(id: "n_language", topics: [.champion], slot: "topic", asker: "A {member} from the culture committee", text: "Will your models keep working well in our language, and in our public services?", answers: [
             HearingAnswer(label: "Commit to a national-language model", mood: 8, fx: ["gov": 3, "public": 2, "cost": 0.001]),
-            HearingAnswer(label: "Where there's demand", mood: 1, fx: [:]),
+            HearingAnswer(label: "Only where demand supports it", mood: 1, fx: [:]),
             HearingAnswer(label: "We build for the global market", mood: -5, fx: ["gov": -2]),
         ]),
         // Closing asks

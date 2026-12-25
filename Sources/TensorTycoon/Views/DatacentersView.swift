@@ -102,6 +102,8 @@ private struct GWBar: View {
                 }
             }
             .frame(height: 14)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Company power breakdown: " + segments.filter { $0.0 > 0 }.map { "\($0.2) \(Fmt.watts($0.0 * 1000))" }.joined(separator: ", "))
             // The legend wraps on narrow windows instead of running off the card.
             LazyVGrid(columns: Theme.columns(min: 200, spacing: 10), alignment: .leading, spacing: 4) {
                 ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
@@ -170,8 +172,8 @@ private struct QuoteTile: View {
             SpecRow(label: "Capacity", value: Fmt.watts(q.mw * 1e6))
             SpecRow(label: "Up front", value: Fmt.money(q.upfront))
             SpecRow(label: q.kind == .lease ? "Rent + power" : "Power + upkeep", value: "\(Fmt.money(q.monthly))/mo")
-            SpecRow(label: "First power", value: q.monthsToFirst < 0.5 ? "Now" : "\(Fmt.trim(q.monthsToFirst, 1)) months")
-            if q.monthsToFull > q.monthsToFirst + 0.5 { SpecRow(label: "Fully online", value: "\(Fmt.trim(q.monthsToFull, 0)) months") }
+            SpecRow(label: "First power", value: q.monthsToFirst < 0.5 ? "Now" : "\(Fmt.trim(q.monthsToFirst, 1)) \(Fmt.trim(q.monthsToFirst, 1) == "1" ? "month" : "months")")
+            if q.monthsToFull > q.monthsToFirst + 0.5 { SpecRow(label: "Fully online", value: "\(Fmt.trim(q.monthsToFull, 0)) \(Fmt.trim(q.monthsToFull, 0) == "1" ? "month" : "months")") }
             Text(q.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Button {
                 store.act(q.kind == .build ? "Construction started" : (q.kind == .lease ? "Lease signed" : "Site bought")) { $0.addCapacity(q) }
@@ -180,8 +182,9 @@ private struct QuoteTile: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(q.upfront > state.cash)
+            .help(q.upfront > state.cash ? "Needs \(Fmt.money(q.upfront)) up front; you have \(Fmt.money(max(0, state.cash)))." : q.note)
             if q.upfront > state.cash {
-                Text("Needs \(Fmt.money(q.upfront)) up front; you have \(Fmt.money(state.cash)).").font(.caption).foregroundStyle(.orange)
+                Text("Needs \(Fmt.money(q.upfront)) up front; you have \(Fmt.money(max(0, state.cash))).").font(.caption).foregroundStyle(.orange)
             }
         }
         .padding(12)
@@ -198,26 +201,32 @@ private struct SitesTable: View {
     var body: some View {
         let s = state
         Card {
-            CardHeader(title: "Your sites", symbol: "building.2.fill", subtitle: "\(s.sites.count) sites · \(Fmt.money(Economy.siteValue(s))) in campus value") {
+            CardHeader(title: "Your sites", symbol: "building.2.fill", subtitle: "\(Fmt.plural(s.sites.count, "site")) · \(Fmt.money(Economy.siteValue(s))) in campus value") {
                 Button("Manage sites") { open() }.buttonStyle(.borderless)
             }
-            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
-                GridRow {
-                    Text("Site").font(.caption.weight(.semibold))
-                    Text("Kind").font(.caption.weight(.semibold))
-                    Text("Where").font(.caption.weight(.semibold))
-                    Text("Used / capacity").font(.caption.weight(.semibold))
-                    Text("Status").font(.caption.weight(.semibold))
-                }
-                .foregroundStyle(.secondary)
-                ForEach(s.sites) { site in
-                    let load = Economy.siteLoadKW(s, site.id)
+            if s.sites.isEmpty {
+                Text("No sites yet. Build a campus or lease space to house your accelerators.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
                     GridRow {
-                        Text(site.name).font(.callout).lineLimit(1)
-                        Text(DCText.kind(site)).font(.caption)
-                        Text(site.kind == .garage || site.kind == .office ? "Home" : site.location.region).font(.caption)
-                        Text("\(Fmt.watts(load * 1000)) / \(Fmt.watts(site.capacityKW * 1000))").font(.caption.monospacedDigit())
-                        Text(DCText.status(site, s)).font(.caption).foregroundStyle(site.isReady(s.date) ? Color.secondary : Color.orange)
+                        Text("Site").font(.caption.weight(.semibold))
+                        Text("Kind").font(.caption.weight(.semibold))
+                        Text("Where").font(.caption.weight(.semibold))
+                        Text("Used / capacity").font(.caption.weight(.semibold))
+                        Text("Status").font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(.secondary)
+                    ForEach(s.sites) { site in
+                        let load = Economy.siteLoadKW(s, site.id)
+                        let capKW = Economy.siteCapacityKW(site, s)
+                        GridRow {
+                            Text(site.name).font(.callout).lineLimit(1)
+                            Text(DCText.kind(site)).font(.caption)
+                            Text(site.kind == .garage || site.kind == .office ? "Home" : site.location.region).font(.caption)
+                            Text("\(Fmt.watts(load * 1000)) / \(Fmt.watts(capKW * 1000))").font(.caption.monospacedDigit())
+                            Text(DCText.status(site, s)).font(.caption).foregroundStyle(site.isReady(s.date) ? Color.secondary : Color.orange)
+                        }
                     }
                 }
             }
@@ -257,6 +266,8 @@ private struct SiteCard: View {
     var body: some View {
         let s = state
         let load = Economy.siteLoadKW(s, site.id)
+        let capKW = Economy.siteCapacityKW(site, s)
+        let canUpgradeGarage = site.kind == .garage && capKW < 16 && s.garagePowerKW < 16
         let ready = site.isReady(s.date)
         let batches = s.owned.filter { $0.siteID == site.id }
         VStack(alignment: .leading, spacing: 0) {
@@ -284,9 +295,11 @@ private struct SiteCard: View {
                     HStack {
                         Text(site.subleasedKW > 0 ? "Power used (incl. \(Fmt.watts(site.subleasedKW * 1000)) sublet)" : "Power used").font(.caption)
                         Spacer()
-                        Text("\(Fmt.watts(load * 1000)) / \(Fmt.watts(site.capacityKW * 1000))").font(.caption.monospacedDigit())
+                        Text("\(Fmt.watts(load * 1000)) / \(Fmt.watts(capKW * 1000))").font(.caption.monospacedDigit())
                     }
-                    Meter(value: load / max(site.capacityKW, 0.001), tint: load / max(site.capacityKW, 0.001) > 0.9 ? .orange : .green)
+                    Meter(value: load / max(capKW, 0.001), tint: load / max(capKW, 0.001) > 0.9 ? Color.orange : Color.green)
+                        .accessibilityLabel("Power used at \(site.name)")
+                        .accessibilityValue("\(Fmt.watts(load * 1000)) of \(Fmt.watts(capKW * 1000))")
                 }
                 if site.kind == .datacenter && (site.expanding > 0 || site.plannedKW > 0 || !ready) {
                     PhaseRow(site: site, state: s)
@@ -333,6 +346,7 @@ private struct SiteCard: View {
                                     .buttonStyle(.borderless)
                                     .font(.caption)
                                     .disabled(s.sites.count < 2)
+                                    .help(s.sites.count < 2 ? "Lease space or build a second site before moving chips." : "Move chips from this batch to another site.")
                             }
                         }
                     }
@@ -359,16 +373,47 @@ private struct SiteCard: View {
                                 .buttonStyle(.borderless).font(.caption)
                         }
                         if site.leaseToOwn && site.isTermLease {
-                            Button("Buy out (\(Fmt.money(DCMarket.buyoutPrice(site, s))))") { store.act("Site bought out") { $0.buyOutLease(site.id) } }
+                            let buyout = DCMarket.buyoutPrice(site, s)
+                            Button("Buy out (\(Fmt.money(buyout)))") { store.act("Site bought out") { $0.buyOutLease(site.id) } }
                                 .buttonStyle(.borderless).font(.caption)
+                                .disabled(buyout > s.cash)
+                                .help(buyout > s.cash ? "Needs \(Fmt.money(buyout)) cash; you have \(Fmt.money(max(0, s.cash)))." : "Buy out the remaining lease-to-own term today.")
                         }
                         Spacer()
                         Button(site.kind == .colo ? "End lease…" : "Sell site…", role: .destructive) { confirmSell = true }
                             .buttonStyle(.borderless).font(.caption)
+                            .help(!batches.isEmpty ? "Move or sell the chips housed here before leaving." : (site.kind == .colo ? "End this lease early (exit fee applies)." : "Sell this site."))
                     }
                 } else {
-                    Text(site.kind == .garage ? "Consumer & workstation cards only (≤600 W each). For datacenter GPUs, lease space or buy a datacenter." : "Up to 1,000 W per chip, air-cooled.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(site.kind == .garage ? "Consumer & workstation cards only (≤600 W each). For datacenter GPUs, lease space or buy a datacenter." : "Up to 1,000 W per chip, air-cooled.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if canUpgradeGarage {
+                            HStack(spacing: 10) {
+                                Image(systemName: "powerplug.fill").foregroundStyle(.orange)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("240 V subpanel: \(Fmt.watts(capKW * 1000)) → 16 kW").font(.caption.weight(.semibold))
+                                    Text(s.cash < 45_000 ? "Needs $45K cash (you have \(Fmt.money(max(0, s.cash))))." : "Room for a larger starter rig before building a campus.")
+                                        .font(.caption2).foregroundStyle(s.cash < 45_000 ? Color.orange : Color.secondary)
+                                }
+                                Spacer(minLength: 4)
+                                Button("Upgrade Garage → 16 kW ($45K)") {
+                                    store.act("Garage upgraded to 16 kW") { $0.upgradeGaragePower() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .tint(.orange)
+                                .disabled(s.cash < 45_000)
+                                .help(s.cash < 45_000 ? "Needs $45K cash; you have \(Fmt.money(max(0, s.cash)))." : "Install a dedicated 240 V subpanel to raise the garage circuit from \(Fmt.watts(capKW * 1000)) to 16 kW.")
+                            }
+                            .padding(8)
+                            .background(Color.orange.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.control))
+                        } else if site.kind == .garage && capKW >= 16 {
+                            Label("240 V subpanel installed (\(Fmt.watts(capKW * 1000)) circuit)", systemImage: "checkmark.circle.fill")
+                                .font(.caption).foregroundStyle(.green)
+                        }
+                    }
                 }
             }
             .padding(12)
@@ -417,7 +462,9 @@ private struct LeaseInfo: View {
                 HStack {
                     Button("Defer a quarter") { store.act("Tranche deferred") { $0.deferTranche(site.id) } }
                         .disabled(site.rampDeferrals >= 4)
+                        .help(site.rampDeferrals >= 4 ? "Maximum of 4 deferrals reached for this lease." : "Push the next lease tranche back one quarter.")
                     Button("Decline the rest") { store.act("Tranches declined") { $0.declineTranches(site.id) } }
+                        .help("Cancel all remaining undelivered tranches; rent stays on capacity already handed over.")
                 }
                 .buttonStyle(.borderless).font(.caption)
             }
@@ -437,7 +484,8 @@ private struct PhaseRow: View {
 
     var body: some View {
         let total = Campus.plannedTotalKW(site)
-        let online = site.isReady(state.date) ? site.capacityKW : 0
+        let capKW = Economy.siteCapacityKW(site, state)
+        let online = site.isReady(state.date) ? capKW : 0
         let phases = Campus.schedule(site, state)
         let remaining = phases.reduce(0) { $0 + $1.cost }
         VStack(alignment: .leading, spacing: 4) {
@@ -449,7 +497,7 @@ private struct PhaseRow: View {
             Canvas { ctx, size in
                 let denom = max(total, 1)
                 let a = CGFloat(clamp(online / denom, 0, 1))
-                let b = CGFloat(clamp((site.expanding + (site.isReady(state.date) ? 0 : site.capacityKW)) / denom, 0, 1))
+                let b = CGFloat(clamp((site.expanding + (site.isReady(state.date) ? 0 : capKW)) / denom, 0, 1))
                 let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
                 ctx.clip(to: track)
                 ctx.fill(track, with: .color(Color.primary.opacity(0.08)))
@@ -467,7 +515,7 @@ private struct PhaseRow: View {
             .frame(height: 8)
             ForEach(Array(phases.prefix(4).enumerated()), id: \.offset) { _, ph in
                 HStack {
-                    Image(systemName: ph.building ? "hammer.fill" : "calendar").foregroundStyle(ph.building ? .orange : .secondary)
+                    Image(systemName: ph.building ? "hammer.fill" : "calendar").foregroundStyle(ph.building ? Color.orange : Color.secondary)
                     Text("+\(Fmt.watts(ph.kw * 1000))").monospacedDigit()
                     Spacer()
                     Text(ph.building ? "ready \(ph.ready.gameShort)" : "starts \(ph.start.gameShort) · \(Fmt.money(ph.cost)) · ready ~\(ph.ready.gameShort)")
@@ -475,12 +523,12 @@ private struct PhaseRow: View {
                 }
                 .font(.caption)
             }
-            if phases.count > 4 { Text("…and \(phases.count - 4) more phases").font(.caption2).foregroundStyle(.tertiary) }
+            if phases.count > 4 { Text("…and \(Fmt.plural(phases.count - 4, "more phase", "more phases"))").font(.caption2).foregroundStyle(.tertiary) }
             HStack {
                 Text("Spent \(Fmt.money(site.capex))").font(.caption2)
                 Spacer()
                 Text("Still to pay \(Fmt.money(remaining))\(site.phaseBlocked ? " · waiting for cash" : "")").font(.caption2)
-                    .foregroundStyle(site.phaseBlocked ? .red : .secondary)
+                    .foregroundStyle(site.phaseBlocked ? Color.red : Color.secondary)
             }
             .foregroundStyle(.secondary)
         }
@@ -516,6 +564,7 @@ private struct ExpandRow: View {
                     .frame(width: 110)
                     Button("Expand") { store.act(site.kind == .colo ? "Lease extended" : "Expansion queued") { $0.expandSite(site.id, addKW: expandKW) } }
                         .disabled(expandKW > headroom + 0.01)
+                        .help(expandKW > headroom + 0.01 ? "Exceeds remaining headroom (\(Fmt.watts(headroom * 1000)))." : (site.kind == .colo ? "Extend this colocation lease by \(Fmt.watts(expandKW * 1000))." : "Queue \(Fmt.watts(expandKW * 1000)) of new campus capacity."))
                     Spacer()
                     Text(cost(s)).font(.caption).foregroundStyle(.secondary)
                 }
@@ -576,7 +625,8 @@ private struct SubleaseRow: View {
 
     var body: some View {
         let s = state
-        let free = max(0, site.capacityKW - Economy.siteLoadKW(s, site.id))
+        let capKW = Economy.siteCapacityKW(site, s)
+        let free = max(0, capKW - Economy.siteLoadKW(s, site.id))
         if site.subleasedKW > 0 {
             HStack {
                 Label("\(site.subleaseTenant) rents \(Fmt.watts(site.subleasedKW * 1000)) at \(Fmt.money(site.subleaseRate))/kW-mo (+\(Fmt.money(site.subleasedKW * site.subleaseRate))/mo) until \(site.subleaseEnd?.gameShort ?? "—")",
@@ -601,7 +651,7 @@ private struct SubleaseRow: View {
                 }
                 .labelsHidden().frame(width: 90)
                 Picker("", selection: Binding(get: { term }, set: { years = $0 })) {
-                    ForEach(terms, id: \.self) { y in Text("\(y) yr\(y == 1 ? "" : "s")").tag(y) }
+                    ForEach(terms, id: \.self) { y in Text(Fmt.plural(y, "yr")).tag(y) }
                 }
                 .labelsHidden().frame(width: 80)
                 Button("Sublet \(Fmt.watts(kw * 1000))") { store.act("Space sublet") { $0.sublease(site.id, kw: kw, years: term) } }
@@ -610,11 +660,11 @@ private struct SubleaseRow: View {
                 Text("+\(Fmt.money(DCMarket.subleaseRate(site, kw: kw, years: term, s) * kw))/mo").font(.caption).foregroundStyle(.secondary)
             }
             if let end = site.leaseEnd {
-                Text("Your lease runs to \(end.gameShort), so a tenant signs for \(maxYears) year\(maxYears == 1 ? "" : "s") at most. While they're here you can't end the lease\(GameCalendar.daysBetween(s.date, end) < 365 ? ", and it rolls over a year at a time" : "").")
+                Text("Your lease runs to \(end.gameShort), so a tenant signs for \(Fmt.plural(maxYears, "year")) at most. While they're here you can't end the lease\(GameCalendar.daysBetween(s.date, end) < 365 ? ", and it rolls over a year at a time" : "").")
                     .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if site.kind == .datacenter && site.stake == 0 && load(s) == 0 {
-                Button("Lease the whole campus to a hyperscaler (10 yrs, +\(Fmt.money(DCMarket.subleaseRate(site, kw: site.capacityKW, years: 10, s) * 1.05 * site.capacityKW))/mo)") {
+                Button("Lease the whole campus to a hyperscaler (10 yrs, +\(Fmt.money(DCMarket.subleaseRate(site, kw: capKW, years: 10, s) * 1.05 * capKW))/mo)") {
                     store.act("Campus leased out") { $0.leaseOutCampus(site.id, years: 10) }
                 }
                 .font(.caption).buttonStyle(.borderless)
@@ -642,11 +692,16 @@ private struct MoveChipsPanel: View {
         let targets = s.sites.filter { $0.id != batch.siteID && $0.kind != .garage }
         let targetInfos = targets.map { t in
             let load = Economy.siteLoadKW(s, t.id)
-            return (site: t, free: max(0, t.capacityKW - load), fit: fit(to: t, s, siteLoad: load))
+            let capKW = Economy.siteCapacityKW(t, s)
+            return (site: t, free: max(0, capKW - load), fit: fit(to: t, s, siteLoad: load))
         }
         let limit = destID.flatMap { id in targetInfos.first { $0.site.id == id }?.fit }
         VStack(alignment: .leading, spacing: 10) {
             Text("Move \(a?.name ?? batch.accelID)").font(.title3.weight(.bold))
+            if targets.isEmpty {
+                Text("No other eligible sites yet. Lease colocation space or build a campus first.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             Picker("To", selection: $destID) {
                 Text("Choose a site…").tag(UUID?.none)
                 ForEach(targetInfos, id: \.site.id) { info in
@@ -654,6 +709,7 @@ private struct MoveChipsPanel: View {
                     Text("\(t.name) — \(Fmt.watts(info.free * 1000)) free · fits \(Fmt.int(info.fit.n))\(t.isReady(s.date) ? "" : " (opens \(t.ready.gameShort))")").tag(UUID?.some(t.id))
                 }
             }
+            .disabled(targets.isEmpty)
             HStack {
                 Text("Chips")
                 Spacer()
@@ -676,6 +732,7 @@ private struct MoveChipsPanel: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(destID == nil || qty < 1 || (limit.map { qty > $0.n } ?? false))
+            .help(destID == nil ? "Choose a destination site first." : (limit.map { qty > $0.n ? "Can't move \(Fmt.int(qty)): \($0.why)." : "Truck \(Fmt.plural(qty, "chip")) to the selected site." } ?? "Truck \(Fmt.plural(qty, "chip")) to the selected site."))
         }
         .padding(16)
         .frame(width: 400)
@@ -694,7 +751,7 @@ private struct MoveChipsPanel: View {
         if a.liquid && !dest.cooling.supportsLiquidChips { return (0, "\(dest.name) is air-cooled") }
         var out = (n: batch.count, why: "")
         let load = siteLoad ?? Economy.siteLoadKW(s, dest.id)
-        let power = Int(max(0, dest.capacityKW - load) / max(0.001, Economy.chipKW(a)))
+        let power = Int(max(0, Economy.siteCapacityKW(dest, s) - load) / max(0.001, Economy.chipKW(a)))
         if power < out.n { out = (power, "power free there") }
         let fromReady = s.sites.first { $0.id == batch.siteID }?.isReady(s.date) ?? false
         if fromReady && !dest.isReady(s.date) {
@@ -761,6 +818,10 @@ private struct ListingTile: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(l.price * f > state.cash)
+            .help(l.price * f > state.cash ? "Needs \(Fmt.money(l.price * f)); you have \(Fmt.money(max(0, state.cash)))." : "Purchase this site listing.")
+            if l.price * f > state.cash {
+                Text("Needs \(Fmt.money(l.price * f)); you have \(Fmt.money(max(0, state.cash))).").font(.caption).foregroundStyle(.orange)
+            }
         }
         .padding(12)
         .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
@@ -800,10 +861,13 @@ private struct LeaseCard: View {
                         ForEach(Self.amounts, id: \.self) { a in Text(Fmt.watts(a * 1e6)).tag(a) }
                     }
                     Picker("Term", selection: $years) {
-                        ForEach([1, 2, 3, 5, 7, 10, 15], id: \.self) { y in Text("\(y) year\(y == 1 ? "" : "s")").tag(y) }
+                        ForEach([1, 2, 3, 5, 7, 10, 15], id: \.self) { y in Text(Fmt.plural(y, "year")).tag(y) }
                     }
                     Picker("Cooling", selection: $cooling) {
-                        ForEach(Cooling.allCases) { c in Text(c.rawValue).tag(c).disabled(c == .immersion && !store.derived.bonuses.has(.immersion)) }
+                        ForEach(Cooling.allCases) { c in
+                            let locked = c == .immersion && !store.derived.bonuses.has(.immersion)
+                            Text(locked ? "\(c.rawValue) (needs Immersion Cooling)" : c.rawValue).tag(c).disabled(locked)
+                        }
                     }
                     Toggle("Hand over in quarterly tranches (blocks over 100 MW)", isOn: $ramp)
                     Toggle("Lease-to-own (5+ years, +25% rent, yours at the end)", isOn: $toOwn)
@@ -940,6 +1004,7 @@ private struct PowerDealCard: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(q.error != nil)
+                    .help(q.error ?? "Sign this power agreement.")
                 }
                 .frame(width: 320)
             }
@@ -961,7 +1026,7 @@ private struct ContractsCard: View {
             LazyVStack(alignment: .leading, spacing: 8) {
                 ForEach(list) { c in
                     HStack {
-                        Image(systemName: c.kind.symbol).foregroundStyle(c.kind.green ? .green : .secondary).frame(width: 20)
+                        Image(systemName: c.kind.symbol).foregroundStyle(c.kind.green ? Color.green : Color.secondary).frame(width: 20)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("\(Fmt.watts(c.mw * 1e6)) \(c.kind.rawValue.lowercased())").font(.callout)
                             Text("\(c.siteID.flatMap { siteNames[$0] } ?? c.location.name)\(c.kind.suppliesEnergy ? " · \(Fmt.money(c.priceMWh))/MWh" : "")\(c.end.map { " · until \($0.gameShort)" } ?? "")")
@@ -1005,6 +1070,9 @@ private struct QueueCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
                 }
+            }
+            if queued.isEmpty {
+                Text("No campuses are in the interconnection queue right now.").font(.callout).foregroundStyle(.secondary)
             }
             LazyVStack(alignment: .leading, spacing: 6) {
                 ForEach(queued) { c in
@@ -1077,7 +1145,7 @@ private struct PowerOptionsCard: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(deal.rawValue).font(.caption.weight(.semibold)).lineLimit(1)
                         Text(open ? Fmt.watts(cap * 1e6) : "From \(Int(deal.availableFrom))").font(.title3.weight(.bold).monospacedDigit())
-                            .foregroundStyle(open ? .primary : .secondary)
+                            .foregroundStyle(open ? Color.primary : Color.secondary)
                         Text("\(Fmt.trim(deal.priceMultiplier, 2))× grid price").font(.caption2).foregroundStyle(.secondary)
                     }
                     .padding(10)
@@ -1189,7 +1257,10 @@ struct BuildSiteSheet: View {
                     Text("Up to \(Fmt.watts(capMW * 1e6)) here on \(power.rawValue.lowercased()) · ≈ \(Fmt.count(kw / Economy.chipKW(HardwareCatalog.h100))) H100s or \(Fmt.count(kw / Economy.chipKW(HardwareCatalog.get("gb200")!))) GB200s")
                         .font(.caption).foregroundStyle(.secondary)
                     Picker("Cooling", selection: $cooling) {
-                        ForEach(Cooling.allCases) { c in Text(c.rawValue).tag(c).disabled(c == .immersion && !store.derived.bonuses.has(.immersion)) }
+                        ForEach(Cooling.allCases) { c in
+                            let locked = c == .immersion && !store.derived.bonuses.has(.immersion)
+                            Text(locked ? "\(c.rawValue) (needs Immersion Cooling)" : c.rawValue).tag(c).disabled(locked)
+                        }
                     }
                     TextField("Site name", text: $name).textFieldStyle(.roundedBorder)
                 }
@@ -1198,7 +1269,7 @@ struct BuildSiteSheet: View {
                 Card {
                     CardHeader("Quote", symbol: "doc.text.magnifyingglass")
                     if kind == .colo {
-                        let fee = loc.coloFee * kw * (cooling == .air ? 1 : 1.35)
+                        let fee = loc.coloFee * kw * (cooling == .air ? 1 : 1.35) * Science.coloFactor(s)
                         SpecRow(label: "Monthly lease", value: Fmt.money(fee))
                         SpecRow(label: "Ready in", value: "30 days")
                     } else {
@@ -1217,19 +1288,26 @@ struct BuildSiteSheet: View {
                         SpecRow(label: "Per MW", value: Fmt.money(perMW))
                         if n > 1 {
                             SpecRow(label: "Phases", value: "\(n) × \(Fmt.watts(phaseMW * 1e6))")
-                            SpecRow(label: "First phase", value: "\(Fmt.money(phaseMW * perMW)) · \(Fmt.trim(first, 1)) months")
+                            SpecRow(label: "First phase", value: "\(Fmt.money(phaseMW * perMW)) · \(Fmt.trim(first, 1)) \(Fmt.trim(first, 1) == "1" ? "month" : "months")")
                             SpecRow(label: "Fully built", value: "~\(Fmt.trim(totalMonths, 0)) months")
                         } else {
-                            SpecRow(label: "Build time", value: "\(Fmt.trim(first, 1)) months")
+                            SpecRow(label: "Build time", value: "\(Fmt.trim(first, 1)) \(Fmt.trim(first, 1) == "1" ? "month" : "months")")
                         }
                         SpecRow(label: "Maintenance", value: "\(Fmt.money(mw * perMW * 0.015))/yr")
                     }
                     let pue = kind == .colo ? cooling.basePUE + 0.07 + loc.pueDelta * 0.5 : cooling.basePUE + loc.pueDelta
                     let price = loc.powerPrice * power.priceMultiplier * (kind == .colo ? 1.1 : 1)
+                    let upfrontCost: Double = kind == .colo
+                        ? loc.coloFee * kw * (cooling == .air ? 1 : 1.35) * Science.coloFactor(s)
+                        : (mw / Double(Campus.phases(mw: mw))) * Campus.capexPerMW(cooling, s, location: locationID)
                     SpecRow(label: "PUE", value: Fmt.trim(pue, 2))
                     SpecRow(label: "Power price", value: "\(Fmt.price(price))/kWh")
                     SpecRow(label: "Full-load power bill", value: "\(Fmt.money(kw * pue * 24 * 30.4 * price))/mo")
                     SpecRow(label: "Serves", value: loc.region)
+                    if upfrontCost > s.cash {
+                        Text("Needs \(Fmt.money(upfrontCost)) up front; you have \(Fmt.money(max(0, s.cash))).")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
                     Button {
                         let n = name.isEmpty ? "\(loc.name.split(separator: ",").first ?? "Site") \(kind == .colo ? "Colo" : (template == .inference ? "Edge" : "Campus"))" : name
                         if store.act(kind == .colo ? "Lease signed" : "Construction started", { $0.buildSite(kind: kind, locationID: locationID, capacityKW: kw, cooling: cooling, power: power, name: n) }) {
@@ -1240,6 +1318,8 @@ struct BuildSiteSheet: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
+                    .disabled(upfrontCost > s.cash)
+                    .help(upfrontCost > s.cash ? "Needs \(Fmt.money(upfrontCost)) up front; you have \(Fmt.money(max(0, s.cash)))." : (kind == .colo ? "Sign this month-to-month colocation lease." : "Start construction on this campus."))
                 }
                 .frame(width: 340)
             }
@@ -1270,7 +1350,7 @@ private struct SiteOverviewCard: View {
                 let opening = rows.filter { $0.waiting > 0 }.map { "\($0.site.name) opens \($0.site.ready.gameShort) (\(Agenda.daysText(GameCalendar.daysBetween(s.date, $0.site.ready))))" }
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Label("\(Fmt.int(waiting)) chips sit at sites that aren't open yet and do no work.", systemImage: "exclamationmark.triangle.fill")
+                        Label("\(Fmt.plural(waiting, "chip")) \(waiting == 1 ? "sits" : "sit") at sites that aren't open yet and \(waiting == 1 ? "does" : "do") no work.", systemImage: "exclamationmark.triangle.fill")
                             .font(.callout.weight(.semibold)).foregroundStyle(.orange)
                         Text(opening.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                     }
@@ -1285,20 +1365,27 @@ private struct SiteOverviewCard: View {
                 }
             }
             ForEach(idle, id: \.order.id) { i in
-                Label("\(Fmt.int(i.order.count))× \(HardwareCatalog.get(i.order.accelID)?.name ?? i.order.accelID) arrive \(i.order.arrives.gameShort) at \(i.site.name), which opens \(i.site.ready.gameShort): \(i.idleDays) idle days.",
+                Label("\(Fmt.int(i.order.count))× \(HardwareCatalog.get(i.order.accelID)?.name ?? i.order.accelID) arrive \(i.order.arrives.gameShort) at \(i.site.name), which opens \(i.site.ready.gameShort): \(Fmt.plural(i.idleDays, "idle day")).",
                       systemImage: "clock.badge.exclamationmark").font(.caption).foregroundStyle(.orange)
             }
-            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
-                GridRow {
-                    ForEach(["Site", "Free / capacity", "Chips", "Rent · power", "Arriving"], id: \.self) { Text($0).font(.caption.weight(.semibold)) }
-                }.foregroundStyle(.secondary)
-                ForEach(rows) { r in
-                    GridRow(alignment: .top) {
-                        Text(r.site.name + (r.ready ? "" : " (opens \(r.site.ready.gameShort))")).font(.callout)
-                        Text("\(Fmt.watts(r.freeKW * 1000)) / \(Fmt.watts(r.site.capacityKW * 1000))").font(.caption.monospacedDigit())
-                        Text(r.chips.isEmpty ? "none" : r.chips.map { "\(Fmt.int($0.count))× \(HardwareCatalog.get($0.accelID)?.name ?? $0.accelID)" }.joined(separator: ", ")).font(.caption)
-                        Text("\(Fmt.money(r.monthlyRent))/mo · \(Fmt.money(r.site.powerPrice))/kWh").font(.caption.monospacedDigit())
-                        Text(r.arrivals.isEmpty ? "nothing" : r.arrivals.prefix(3).map { "\($0.label) \($0.date.gameShort)" }.joined(separator: "; ")).font(.caption)
+            if rows.isEmpty {
+                Text("No active campuses, leased space, or housed garage rigs yet. Build a campus or lease space to expand beyond the garage.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
+                    GridRow {
+                        ForEach(["Site", "Free / capacity", "Chips", "Rent · power", "Arriving"], id: \.self) { Text($0).font(.caption.weight(.semibold)) }
+                    }.foregroundStyle(.secondary)
+                    ForEach(rows) { r in
+                        let capKW = Economy.siteCapacityKW(r.site, s)
+                        let freeKW = max(0, capKW - Economy.siteLoadKW(s, r.site.id))
+                        GridRow(alignment: .top) {
+                            Text(r.site.name + (r.ready ? "" : " (opens \(r.site.ready.gameShort))")).font(.callout)
+                            Text("\(Fmt.watts(freeKW * 1000)) / \(Fmt.watts(capKW * 1000))").font(.caption.monospacedDigit())
+                            Text(r.chips.isEmpty ? "none" : r.chips.map { "\(Fmt.int($0.count))× \(HardwareCatalog.get($0.accelID)?.name ?? $0.accelID)" }.joined(separator: ", ")).font(.caption)
+                            Text("\(Fmt.money(r.monthlyRent))/mo · \(Fmt.price(r.site.powerPrice))/kWh").font(.caption.monospacedDigit())
+                            Text(r.arrivals.isEmpty ? "nothing" : r.arrivals.prefix(3).map { "\($0.label) \($0.date.gameShort)" }.joined(separator: "; ")).font(.caption)
+                        }
                     }
                 }
             }

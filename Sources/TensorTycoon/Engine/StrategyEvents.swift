@@ -55,7 +55,7 @@ enum StrategyEvents {
         }
 
         // A star wants to leave and found something.
-        if let star = s.employees.filter({ $0.star && $0.role == .researcher }).randomElement(using: &s.rng), s.rng.chance(0.03) {
+        if let star = s.employees.filter({ $0.star && $0.role == .researcher && $0.talent != .loyal }).randomElement(using: &s.rng), s.rng.chance(0.03) {
             Events.addDecision(&s, kind: "spinoff", title: "\(star.name) wants to start their own lab",
                                body: "Your star researcher (skill \(Int(star.skill))) has a pitch deck and VCs calling. They'd stay for the right offer.",
                                image: "sf_skyline",
@@ -70,7 +70,7 @@ enum StrategyEvents {
         if y >= 2024, let best = s.releasedModels.max(by: { $0.c < $1.c }), best.c > Macro.frontier(y) - 1.2,
            !s.firedEvents.contains("sovereign_\(Int(y))"), s.rng.chance(0.05 * Stakeholders.sovereignFactor(s) * Launches.sovereignBoost(s)) {   // 3.4: standing with governments; 3.7: launches, stage
             s.firedEvents.insert("sovereign_\(Int(y))")
-            let monthly = max(5e6, Economy.runRate(s) * 0.025)
+            let monthly = max(Progression.isSmallLab(s) ? 1.5e6 : 5e6, Economy.runRate(s) * 0.025)
             let country = s.rng.pick(["a Gulf state", "a European government", "an Asian democracy", "a Nordic consortium", "a South American alliance"])
             Events.addDecision(&s, kind: "sovereign_deal", title: "Sovereign AI deal with \(country)",
                                body: "They want a national model built on \(best.name): \(Fmt.money(monthly))/month for 3 years, hosted in-country with strict safety terms.",
@@ -124,18 +124,21 @@ enum StrategyEvents {
         }
 
         // A rival raids your research team.
-        let researchers = s.employees.filter { $0.role == .researcher }.sorted { $0.skill > $1.skill }
-        if researchers.count >= 6, s.year < RivalStrategy.start, !RivalStrategy.raidedRecently(s), s.rng.chance(0.03),
+        let researchers = s.employees.filter { $0.role == .researcher && $0.talent != .loyal }
+            .sorted { ($0.skill, $0.id.uuidString) > ($1.skill, $1.id.uuidString) }
+        let raidOdds = 0.03 * max(0.25, 1 - clamp(s.traits.retention, -0.5, 0.75))
+        if researchers.count >= 6, s.year < RivalStrategy.start, !RivalStrategy.raidedRecently(s), s.rng.chance(raidOdds),
            let rival = s.competitors.filter({ !$0.acquired && s.year >= $0.def.founded.decimal }).randomElement(using: &s.rng),
            let ri = s.competitors.firstIndex(where: { $0.id == rival.id }) {
             s.competitors[ri].raidCooldown = GameCalendar.addMonths(s.date, 12)
             let top = researchers.prefix(3)
             let bonus = top.reduce(0) { $0 + $1.salary } * 0.6
+            let pkg = s.year >= 2023 ? "eight-figure packages" : "steep competing packages"
             Events.addDecision(&s, kind: "talent_raid", title: "\(rival.def.name) is raiding your research team",
-                               body: "\(top.map(\.name).joined(separator: ", ")) have offers with eight-figure packages.",
+                               body: "\(top.map(\.name).joined(separator: ", ")) have offers with \(pkg).",
                                image: "sf_skyline",
                                options: [DecisionOption(label: "Retention bonuses (\(Fmt.money(bonus)))", detail: "They stay, morale up."),
-                                         DecisionOption(label: "Let them go", detail: "Lose your three best researchers. \(rival.def.name) gets stronger.")],
+                                         DecisionOption(label: "Let them go", detail: "Lose your three best non-loyal researchers. \(rival.def.name) gets stronger.")],
                                amount: bonus, ref: rival.id)
         }
     }
@@ -166,6 +169,7 @@ enum StrategyEvents {
             s.month.oneOffIncome += d.amount
             s.exclusiveSupplyUntil = GameCalendar.addDays(s.date, 365)
             for i in s.chipLines.indices { s.chipLines[i].sellToRivals = false }
+            s.semi.allowRivals = false
             Sim.news(&s, "Exclusive supply deal signed", "+\(Fmt.money(d.amount)). No chip sales to rival labs until \(s.exclusiveSupplyUntil!.gameShort).", .hardware, good: true)
         case ("exclusive_supply", _):
             break
@@ -280,7 +284,12 @@ enum StrategyEvents {
             for i in s.employees.indices where s.employees[i].role == .researcher { s.employees[i].morale = min(100, s.employees[i].morale + 10) }
             Sim.news(&s, "Retention bonuses paid", "Your top researchers stay put.", .company, good: true)
         case ("talent_raid", _):
-            let top = s.employees.filter { $0.role == .researcher }.sorted { $0.skill > $1.skill }.prefix(3).map(\.id)
+            let top = s.employees.filter { $0.role == .researcher && $0.talent != .loyal }
+                .sorted { ($0.skill, $0.id.uuidString) > ($1.skill, $1.id.uuidString) }.prefix(3).map(\.id)
+            if top.isEmpty {
+                Sim.news(&s, "The talent raid fizzles", "Your researchers stayed loyal and turned down the rival's offers.", .company, good: true)
+                break
+            }
             for (k, e) in s.employees.filter({ top.contains($0.id) }).enumerated() { Cast.leftYou(&s, e, to: d.ref, why: "in a talent raid", pulse: k == 0) }   // 3.4
             s.employees.removeAll { top.contains($0.id) }
             if let i = s.competitors.firstIndex(where: { $0.id == d.ref }) {
@@ -291,7 +300,8 @@ enum StrategyEvents {
                     s.competitors[i].project = p
                 }
             }
-            Sim.news(&s, "Three researchers defect", "Your best people left for a rival.", .company, important: true, good: false)
+            let head = top.count == 3 ? "Three researchers defect" : (top.count == 1 ? "A researcher defects" : "\(top.count) researchers defect")
+            Sim.news(&s, head, "Your departing researchers joined a rival.", .company, important: true, good: false)
         default:
             break
         }

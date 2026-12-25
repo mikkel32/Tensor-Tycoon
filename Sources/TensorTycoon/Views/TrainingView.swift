@@ -56,7 +56,8 @@ struct TrainingView: View {
                         }
                     }
                     if past.count > historyLimit {
-                        Button("Show \(min(12, past.count - historyLimit)) more of \(past.count) runs", systemImage: "chevron.down.circle") {
+                        let more = min(12, past.count - historyLimit)
+                        Button("Show \(Fmt.plural(more, "more run")) of \(Fmt.int(past.count))", systemImage: "chevron.down.circle") {
                             historyLimit += 12
                         }
                         .buttonStyle(.link)
@@ -85,15 +86,16 @@ extension TrainingView {
             Image(systemName: run.kind == .proxy ? "chart.line.uptrend.xyaxis" : (run.status == .done ? "checkmark.circle.fill" : "xmark.circle.fill"))
                 .foregroundStyle(run.status == .done ? (run.kind == .proxy ? Color.indigo : Color.green) : Color.secondary)
             Text(run.design.name).font(.callout.weight(.semibold))
-            Text(run.kind == .proxy ? "scaling ladder · \(Fmt.flops(run.flopsTotal))" : "\(Fmt.params(run.design.paramsB)) · \(Fmt.tokens(run.design.tokensT)) tokens · \(run.design.parts.map { "\(Fmt.int($0.chips))× \(HardwareCatalog.get($0.accelID)?.name ?? "")" }.joined(separator: " + "))")
+            Text(run.kind == .proxy ? "scaling ladder · \(Fmt.flops(run.flopsTotal))" : "\(Fmt.params(run.design.paramsB)) · \(Fmt.tokens(run.design.tokensT)) tokens · \(run.design.parts.map { "\(Fmt.int($0.chips))× \(HardwareCatalog.get($0.accelID)?.name ?? $0.accelID)" }.joined(separator: " + "))")
                 .font(.caption).foregroundStyle(.secondary)
-            if run.spikes > 0 { Pill(text: "\(run.spikes) spikes", color: .orange) }
-            if run.endedEarlyAt > 0 { Pill("ended at \(Int(run.endedEarlyAt * 100))%", tone: .info) }
+            if run.spikes > 0 { Pill(text: Fmt.plural(run.spikes, "spike"), color: .orange) }
+            if run.endedEarlyAt > 0 { Pill("ended at \(Int((run.endedEarlyAt * 100).rounded()))%", tone: .info) }
             if let model {
                 Pill(text: "Index \(Fmt.score(store.derived.entry(model.id)?.index ?? model.index))", color: .purple)
                 if let fc = run.forecast, !run.forecastHidden {
                     let delta = model.index - fc.index
-                    Pill(text: abs(delta) < 1.5 ? "on forecast" : (delta > 0 ? "+\(Fmt.trim(delta, 1)) vs forecast" : "\(Fmt.trim(delta, 1)) vs forecast"),
+                    let deltaText = Fmt.trim(abs(delta), 1)
+                    Pill(text: abs(delta) < 1.5 || deltaText == "0" ? "on forecast" : (delta > 0 ? "+\(deltaText) vs forecast" : "−\(deltaText) vs forecast"),
                          color: abs(delta) < 1.5 ? .secondary : (delta > 0 ? .green : .orange))
                 }
             } else if run.status == .cancelled {
@@ -133,7 +135,7 @@ private struct RunSwitcher: View {
                             }
                             Text(run.status == .paused ? "Paused" : (run.kind == .proxy ? "Scaling ladder" : Training.currentStageName(run)))
                                 .font(.caption2).foregroundStyle(.secondary)
-                            Meter(value: run.status == .postTraining ? run.postTrainDone / max(run.postTrainFlops, 1) : run.progress,
+                            Meter(value: run.status == .postTraining ? (run.postTrainFlops > 0 ? clamp(run.postTrainDone / run.postTrainFlops, 0, 1) : 0) : (run.progress.isFinite ? clamp(run.progress, 0, 1) : 0),
                                   tint: run.status == .postTraining ? .purple : .blue, height: 4)
                         }
                         .padding(9)
@@ -143,6 +145,9 @@ private struct RunSwitcher: View {
                         .contentShape(.rect(cornerRadius: 10))
                     }
                     .buttonStyle(.plain)
+                    .help(waiting ? "Decision waiting for \(run.design.name) — click to focus" : "Show \(run.design.name) in the command centre")
+                    .accessibilityLabel("\(run.design.name), \(run.status == .paused ? "paused" : (run.kind == .proxy ? "scaling ladder" : Training.currentStageName(run)))\(waiting ? ", decision waiting" : "")")
+                    .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
             .padding(.bottom, 2)
@@ -255,7 +260,7 @@ private struct LaunchSequence: View {
                                 ProgressView(value: calm ? 1 : online)
                                     .tint(.green)
                                     .frame(maxWidth: 560)
-                                Text("\(Fmt.int(Int(Double(d.chips) * (calm ? 1 : online)))) of \(Fmt.int(d.chips)) accelerators online")
+                                Text("\(Fmt.int(Int((Double(d.chips) * (calm ? 1 : online)).rounded()))) of \(Fmt.int(d.chips)) accelerators online")
                                     .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.6))
                             }
                         }
@@ -411,6 +416,7 @@ private struct LadderCard: View {
                     .equatable()
                     .frame(width: 260, height: 90)
                 Button("Cancel", role: .destructive) { store.act("Ladder cancelled") { $0.setRunStatus(run.id, .cancelled) } }
+                    .help("Cancel this scaling ladder and immediately release its chips")
             }
         }
     }
@@ -490,7 +496,7 @@ private struct CommandCentre: View {
         let bottleneck = TrainingExperience.bottleneck(basis, design: run.design, coverage: run.opsCoverage, interval: run.interval, running: true, state: s)
         let scale = TrainingExperience.RunScale(rawValue: run.plan?.scale ?? 1) ?? .standard
         let lambda = Double(run.design.allChips) * Training.failuresPerChipDay * (1 - Training.opsEffect(run.opsCoverage, s).prevented)
-        let progress = total > 0 ? doneFlops / total : 0
+        let progress = total > 0 && doneFlops.isFinite ? clamp(doneFlops / total, 0, 1) : 0
         let projected = run.cost + daily * (eta.isFinite ? eta : 0)
         let plannedCost = run.plan?.cost ?? 0
         let overBudget = eta.isFinite && plannedCost > 0 && projected > plannedCost * 1.15
@@ -520,7 +526,7 @@ private struct CommandCentre: View {
                          tint: run.opsCoverage >= 0.9 ? .green : (run.opsCoverage >= 0.5 ? .orange : .red))
                 LiveStat(label: "Forecast confidence", value: confidence(run), symbol: "scope", tint: .purple)
                 // 3.4: how much of the cluster's peak moved the model, and how held-out loss compares with training loss.
-                LiveStat(label: "Useful share of peak", value: run.ledger.tracked ? Fmt.pct(run.ledger.useful / run.ledger.peak, decimals: 0) : "—",
+                LiveStat(label: "Useful share of peak", value: run.ledger.tracked && run.ledger.peak > 0 ? Fmt.pct(run.ledger.useful / run.ledger.peak, decimals: 0) : "—",
                          symbol: "gauge.with.dots.needle.67percent", tint: .green)
                 LiveStat(label: "Held-out gap", value: heldOutGap(run), symbol: "chart.line.text.clipboard",
                          tint: (run.loss.last.map { $0.val > 0 && $0.val - $0.loss > 0.02 } ?? false) ? .orange : .teal)
@@ -551,10 +557,12 @@ private struct CommandCentre: View {
                 }
                 .frame(maxWidth: .infinity)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Cluster (\(Fmt.int(run.design.allChips)) chips)").font(.caption.weight(.semibold))
+                    let clusterTitle = run.design.helpers.isEmpty ? "Cluster (\(Fmt.plural(run.design.allChips, "chip")))" : "Cluster (\(Fmt.int(run.design.chips)) lead of \(Fmt.int(run.design.allChips)) chips)"
+                    Text(clusterTitle).font(.caption.weight(.semibold))
                     ClusterHeatmap(run: run, mfu: mfu, scaleUp: a?.scaleUp ?? 8, active: run.status != .paused)
                         .frame(height: 130)
                         .clipShape(.rect(cornerRadius: 8))
+                        .help("Click any cell to inspect faults, quarantined nodes and ops-agent coverage")
                     Text(heatmapLegend(mfu: mfu, lambda: lambda)).font(.caption2).foregroundStyle(.secondary).lineLimit(3)
                     Text("Gradient norm").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     GradNormChart(points: run.loss)
@@ -584,17 +592,17 @@ private struct CommandCentre: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Label("Checkpoints", systemImage: "externaldrive.badge.checkmark").font(.headline)
-                    Text("every \(Int(run.interval * 100))%").font(.caption).foregroundStyle(.secondary)
+                    Text("\(Fmt.plural(run.saved.count, "saved")) · every \(Int((run.interval * 100).rounded()))%").font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Text("Fork a checkpoint to ship an early preview model while training continues; roll back to throw away what came after.").font(.caption).foregroundStyle(.secondary)
+                    Text("Fork a checkpoint to ship a preview model while training continues; roll back to rewind and discard later progress.").font(.caption).foregroundStyle(.secondary)
                 }
                 if run.saved.isEmpty {
-                    Text("The first checkpoint saves at \(Int(run.interval * 100))%.").font(.callout).foregroundStyle(.secondary)
+                    Text("The first checkpoint saves at \(Int((run.interval * 100).rounded()))% of \(TrainingInterventions.phaseName(run)).").font(.callout).foregroundStyle(.secondary)
                 } else {
                     ScrollView(.horizontal) {
                         LazyHStack(spacing: 10) {
                             ForEach(run.saved.reversed()) { cp in
-                                CheckpointCard(cp: cp, runID: run.id, canRollback: true)
+                                CheckpointCard(cp: cp, runID: run.id, canRollback: run.status != .done && run.status != .cancelled, isPostTraining: inPost)
                             }
                         }
                         .padding(.bottom, 4)
@@ -609,6 +617,7 @@ private struct CommandCentre: View {
                     ForEach(LRSchedule.allCases) { l in Text(l.label).tag(l) }
                 }
                 .frame(width: 230)
+                .help("Peak learning-rate schedule: adjusts speed, spike risk and remaining quality credit")
                 Picker("Checkpoint", selection: Binding(get: { run.interval }, set: { v in store.mutate { $0.setRunSettings(run.id, lr: run.schedule, checkpointEvery: v, autoRollback: run.autoRollback) } })) {
                     Text("2%").tag(0.02)
                     Text("5%").tag(0.05)
@@ -616,8 +625,10 @@ private struct CommandCentre: View {
                     Text("25%").tag(0.25)
                 }
                 .frame(width: 170)
+                .help("How often checkpoints are saved and evaluated. Shorter intervals lose less work on rollback at slight throughput cost.")
                 Toggle("Auto-rollback", isOn: Binding(get: { run.autoRollback }, set: { v in store.mutate { $0.setRunSettings(run.id, lr: run.schedule, checkpointEvery: run.interval, autoRollback: v) } }))
                     .toggleStyle(.switch)
+                    .help("Automatically rewinds to the latest checkpoint when a loss spike hits, discarding on average half an interval instead of scarring the model.")
                 Spacer()
                 Button(showLog ? "Fewer ops notes" : "All ops notes", systemImage: "list.bullet.rectangle") { showLog.toggle() }
             }
@@ -626,13 +637,16 @@ private struct CommandCentre: View {
                 if run.status == .paused {
                     Button("Resume", systemImage: "play.fill") { store.act("Resumed") { $0.setRunStatus(run.id, .running) } }
                         .buttonStyle(.borderedProminent)
+                        .help("Re-allocate chips and resume training from where it paused")
                 } else {
                     Button("Pause", systemImage: "pause.fill") { store.act("Paused — chips released") { $0.setRunStatus(run.id, .paused) } }
+                        .help("Pause training and release this run's chips back to your pool")
                 }
                 Button("Cancel run", systemImage: "xmark", role: .destructive) { confirmCancel = true }
+                    .help("Stop this run permanently and free its chips (optionally save the latest checkpoint as a preview model)")
                     .confirmationDialog("Cancel \(run.design.name)?", isPresented: $confirmCancel) {
                         if let cp = run.saved.last, cp.forkedModelID == nil {
-                            Button("Keep the \(Int(cp.fraction * 100))% checkpoint as a model, then cancel") {
+                            Button("Keep the \(Int((cp.fraction * 100).rounded()))% checkpoint as a model, then cancel") {
                                 store.act("Checkpoint kept; run cancelled") { s in
                                     if let e = s.forkCheckpoint(run.id, checkpoint: cp.id) { return e }
                                     return s.setRunStatus(run.id, .cancelled)
@@ -651,6 +665,7 @@ private struct CommandCentre: View {
                 QuantityPicker(value: $resize, range: 1...max(1, run.status == .paused ? max(run.design.chips, free) : free + run.design.chips))
                 Button("Apply") { store.act("Cluster resized") { $0.resizeRun(run.id, chips: resize) } }
                     .disabled(resize == run.design.chips)
+                    .help(resize == run.design.chips ? "Pick a different chip count to resize the cluster" : "Resize this run's lead cluster to \(Fmt.plural(resize, "chip"))")
             }
         }
         .onAppear { resize = run.design.chips }
@@ -678,17 +693,23 @@ private struct CommandCentre: View {
                     Pill(text: run.status == .paused ? "Paused" : Training.currentStageName(run), color: run.status == .paused ? .orange : (inPost ? .purple : .blue))
                     if scale >= .major { Pill(text: scale.label, color: scaleColor(scale), symbol: "flame.fill") }
                     if d.objective != .general { Pill(text: d.objective.label, color: .indigo, symbol: d.objective.symbol) }
-                    if run.stalledDays >= 7 { Pill(text: "Stalled \(run.stalledDays) days", color: .red) }
+                    if run.stalledDays >= 7 { Pill(text: "Stalled \(Fmt.plural(run.stalledDays, "day"))", color: .red) }
                     if d.isMoE { Pill(text: "MoE \(TrainingExperience.experts(for: d.activeFraction).label)", color: .teal) }
                     if d.reasoning { Pill(text: "RL: \(d.effectiveRL.label)", color: .pink) }
                     if d.optimizer != .adamw { Pill(text: d.optimizer.rawValue, color: .indigo) }
                     Pill(text: "LR: \(run.schedule.label)", color: run.schedule == .aggressive ? .orange : .secondary)
+                    if run.kind == .full {
+                        let estRP = estimatedRunRP(run, state: s)
+                        let rpDest = s.researchQueue.first.map { "toward \(ResearchLab.entryName($0))" } ?? "banked for your next research project"
+                        Pill(text: "+\(Fmt.count(estRP)) RP to research", color: .pink, symbol: "lightbulb.fill")
+                            .help("Estimated bonus research points on completion (~\(Fmt.count(estRP)) RP, credited \(rpDest)). Final reward scales with compute, novelty, lab bests and forecast surprise.")
+                    }
                 }
                 if !d.family.isEmpty || !d.blurb.isEmpty {
                     Text([d.family.isEmpty ? nil : "\(d.family)\(d.generation > 0 ? " gen \(d.generation)" : "")", d.blurb.isEmpty ? nil : d.blurb].compactMap { $0 }.joined(separator: " · "))
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                Text("\(Fmt.params(d.paramsB)) params (\(Fmt.params(d.activeParamsB)) active) · \(Fmt.tokens(d.tokensT)) tokens · \(d.precision.short) · \(d.contextK >= 1000 ? "1M" : "\(d.contextK)K") context")
+                Text("\(Fmt.params(d.paramsB)) params\(d.isMoE ? " (\(Fmt.params(d.activeParamsB)) active)" : "") · \(Fmt.tokens(d.tokensT)) tokens · \(d.precision.short) · \(d.contextK >= 1000 ? "1M" : "\(d.contextK)K") context")
                     .font(.callout).foregroundStyle(.secondary)
                 Text("\(Fmt.int(d.chips))× \(a?.name ?? "?") · MFU \(Fmt.pct(mfu, decimals: 0)) · goodput \(Fmt.pct(good, decimals: 0))")
                     .font(.caption).foregroundStyle(.secondary)
@@ -740,7 +761,7 @@ private struct CommandCentre: View {
                     }
                 }
                 if let actual {
-                    Text("So far (\(run.ledger.days) day\(run.ledger.days == 1 ? "" : "s"), \(Fmt.flops(run.ledger.peak)) peak FLOPs)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    Text("So far (\(Fmt.plural(run.ledger.days, "day")), \(Fmt.flops(run.ledger.peak)) peak FLOPs)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     ComputeBar(slices: actual).equatable()
                 }
                 Text(actual == nil ? "Expected" : "Expected at this coverage").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
@@ -800,7 +821,7 @@ private struct CommandCentre: View {
         let postTotal = run.stages.filter { !$0.isPre }.reduce(0.0) { $0 + $1.flops }
         let left = max(0, run.flopsTotal - run.flopsDone) + max(0, postTotal - run.postTrainDone)
         let was = left / a, will = left / b
-        return "\(resize > run.design.chips ? "Adding" : "Removing") \(Fmt.int(abs(resize - run.design.chips))) chips: about \(Fmt.days(was)) left becomes \(Fmt.days(will))"
+        return "\(resize > run.design.chips ? "Adding" : "Removing") \(Fmt.plural(abs(resize - run.design.chips), "chip")): about \(Fmt.days(was)) left becomes \(Fmt.days(will))"
     }
 
     private func confidence(_ run: TrainingRun) -> String {
@@ -819,16 +840,37 @@ private struct CommandCentre: View {
     /// Held-out loss minus training loss over the last few points (positive: the model fits training data better than
     /// fresh data — repetition or a bug).
     private func heldOutGap(_ run: TrainingRun) -> String {
-        let pts = run.loss.suffix(5).filter { $0.val > 0 && !$0.spike }
+        let pts = run.loss.suffix(5).filter { $0.val > 0 && !$0.spike && $0.val.isFinite && $0.loss.isFinite }
         guard !pts.isEmpty else { return "—" }
         let gap = pts.reduce(0) { $0 + ($1.val - $1.loss) } / Double(pts.count)
-        return (gap >= 0 ? "+" : "−") + String(format: "%.3f", abs(gap))
+        guard gap.isFinite else { return "—" }
+        let absStr = String(format: "%.3f", abs(gap))
+        if absStr == "0.000" { return "0.000" }
+        return (gap > 0 ? "+" : "−") + absStr
     }
 
     private func lossDelta(_ run: TrainingRun) -> String {
-        guard let last = run.loss.last(where: { !$0.spike }), last.pred > 0 else { return run.loss.last.map { String(format: "%.3f", $0.loss) } ?? "—" }
+        guard let last = run.loss.last(where: { !$0.spike }), last.loss.isFinite, last.pred > 0, last.pred.isFinite else {
+            return run.loss.last.map { $0.loss.isFinite ? String(format: "%.3f", $0.loss) : "—" } ?? "—"
+        }
         let d = last.loss - last.pred
-        return String(format: "%.3f (%@%.3f)", last.loss, d <= 0 ? "−" : "+", abs(d))
+        let absStr = String(format: "%.3f", abs(d))
+        let sign = absStr == "0.000" ? "" : (d < 0 ? "−" : "+")
+        return String(format: "%.3f (%@%@)", last.loss, sign, absStr)
+    }
+
+    private func estimatedRunRP(_ run: TrainingRun, state s: GameState) -> Double {
+        let b = s.bonuses
+        let baseRate = max(1.0, Sim.researchRate(s, b))
+        var novelty = run.design.mode == .scratch ? 1.0 : 0.65
+        let prevBest = s.models.filter { !$0.preview && $0.id != run.modelID }.map(\.index).max()
+        if let fc = run.forecast, fc.index > (prevBest ?? -.infinity) { novelty += 0.25 }
+        if run.toy { novelty *= 0.45 }
+        let safeNovelty = max(0.35, novelty)
+        let logScale = log10(max(10.0, run.flopsTotal / 1e18))
+        let baseBurst = clamp(8.0 * logScale * safeNovelty, 12.0, 400.0)
+        let equivDays = clamp(1.5 * logScale * safeNovelty, 1.5, 16.0)
+        return max(baseBurst, baseRate * equivDays).rounded()
     }
 }
 
@@ -876,6 +918,7 @@ private struct InterventionsPanel: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .frame(width: 280)
+                    .help("Change the learning rate mid-run. Only remaining training steps take the new quality and spike trade-off.")
                     Text("×\(Fmt.trim(run.schedule.spikeMult, 2)) spike risk · ×\(Fmt.trim(run.schedule.speed, 2)) speed · \(run.schedule.detail)")
                         .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                     Spacer()
@@ -885,51 +928,59 @@ private struct InterventionsPanel: View {
             }
             LazyVGrid(columns: Theme.columns(min: 260), alignment: .leading, spacing: 10) {
                 tile("Diagnostic sweep", symbol: "stethoscope", body: diagnoseBody(cost.money, rep),
-                     result: latest("Diagnostic sweep"), blocker: diag, action: "Run the sweep") {
+                     result: latest("Diagnostic sweep"), blocker: diag, action: "Run the sweep",
+                     tooltip: "Rewinds ¼ day of compute and spends \(Fmt.money(cost.money)) to scan for silent bugs, benchmark leakage and overfitting.") {
                     store.act("Diagnostic sweep done") { $0.diagnoseRun(run.id) }
                 }
                 if b.has(.muon2) && (run.design.optimizer != .muon2 || run.muon2Swapped) {
                     tile("Hot-swap to Muon²", symbol: "function",
                          body: "Rebuild optimizer moments onto Muon² mid-run (costs 1 day of compute): boosts remaining MFU (+3.5 pts), cuts future loss spikes, and raises final capability.",
-                         result: run.muon2Swapped ? "Swapped to Muon²." : nil, blocker: muonSwap, action: "Swap to Muon²") {
+                         result: run.muon2Swapped ? "Swapped to Muon²." : nil, blocker: muonSwap, action: "Swap to Muon²",
+                         tooltip: "Rewinds 1 day of FLOPs to re-warm orthogonalised moments on Muon² for higher MFU and fewer spikes.") {
                         store.act("Optimizer swapped to Muon²") { $0.swapRunToMuon2(run.id) }
                     }
                 }
                 if b.has(.curriculum) {
                     tile("High-density annealing", symbol: "sparkles.rectangle.stack",
                          body: "Inject ultra-clean curated data into the final 28% cooldown (\(Fmt.money(TrainingInterventions.annealBoostCost(s, run)))): +0.038 c, +reasoning & +coding.",
-                         result: run.annealBoosted ? "High-density annealing active." : nil, blocker: annealBoost, action: "Boost annealing") {
+                         result: run.annealBoosted ? "High-density annealing active." : nil, blocker: annealBoost, action: "Boost annealing",
+                         tooltip: "One-time curated data spend during the final 28% of \(TrainingInterventions.phaseName(run)).") {
                         store.act("High-density annealing injected") { $0.boostRunAnneal(run.id) }
                     }
                 }
                 if run.design.reasoning || run.design.agentRL {
                     tile("Inject teacher traces", symbol: "arrow.triangle.pull",
                          body: "Distill verified CoT traces from \(teacher?.name ?? "your top reasoning model") (\(Fmt.money(TrainingInterventions.teacherTraceCost(s, run)))): +reasoning, +coding, −15% upcoming RL compute.",
-                         result: run.teacherInjected ? "Teacher traces injected." : nil, blocker: teacherBlock, action: "Inject traces") {
+                         result: run.teacherInjected ? "Teacher traces injected." : nil, blocker: teacherBlock, action: "Inject traces",
+                         tooltip: "Generates verified traces from a released reasoning model to boost reasoning/coding and trim upcoming RL stages by 15%.") {
                         store.act("Teacher traces injected") { $0.injectTeacherTraces(run.id) }
                     }
                 }
                 if run.spikes > 0 || run.investigated {
                     tile("Investigate instability", symbol: "waveform.path.badge.minus",
-                         body: "Half a day of engineers on the \(run.spikes) loss spike\(run.spikes == 1 ? "" : "s"): find the cause and fix it. Spikes about 45% less likely for the rest of the run.",
-                         result: latest("Instability investigation"), blocker: inv, action: "Investigate") {
+                         body: "Half a day of engineers on the \(Fmt.plural(run.spikes, "loss spike")): find the cause and fix it. Spikes about 45% less likely for the rest of the run.",
+                         result: latest("Instability investigation"), blocker: inv, action: "Investigate",
+                         tooltip: "Rewinds ½ day of compute to diagnose the root cause of spikes and cut future spike risk by ~45%.") {
                         store.act("Cause found and fixed") { $0.investigateRun(run.id) }
                     }
                 }
                 if run.design.reasoning {
                     tile("Red-team the RL environments", symbol: "shield.lefthalf.filled",
                          body: "Harden the graders before reasoning RL starts: the stage takes 5% longer, and the model is about 70% less likely to learn to game its rewards.",
-                         result: run.redTeamed ? "Graders hardened." : nil, blocker: red, action: "Red-team them") {
+                         result: run.redTeamed ? "Graders hardened." : nil, blocker: red, action: "Red-team them",
+                         tooltip: "Adds 5% compute to the Reasoning RL stage to cut reward-hacking odds by ~70%.") {
                         store.act("Red team assigned") { $0.redTeamRun(run.id) }
                     }
                 }
-                tile("End pre-training now", symbol: "flag.checkered", body: stopBody(stopPreview),
-                     result: nil, blocker: stop, action: "End pre-training…") {
+                tile("End \(TrainingInterventions.phaseName(run)) now", symbol: "flag.checkered", body: stopBody(stopPreview),
+                     result: nil, blocker: stop, action: "End early…",
+                     tooltip: "Stops \(TrainingInterventions.phaseName(run)) now and moves on to post-training (confirmation shown first).") {
                     confirmStop = true
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    tile("Extend pre-training", symbol: "plus.forwardslash.minus", body: extendBody(extPreview, planned: planned, wsd: run.design.schedule == .wsd && b.has(.wsd)),
-                         result: run.extendedBy > 0 ? "Extended by \(Int(run.extendedBy * 100))% so far." : nil, blocker: ext, action: "Extend") {
+                    tile("Extend \(TrainingInterventions.phaseName(run))", symbol: "plus.forwardslash.minus", body: extendBody(extPreview, planned: planned, wsd: run.design.schedule == .wsd && b.has(.wsd)),
+                         result: run.extendedBy > 0 ? "Extended by \(Int((run.extendedBy * 100).rounded()))% so far." : nil, blocker: ext, action: "Extend",
+                         tooltip: "Add \(Int((extendBy * 100).rounded()))% more tokens to the run (WSD continues seamlessly; cosine re-warms at +2% compute).") {
                         store.act("Run extended") { $0.extendRun(run.id, by: extendBy) }
                     }
                     Picker("By", selection: $extendBy) {
@@ -938,14 +989,18 @@ private struct InterventionsPanel: View {
                     }
                     .pickerStyle(.segmented)
                     .frame(width: 160)
+                    .help("Choose how many extra tokens to append when extending the run")
                 }
             }
         }
-        .confirmationDialog("End pre-training of \(run.design.name) now?", isPresented: $confirmStop) {
-            Button("End pre-training") { store.act("Pre-training ended early") { $0.endPretrainingEarly(run.id) } }
+        .confirmationDialog("End \(TrainingInterventions.phaseName(run)) of \(run.design.name) now?", isPresented: $confirmStop) {
+            Button("End \(TrainingInterventions.phaseName(run))") { store.act("\(TrainingInterventions.phaseName(run).capitalizedFirst) ended early") { $0.endPretrainingEarly(run.id) } }
             Button("Keep training", role: .cancel) {}
         } message: {
-            Text(stopPreview.map { "Projected index ≈ \(Fmt.score($0.indexNow)) instead of ≈ \(Fmt.score($0.indexPlanned)); you save \(Fmt.money($0.costLeft))." } ?? "")
+            Text(stopPreview.map {
+                let saveText = $0.costLeft.isFinite ? "you save \(Fmt.money($0.costLeft))" : "moves past a stalled phase"
+                return "Projected index ≈ \(Fmt.score($0.indexNow)) instead of ≈ \(Fmt.score($0.indexPlanned)); \(saveText)."
+            } ?? "")
         }
     }
 
@@ -961,14 +1016,19 @@ private struct InterventionsPanel: View {
     }
 
     private func stopBody(_ preview: TrainingInterventions.StopPreview?) -> String {
+        let phase = TrainingInterventions.phaseName(run)
         guard let p = preview else {
-            return run.endedEarlyAt > 0 ? "Ended at \(Int(run.endedEarlyAt * 100))% of the original plan."
-                                        : "Stop pre-training where it is, decay the learning rate and move on to post-training."
+            return run.endedEarlyAt > 0 ? "Ended at \(Int((run.endedEarlyAt * 100).rounded()))% of the original plan."
+                                        : "Stop \(phase) where it is, decay the learning rate and move on to post-training."
         }
         var t = "Index ≈ \(Fmt.score(p.indexNow)) (80%: \(Fmt.score(p.indexLow))–\(Fmt.score(p.indexHigh))) if it stops now, against ≈ \(Fmt.score(p.indexPlanned)) as planned. "
-        t += "Saves \(Fmt.days(p.daysLeft)) and \(Fmt.money(p.costLeft))."
+        if p.daysLeft.isFinite && p.costLeft.isFinite {
+            t += "Saves \(Fmt.days(p.daysLeft)) and \(Fmt.money(p.costLeft))."
+        } else {
+            t += "Ends a stalled \(phase) phase immediately."
+        }
         if p.decayShare > 0 {
-            t += " The learning rate decays over a final \(Int(p.decayShare * 100))%."
+            t += " The learning rate decays over a final \(Int((p.decayShare * 100).rounded()))%."
         } else {
             t += " The cosine schedule stops undecayed (×\(Fmt.trim(pow(10, -p.schedulePenalty), 3)) quality)."
         }
@@ -977,8 +1037,11 @@ private struct InterventionsPanel: View {
 
     private func extendBody(_ preview: (index: Double, days: Double, cost: Double)?, planned: Double, wsd: Bool) -> String {
         guard let p = preview else { return "Train on more tokens than planned, if your data allows." }
-        var t = "+\(Int(extendBy * 100))% tokens: index ≈ \(Fmt.score(p.index)) (\(Fmt.signed(p.index - planned, 1))) "
-        t += "for \(Fmt.days(p.days)) and \(Fmt.money(p.cost)) more."
+        let delta = p.index - planned
+        let deltaStr = Fmt.trim(abs(delta), 1)
+        let signedDelta = deltaStr == "0" ? "0" : "\(delta > 0 ? "+" : "−")\(deltaStr)"
+        var t = "+\(Int((extendBy * 100).rounded()))% tokens: index ≈ \(Fmt.score(p.index)) (\(signedDelta)) "
+        t += (p.days.isFinite && p.cost.isFinite) ? "for \(Fmt.days(p.days)) and \(Fmt.money(p.cost)) more." : "(ETA unavailable while stalled)."
         t += wsd ? " WSD carries on at its stable learning rate." : " A cosine schedule must be re-warmed (2% more compute, a little quality)."
         return t
     }
@@ -991,7 +1054,7 @@ private struct InterventionsPanel: View {
     }
 
     private func tile(_ title: String, symbol: String, body: String, result: String?, blocker: String?, action: String,
-                      perform: @escaping () -> Void) -> some View {
+                      tooltip: String = "", perform: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(title, systemImage: symbol).font(.callout.weight(.semibold))
             Text(body).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -1004,7 +1067,7 @@ private struct InterventionsPanel: View {
             Button(action, action: perform)
                 .controlSize(.small)
                 .disabled(blocker != nil)
-                .help(blocker ?? "")
+                .help(blocker ?? tooltip)
             if let blocker {
                 Text(blocker).font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
             }
@@ -1042,7 +1105,7 @@ private struct OpsPanel: View {
                 Text(watchers.isEmpty ? "No agents watch this run. Human infra engineers handle restarts at human speed."
                                       : "Watched by \(watchers.map(\.name).joined(separator: ", ")).")
                     .font(.caption).foregroundStyle(.secondary)
-                Text("A hardware fault every \(minutes < 60 ? "\(Int(minutes.rounded())) minutes" : Fmt.days(minutes / 1_440)) at this size.")
+                Text("A hardware fault every \(minutes < 60 ? Fmt.plural(Int(minutes.rounded()), "minute") : Fmt.days(minutes / 1_440)) at this size.")
                     .font(.caption).foregroundStyle(.secondary)
                 if full - now > 0.15 {
                     Label("This run loses \(Fmt.pct(1 - now, decimals: 0)) of its time to failures. Full ops coverage would get it to \(Fmt.pct(full, decimals: 0)).",
@@ -1050,7 +1113,7 @@ private struct OpsPanel: View {
                         .font(.caption).foregroundStyle(.orange)
                 }
                 if let adv = Training.goodputAdvice(chips: chips, coverage: cov, running: true, state: s, bonuses: b), adv.blocked || run.stalledDays >= 7 {
-                    Text(run.stalledDays >= 7 ? "No progress in \(run.stalledDays) days. \(adv.headline)" : adv.headline)
+                    Text(run.stalledDays >= 7 ? "No progress in \(Fmt.plural(run.stalledDays, "day")). \(adv.headline)" : adv.headline)
                         .font(.caption).foregroundStyle(.red)
                     ForEach(adv.fixes, id: \.self) { fix in
                         Label(fix, systemImage: "wrench.and.screwdriver").font(.caption).foregroundStyle(.secondary)
@@ -1162,6 +1225,7 @@ private struct OpsAssignSheet: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .disabled(chips > free)
+                    .help(chips > free ? "Not enough idle chips for \(Fmt.plural(need, "agent"))" : "Deploy an ops swarm dedicated to \(run.design.name)")
                     if chips > free {
                         Text("Not enough idle \(HardwareCatalog.get(accelID)?.name ?? "chips"). Pick other hardware, free some up or aim for less coverage.")
                             .font(.caption).foregroundStyle(.orange)
@@ -1207,6 +1271,7 @@ private struct StageTimeline: View {
                     Meter(value: progress, tint: StageColors.color(st.name), height: 6)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .help("\(st.name): \(Fmt.pct(progress.isFinite ? progress : 0, decimals: 0)) complete")
             }
         }
         .padding(10)
@@ -1298,7 +1363,7 @@ struct ProjectionChart: View, Equatable {
                         .foregroundStyle(.purple)
                         .interpolationMethod(.monotone)
                     PointMark(x: .value("Progress", cp.fraction * 100), y: .value("Projected", cp.projected))
-                        .foregroundStyle(cp.forkedModelID != nil ? .green : .purple)
+                        .foregroundStyle(cp.forkedModelID != nil ? Color.green : Color.purple)
                         .symbolSize(24)
                 }
             }
@@ -1325,8 +1390,8 @@ private struct GradNormChart: View, Equatable {
     }
     var body: some View {
         Chart(Array(points.suffix(120).enumerated()), id: \.offset) { _, p in
-            LineMark(x: .value("t", p.tokensT), y: .value("‖g‖", min(p.gnorm, 4)))
-                .foregroundStyle(p.spike ? .red : .gray)
+            LineMark(x: .value("t", p.tokensT), y: .value("‖g‖", p.gnorm.isFinite ? min(p.gnorm, 4) : 0))
+                .foregroundStyle(p.spike ? Color.red : Color.gray)
         }
         .chartXAxis(.hidden)
         .chartYAxis { AxisMarks(values: .automatic(desiredCount: 2)) }   // 3.4: a scale, so a spike reads as a spike
@@ -1394,7 +1459,7 @@ struct LossChart: View, Equatable {
         if last.pred > 0 { parts.append("forecast \(Fmt.trim(last.pred, 3))") }
         if let v = validation.last { parts.append("held-out \(Fmt.trim(v.l, 3))") }
         let spikes = points.filter(\.spike).count
-        if spikes > 0 { parts.append("\(spikes) loss spike\(spikes == 1 ? "" : "s")") }
+        if spikes > 0 { parts.append(Fmt.plural(spikes, "loss spike")) }
         return parts.joined(separator: ", ")
     }
 }
@@ -1414,7 +1479,7 @@ struct EvalChart: View, Equatable {
                     .foregroundStyle(.purple)
                     .interpolationMethod(.monotone)
                 PointMark(x: .value("Progress", cp.fraction * 100), y: .value("Index", cp.index))
-                    .foregroundStyle(cp.forkedModelID != nil ? .green : .purple)
+                    .foregroundStyle(cp.forkedModelID != nil ? Color.green : Color.purple)
             }
             .chartXScale(domain: 0...100)
             .chartXAxisLabel("% of pre-training")
@@ -1427,15 +1492,18 @@ private struct CheckpointCard: View {
     let cp: TrainCheckpoint
     let runID: UUID
     let canRollback: Bool
+    var isPostTraining = false
+    @State private var confirmRollback = false
 
     var body: some View {
+        let pct = Int((cp.fraction * 100).rounded())
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("\(Int(cp.fraction * 100))%").font(.title3.weight(.bold).monospacedDigit())
+                Text("\(pct)%").font(.title3.weight(.bold).monospacedDigit())
                 Spacer()
                 if cp.forkedModelID != nil { Pill(text: "Forked", color: .green, symbol: "arrow.triangle.branch") }
             }
-            Text("\(Fmt.tokens(cp.tokensT)) tokens · loss \(String(format: "%.3f", cp.loss))").font(.caption).foregroundStyle(.secondary)
+            Text("\(Fmt.tokens(cp.tokensT)) tokens · loss \(cp.loss.isFinite ? String(format: "%.3f", cp.loss) : "—")").font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 4) {
                 Image(systemName: "checklist").font(.caption2).foregroundStyle(.purple)
                 Text("Base eval \(Fmt.score(cp.index))").font(.caption.weight(.semibold))
@@ -1447,10 +1515,12 @@ private struct CheckpointCard: View {
             HStack(spacing: 6) {
                 Button("Fork") { store.act("Preview model created") { $0.forkCheckpoint(runID, checkpoint: cp.id) } }
                     .disabled(cp.forkedModelID != nil)
-                    .help("Ship this checkpoint as a preview model")
-                Button("Roll back") { store.act("Rolled back") { $0.rollbackRun(runID, checkpoint: cp.id) } }
+                    .help(cp.forkedModelID != nil ? "Already forked as a preview model" : "Create an unreleased preview model from this \(pct)% checkpoint while training keeps running")
+                Button("Roll back") { confirmRollback = true }
                     .disabled(!canRollback)
-                    .help("Throw away everything after this checkpoint")
+                    .help(!canRollback ? "Completed or cancelled runs can't be rolled back"
+                          : (isPostTraining ? "Discard post-training progress and rewind to \(pct)% (\(Fmt.tokens(cp.tokensT)) tokens)"
+                                            : "Rewind the run to \(pct)% (\(Fmt.tokens(cp.tokensT)) tokens) and discard everything after it"))
             }
             .controlSize(.small)
         }
@@ -1458,6 +1528,16 @@ private struct CheckpointCard: View {
         .frame(width: 170, alignment: .leading)
         .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(cp.forkedModelID != nil ? Color.green.opacity(0.5) : .clear))
+        .confirmationDialog("Roll back to the \(pct)% checkpoint?", isPresented: $confirmRollback, titleVisibility: .visible) {
+            Button("Roll back to \(pct)%", role: .destructive) {
+                store.act("Rolled back to \(pct)%") { $0.rollbackRun(runID, checkpoint: cp.id) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(isPostTraining
+                 ? "This discards current post-training progress and rewinds the run to \(Fmt.tokens(cp.tokensT)) tokens (saved \(cp.date.gameShort))."
+                 : "Everything trained after \(Fmt.tokens(cp.tokensT)) tokens (saved \(cp.date.gameShort)) will be discarded.")
+        }
     }
 }
 
@@ -1563,7 +1643,7 @@ struct ClusterHeatmap: View {
                 let i = r * layout.cols + c
                 selected = (c >= 0 && c < layout.cols && r >= 0 && i >= 0 && i < cells && selected != i) ? i : nil
             }
-            .accessibilityLabel("Cluster map: \(cells) cells of \(Fmt.int(chipsPerCell)) chips, \(recentFaults) with faults in the last week, MFU \(Int(mfu * 100))%")
+            .accessibilityLabel("Cluster map: \(Fmt.plural(cells, "cell")) of \(Fmt.plural(chipsPerCell, "chip")), \(recentFaults) with faults in the last week, MFU \(Int((mfu * 100).rounded()))%")
             if let i = selected, i < st.count {
                 Text(cellDetail(i, st[i]))
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
@@ -1576,10 +1656,11 @@ struct ClusterHeatmap: View {
         if cell.faults == 0 {
             t += "no faults in 14 days"
         } else {
-            t += "\(cell.faults) fault\(cell.faults == 1 ? "" : "s") in 14 days, the last "
-            t += cell.lastFault == 0 ? "today" : "\(cell.lastFault ?? 0) days ago"
+            let lastAgo = cell.lastFault ?? 0
+            t += "\(Fmt.plural(cell.faults, "fault")) in 14 days, the last "
+            t += lastAgo == 0 ? "today" : "\(Fmt.plural(lastAgo, "day")) ago"
         }
-        if cell.quarantined > 0 { t += " · \(cell.quarantined) corrupt node\(cell.quarantined == 1 ? "" : "s") quarantined" }
+        if cell.quarantined > 0 { t += " · \(Fmt.plural(cell.quarantined, "corrupt node")) quarantined" }
         t += cell.watched ? " · watched by ops agents" : " · not watched"
         return t
     }
@@ -1629,6 +1710,6 @@ struct ThroughputChart: View, Equatable {
         let useful = d.peak > 0 ? d.useful / d.peak : 0
         let stalled = days.filter { $0.spike || $0.useful == 0 }.count
         return "today \(Fmt.pct(useful, decimals: 0)) of peak against \(Fmt.pct(d.mfu * d.goodput, decimals: 0)) expected"
-            + (stalled > 0 ? ", \(stalled) day\(stalled == 1 ? "" : "s") with a spike or a stall" : "")
+            + (stalled > 0 ? ", \(Fmt.plural(stalled, "day")) with a spike or a stall" : "")
     }
 }

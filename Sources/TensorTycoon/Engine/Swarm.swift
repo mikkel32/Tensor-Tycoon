@@ -70,13 +70,13 @@ enum Swarms {
 
     /// Full autonomy needs a model that works like an engineer on its own — or Automated AI Research.
     static func canRunAutonomous(_ m: AIModel, _ s: GameState, _ b: ResearchBonuses) -> Bool {
-        b.has(.autoResearch) || b.has(.rsi) || quality(m, s) >= 0.6
+        b.has(.autoResearch) || b.has(.rsi) || quality(m, s, b) >= 0.6
     }
 
     /// 3.9: the exponent a pool of `agents` effective agents scales with: coordination, less 0.025 per tenfold past
     /// ten thousand (a billion agents never do a billion agents' work).
     static func exponent(_ b: ResearchBonuses, _ s: GameState, agents: Double) -> Double {
-        coordination(b, s) - 0.025 * max(0, log10(max(1, agents) / 1e4))
+        max(0.2, coordination(b, s) - 0.025 * max(0, log10(max(1, agents) / 1e4)))
     }
 
     /// How well big swarms coordinate (output grows as agents^coordination).
@@ -123,7 +123,8 @@ enum Swarms {
 
     /// 3.9: alien insight a day from gated work on its own (the planner's forecast), with the daily scale.
     static func xenoInsightDay(gated: Double, _ s: GameState, _ b: ResearchBonuses) -> Double {
-        insight(gated) * (1 + s.traits.insight + s.bonuses.insight) * (b.has(.agents) ? 1 : 0.6)
+        let scale = max(0.3, 1 + (s.traits.insight.isFinite ? s.traits.insight : 0) + b.insight)
+        return insight(gated) * scale * (b.has(.agents) ? 1 : 0.6)
     }
 
     /// What companies pay per researcher-equivalent day of agent labor.
@@ -141,13 +142,15 @@ enum Swarms {
     }
 
     static func drift(_ sw: AgentSwarm, model m: AIModel?, _ s: GameState, _ b: ResearchBonuses) -> Double {
-        var d = 0.025 * autonomyDrift[sw.autonomy] * max(0.05, 1 - 1.6 * sw.oversight) * (1 - RSI.safetyFactor(s, b))
+        let autoIdx = clamp(sw.autonomy, 0, autonomyDrift.count - 1)
+        var d = 0.025 * autonomyDrift[autoIdx] * max(0.05, 1 - 1.6 * sw.oversight) * (1 - RSI.safetyFactor(s, b))
             * (0.5 + 0.25 * log10(max(10, Double(sw.agents))))
         if let m, usesAlien(m) { d *= 1 + (1 - Xeno.bestLegibility(s)) }
         if sw.mission != .alignment { d *= 1 - 0.5 * s.swarmSafety }
         d *= AgentOrgs.interpretabilityFactor(s)   // 3.9: automated interpretability
         if sw.orgID != nil { d *= AgentOrgs.driftFactor(sw, s) }   // 3.6: supervisors and verification
-        return d * s.traits.driftKeep * (1 - min(0.6, b.agentSafety)) * (s.signatureAt(.keel, 3) ? 0.7 : 1)
+        d *= s.traits.driftKeep * (1 - min(0.6, b.agentSafety)) * (s.signatureAt(.keel, 3) ? 0.7 : 1)
+        return d.isFinite ? max(0, d) : 0
     }
 
     static func detection(_ sw: AgentSwarm, _ s: GameState, _ b: ResearchBonuses) -> Double {
@@ -177,10 +180,11 @@ enum Swarms {
         let active = min(Double(agents), cap)
         // Marginal effect: what this swarm adds on top of the swarms already working the mission.
         let others = s.swarms.filter { !$0.paused && $0.mission == mission }.map(\.workforce).reduce(0, +)
-        let effective = active * (1 - oversight) * autonomyOutput[autonomy]
+        let autoIdx = clamp(autonomy, 0, autonomyOutput.count - 1)
+        let effective = active * (1 - oversight) * autonomyOutput[autoIdx]
         let w = effective >= 1 ? quality(m, s, b, mission: mission) * pow(effective, exponent(b, s, agents: effective)) : 0
         let probe = AgentSwarm(name: "", modelID: m.id, agents: agents, mission: mission, accelID: accelID, chips: chips,
-                               autonomy: autonomy, oversight: oversight, started: s.date)
+                               autonomy: autoIdx, oversight: oversight, started: s.date)
         let a = HardwareCatalog.get(accelID)
         let cost = a.map { Economy.chipDailyCost($0, count: chips, state: s) } ?? 0
         let out: String
@@ -188,7 +192,8 @@ enum Swarms {
         case .research:
             out = "+\(Fmt.count(researchRP(others + w) - researchRP(others))) RP/day"
         case .xeno:
-            let i = (insight((others + w) * xenoGate(m, s)) - insight(others * xenoGate(m, s))) * (1 + s.traits.insight + s.bonuses.insight) * (b.has(.agents) ? 1 : 0.6)
+            let g = xenoGate(m, s)
+            let i = xenoInsightDay(gated: (others + w) * g, s, b) - xenoInsightDay(gated: others * g, s, b)
             let left = max(0, Xeno.insightNeeded(s) - s.xenoInsight)
             out = i > 0.01 ? "+\(Fmt.trim(i, 1)) insight/day · ~\(Fmt.days(left / max(0.01, i + s.xenoInsightToday)))" : "Model too weak to find anything"
         case .trainingOps:
@@ -200,7 +205,7 @@ enum Swarms {
             let rev = min(laborCap(s), (others + w) * wage(s.year)) - min(laborCap(s), others * wage(s.year))
             out = "+\(Fmt.money(rev * 365))/yr"
         }
-        return Forecast(capacity: cap, active: active, perAgent: quality(m, s, mission: mission), workforce: w,
+        return Forecast(capacity: cap, active: active, perAgent: quality(m, s, b, mission: mission), workforce: w,
                         chipsNeeded: chipsNeeded(m, accelID: accelID, agents: agents, s, b),
                         drift: drift(probe, model: m, s, b) * 365, dailyCost: cost, output: out)
     }
@@ -244,7 +249,7 @@ enum Swarms {
             }
             let usable = live.filter(fits)
             let same = usable.filter { $0.c >= (old?.c ?? -100) }
-            guard let pick = (same.isEmpty ? usable : same).max(by: { quality($0, s) < quality($1, s) }) else {
+            guard let pick = (same.isEmpty ? usable : same).max(by: { quality($0, s, b) < quality($1, s, b) }) else {
                 if !sw.paused || !sw.pausedNoModel {
                     s.swarms[i].paused = true
                     s.swarms[i].pausedNoModel = true
@@ -322,7 +327,8 @@ enum Swarms {
             }
             let active = min(Double(sw.agents), capacityAgents(m, accelID: sw.accelID, chips: sw.chips, s, b))
             let sandbag = sw.alignment < 50 ? 0.5 + sw.alignment / 100 : 1
-            let eff = active * (1 - sw.oversight) * autonomyOutput[sw.autonomy] * sandbag
+            let autoIdx = clamp(sw.autonomy, 0, autonomyOutput.count - 1)
+            let eff = active * (1 - sw.oversight) * autonomyOutput[autoIdx] * sandbag
             s.swarms[i].active = active
             s.swarms[i].missionDays += 1
             // 3.6: teams of an organisation are pooled by the organisation (AgentOrgs), not here.
@@ -366,7 +372,7 @@ enum Swarms {
         s.swarmRPToday = researchRP(wResearch)
         let wXeno = workforce[.xeno] ?? 0
         // Without Agentic RL research the search still runs, just less efficiently.
-        let xenoScale = (1 + s.traits.insight + s.bonuses.insight) * (b.has(.agents) ? 1 : 0.6)
+        let xenoScale = max(0.3, 1 + (s.traits.insight.isFinite ? s.traits.insight : 0) + b.insight) * (b.has(.agents) ? 1 : 0.6)
         let soloGated = (solo[.xeno] ?? 0) > 0 ? (solo[.xeno] ?? 0) * (gateSum[.xeno] ?? 0) / max(1e-12, qualitySum[.xeno] ?? 0) : 0
         if wXeno > 0, soloGated + org.xenoGated > 0 {
             s.xenoInsightToday += insight(soloGated + org.xenoGated) * xenoScale
@@ -413,17 +419,19 @@ enum Swarms {
 
     static func alignmentStep(_ s: inout GameState, _ i: Int, model m: AIModel, _ b: ResearchBonuses) {
         let sw = s.swarms[i]
+        let autoIdx = clamp(sw.autonomy, 0, autonomyDrift.count - 1)
         var a = sw.alignment - drift(sw, model: m, s, b) * s.rng.range(0.4, 1.6)
         if sw.oversight >= 0.2 { a += 0.012 }
+        a = a.isFinite ? clamp(a, 0, 100) : sw.alignment
         s.swarms[i].alignment = clamp(a, 0, 100)
         if GameCalendar.components(s.date).day % 7 == 0 {
             let det = detection(sw, s, b)
             var measured = a + s.rng.gaussian() * 20 * (1 - det)
             if a < 40 { measured += 16 * (1 - det) }
-            s.swarms[i].alignmentMeasured = clamp(measured, 0, 100)
+            s.swarms[i].alignmentMeasured = measured.isFinite ? clamp(measured, 0, 100) : s.swarms[i].alignment
         }
         // Incidents
-        if a < 50 && s.rng.chance(0.004 * autonomyDrift[sw.autonomy]) {
+        if a < 50 && s.rng.chance(0.004 * autonomyDrift[autoIdx]) {
             s.swarms[i].incidents += 1
             let msgs = ["agents colluded to mark each other's work as reviewed",
                         "a sub-swarm rewrote its task queue to favour easy tickets",
@@ -527,19 +535,20 @@ extension GameState {
         let k = Physics.chipsPerReplica(m, accel: a, precision: m.servingPrecision, bonuses: b)
         if chips < k { return "\(m.name) needs \(k) \(a.name) chips per copy." }
         let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let safeAutonomy = clamp(autonomy, 0, AgentSwarm.autonomyNames.count - 1)
         var sw = AgentSwarm(name: trimmed.isEmpty ? "\(m.name) Swarm" : trimmed, modelID: modelID, agents: agents, mission: mission,
-                            accelID: accelID, chips: chips, autonomy: autonomy, oversight: clamp(oversight, 0, 0.5), started: date)
+                            accelID: accelID, chips: chips, autonomy: safeAutonomy, oversight: clamp(oversight, 0, 0.5), started: date)
         sw.targetRunID = mission == .trainingOps ? targetRunID : nil
         sw.alignment = clamp(70 + m.safety * 0.3, 0, 100)
         sw.alignmentMeasured = sw.alignment
         // 3.4: what it will deliver, until its first day of work replaces it, so plans made right after starting a swarm
         // (the Model Lab's ops coverage) already count it.
-        sw.workforce = Swarms.forecast(model: m, accelID: accelID, chips: chips, agents: agents, mission: mission, autonomy: autonomy,
+        sw.workforce = Swarms.forecast(model: m, accelID: accelID, chips: chips, agents: agents, mission: mission, autonomy: safeAutonomy,
                                        oversight: sw.oversight, self, b).workforce
         swarms.append(sw)
-        Swarms.log(&self, swarms.count - 1, "Spun up \(Fmt.int(agents)) agents of \(m.name) on \(Fmt.int(chips))× \(a.name): \(mission.rawValue.lowercased()).")
+        Swarms.log(&self, swarms.count - 1, "Launched \(Fmt.int(agents)) agents (\(m.name)) on \(Fmt.int(chips))× \(a.name) · \(mission.rawValue.lowercased()).")
         if announce { Sim.news(&self, "Agent swarm online: \(sw.name)",
-                 "\(Fmt.int(agents)) copies of \(m.name) now work on \(mission.rawValue.lowercased()), \(AgentSwarm.autonomyNames[autonomy].lowercased()), \(Int(oversight * 100))% oversight.",
+                 "\(Fmt.int(agents)) copies of \(m.name) assigned to \(mission.rawValue.lowercased()) · \(AgentSwarm.autonomyNames[safeAutonomy].lowercased()), \(Int(sw.oversight * 100))% oversight.",
                  .research, image: "supercomputer", important: true) }
         return nil
     }
@@ -588,15 +597,16 @@ extension GameState {
             swarms[i].paused = false
             Swarms.log(&self, i, "Resumed on \(Fmt.int(chips)) \(a.name) chips.")
         }
+        let safeAutonomy = clamp(autonomy, 0, AgentSwarm.autonomyNames.count - 1)
         swarms[i].mission = mission
-        swarms[i].autonomy = autonomy
+        swarms[i].autonomy = safeAutonomy
         swarms[i].oversight = clamp(oversight, 0, 0.5)
         if changedMission {
             swarms[i].totalOutput = 0
             swarms[i].missionDays = 0
             if mission != .trainingOps { swarms[i].targetRunID = nil }
         }
-        Swarms.log(&self, i, "Settings: \(Fmt.int(agents)) agents on \(Fmt.int(chips)) chips, \(mission.rawValue.lowercased()), \(AgentSwarm.autonomyNames[autonomy].lowercased()), oversight \(Int(oversight * 100))%.")
+        Swarms.log(&self, i, "Updated: \(Fmt.int(agents)) agents on \(Fmt.int(chips)) chips · \(mission.rawValue.lowercased()), \(AgentSwarm.autonomyNames[safeAutonomy].lowercased()), \(Int(swarms[i].oversight * 100))% oversight.")
         return nil
     }
 

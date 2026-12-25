@@ -32,10 +32,57 @@ struct TeamView: View {
                         Text("Rent \(Fmt.money(office.monthly + HQ.satelliteRent(s)))/mo · payroll \(Fmt.money(Economy.payrollYear(s) / 12))/mo").font(.caption).foregroundStyle(.secondary)
                         HQSummaryLine(state: s)   // 3.5: headquarters
                         if let next {
-                            Button("Move to \(next.name) (\(next.capacity) seats, \(Fmt.money(next.monthly))/mo · fit-out \(Fmt.money(next.monthly * 3)))") {   // 3.9: the fit-out up front
+                            let fitout = next.monthly * 3
+                            let canAfford = s.cash >= fitout
+                            Button("Move to \(next.name) (\(next.capacity) seats, \(Fmt.money(next.monthly))/mo · fit-out \(Fmt.money(fitout)))") {   // 3.9: the fit-out up front
                                 store.act("Moved offices") { $0.upgradeOffice() }
                             }
                             .font(.caption)
+                            .disabled(!canAfford)
+                            .help(canAfford
+                                  ? "Upgrades headquarters seating from \(office.capacity) to \(next.capacity) staff (separate from compute power). Fit-out: \(Fmt.money(fitout))."
+                                  : "Fit-out costs \(Fmt.money(fitout)); need \(Fmt.money(fitout - s.cash)) more cash.")
+                        } else {
+                            Text("Largest headquarters campus unlocked.")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        if let garage = s.sites.first(where: { $0.kind == .garage }) {
+                            Divider().padding(.vertical, 2)
+                            if s.garagePowerKW < 16 && garage.capacityKW < 16 {
+                                let haveKW = Int(max(4, garage.capacityKW))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "powerplug.fill").font(.caption).foregroundStyle(.orange)
+                                        Text("Garage power: \(haveKW) → 16 kW").font(.caption.weight(.semibold))
+                                        Spacer(minLength: 4)
+                                        Button("Progression") { store.open(.progression) }
+                                            .buttonStyle(.link)
+                                            .font(.caption2)
+                                    }
+                                    Text("Office moves add seats only — upgrade the garage's 240 V subpanel ($45K) for more starter GPUs.")
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Button("Upgrade Garage · $45K") {
+                                        store.act("Garage upgraded to 16 kW") { $0.upgradeGaragePower() }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .tint(.orange)
+                                    .disabled(s.cash < 45_000)
+                                    .help(s.cash >= 45_000
+                                          ? "Install a dedicated 240 V subpanel ($45K capex) to raise garage power from \(haveKW) kW to 16 kW."
+                                          : "Upgrading the garage circuit costs $45K; need \(Fmt.money(45_000 - s.cash)) more cash.")
+                                }
+                            } else {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(Theme.good)
+                                    Text("Garage circuit: 16 kW upgraded").font(.caption2).foregroundStyle(.secondary)
+                                    Spacer(minLength: 4)
+                                    Button("Datacenters") { store.open(.datacenters) }
+                                        .buttonStyle(.link)
+                                        .font(.caption2)
+                                }
+                            }
                         }
                     }
                     .padding(12)
@@ -113,7 +160,7 @@ struct TeamView: View {
                 }
                 if !s.employees.isEmpty {
                     let n = s.employees.filter { roleFilter == nil || $0.role == roleFilter }.count
-                    Button(roleFilter.map { "Let all \(n) \($0.title.lowercased())\(n == 1 ? "" : "s") go…" } ?? "Let everyone go…", role: .destructive) { firingAll = true }
+                    Button(roleFilter.map { "Let all \(roleCountLabel($0, n)) go…" } ?? "Let everyone go…", role: .destructive) { firingAll = true }
                         .disabled(n == 0)
                         .help("Lay off \(roleFilter == nil ? "the whole team" : "everyone shown") at once: three months' salary each in severance.")
                 }
@@ -137,9 +184,9 @@ struct TeamView: View {
                                 if let t = e.talent {
                                     Label(t.title, systemImage: t.symbol)
                                         .font(.caption)
-                                        .foregroundStyle(t == .diva ? .orange : (t == .loyal ? .green : .purple))
+                                        .foregroundStyle(t == .diva ? Color.orange : (t == .loyal ? Color.green : Color.purple))
                                         .lineLimit(1)
-                                        .help("\(t.short) — \(t.detail)")
+                                        .help(t == .diva ? "\(t.short) — \(t.detail) (−2.5 morale/mo to same-role peers)" : "\(t.short) — \(t.detail)")
                                 }
                                 if promotable {
                                     Button {
@@ -151,7 +198,9 @@ struct TeamView: View {
                                     .buttonStyle(.borderless)
                                     .tint(.accentColor)
                                     .fixedSize()
-                                    .help(e.talent != nil ? "Promote veteran into a new trait (+3 skill, +20% salary, +15 morale)." : "Promote veteran into a chosen trait (+3 skill, +20% salary, +15 morale).")
+                                    .help(e.talent == .diva
+                                          ? "Promote veteran to replace Brilliant Diva and stop −2.5 morale/mo peer drain (+3 skill, +20% salary, +15 morale)."
+                                          : (e.talent != nil ? "Promote veteran into a new trait (+3 skill, +20% salary, +15 morale)." : "Promote veteran into a chosen trait (+3 skill, +20% salary, +15 morale)."))
                                 } else if e.talent == nil {
                                     Text("—").foregroundStyle(.tertiary)
                                 }
@@ -162,7 +211,7 @@ struct TeamView: View {
                         TableColumn("Salary") { e in Text(Fmt.money(e.salary)).monospacedDigit() }.width(80)
                         TableColumn("vs market") { e in   // 3.9: the yardstick morale uses
                             let r = e.salary / max(1, People.marketSalary(s, e))
-                            Text(Fmt.pct(r, decimals: 0)).monospacedDigit().foregroundStyle(r < 0.85 ? Theme.bad : (r < 0.95 ? Theme.warning : .secondary))
+                            Text(Fmt.pct(r, decimals: 0)).monospacedDigit().foregroundStyle(r < 0.85 ? Theme.bad : (r < 0.95 ? Theme.warning : Color.secondary))
                                 .help("Market rate for this role, skill and office: \(Fmt.money(People.marketSalary(s, e)))/yr.")
                         }
                         .width(70)
@@ -211,7 +260,21 @@ struct TeamView: View {
 
     private func layoffTitle(_ s: GameState) -> String {
         let n = s.employees.filter { roleFilter == nil || $0.role == roleFilter }.count
-        return roleFilter.map { "Let all \(n) \($0.title.lowercased())\(n == 1 ? "" : "s") go?" } ?? "Let all \(n) staff go?"
+        return roleFilter.map { "Let \(n == 1 ? "" : "all ")\(roleCountLabel($0, n)) go?" } ?? "Let all \(n) staff go?"
+    }
+
+    private func roleCountLabel(_ role: Role, _ count: Int) -> String {
+        if count == 1 { return "1 \(role.title.lowercased())" }
+        let plural: String = switch role {
+        case .researcher: "researchers"
+        case .mlEngineer: "ML engineers"
+        case .infra: "infra engineers"
+        case .data: "data engineers"
+        case .sales: "sales & BD staff"
+        case .safety: "safety researchers"
+        case .chipDesigner: "chip designers"
+        }
+        return "\(count) \(plural)"
     }
 }
 
@@ -243,26 +306,41 @@ private struct CandidateCard: View {
             }
             Text(c.bio).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
             if let t = c.talent {
-                HStack(spacing: 5) {
+                HStack(alignment: .top, spacing: 5) {
                     Image(systemName: t.symbol)
-                    Text("\(t.title) (\(t.short)): \(t.detail)")
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(t.title) · \(t.short)")
+                            .font(.caption.weight(.semibold))
+                        Text(t == .diva ? "\(t.detail) (−2.5 morale/mo to same-role peers)" : t.detail)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(t == .diva ? .orange : (t == .loyal ? .green : .purple))
-                .lineLimit(2)
+                .foregroundStyle(t == .diva ? Color.orange : (t == .loyal ? Color.green : Color.purple))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background((t == .diva ? Color.orange : (t == .loyal ? Color.green : Color.purple)).opacity(0.08), in: .rect(cornerRadius: Theme.Radius.chip))
+                .help(t == .diva ? "\(t.title): \(t.detail) Drains −2.5 morale/mo from colleagues in the same role. Can be replaced via veteran promotion." : "\(t.title): \(t.detail)")
             }
+            Spacer(minLength: 0)
             HStack {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("\(Fmt.money(c.salary))/yr").font(.callout.weight(.semibold).monospacedDigit())
                     Text((c.equity > 0.001 ? "+ \(Fmt.trim(c.equity, 2))% equity · " : "") + (c.salary > market * 1.1 ? "above market" : (c.salary < market * 0.9 ? "below market" : "market rate"))
                          + " · \(Fmt.money(c.salary * 0.15)) signing").font(.caption2).foregroundStyle(.secondary)
                 }
+                .help("Local market rate for a skill-\(Int(c.skill)) \(c.role.title.lowercased()): \(Fmt.money(market))/yr. Signing bonus: \(Fmt.money(c.salary * 0.15)).")
                 Spacer()
                 Button("Hire") { store.act("Welcome aboard, \(c.name.split(separator: " ").first ?? "")!") { $0.hire(c.id) } }
                     .buttonStyle(.borderedProminent)
+                    .help("Hire \(c.name) for \(Fmt.money(c.salary))/yr plus \(Fmt.money(c.salary * 0.15)) signing bonus.")
             }
         }
         .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(.background.secondary, in: .rect(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(c.star ? Color.yellow.opacity(0.6) : .clear, lineWidth: 1.5))
     }
@@ -293,12 +371,26 @@ private struct PromotionSheet: View {
                     if let current = e.talent {
                         Label("Replaces current trait: \(current.title) (\(current.short))", systemImage: current.symbol)
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(current == .diva ? .orange : .secondary)
+                            .foregroundStyle(current == .diva ? Color.orange : Color.secondary)
                     }
                 }
                 Spacer()
                 Button("Cancel", action: onDismiss)
                     .keyboardShortcut(.cancelAction)
+            }
+
+            if e.talent == .diva {
+                HStack(spacing: 8) {
+                    Image(systemName: "heart.circle.fill").foregroundStyle(Theme.good)
+                    Text("Replacing Brilliant Diva removes the −2.5 morale/month drain on every other \(e.role.title.lowercased()).")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.good.opacity(0.10), in: .rect(cornerRadius: Theme.Radius.control))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(Theme.good.opacity(0.35), lineWidth: 1))
             }
 
             Divider()
@@ -308,26 +400,34 @@ private struct PromotionSheet: View {
             VStack(spacing: 8) {
                 ForEach(choices) { t in
                     let isCurrent = e.talent == t
+                    let clearsDiva = e.talent == .diva && t != .diva
+                    let traitColor: Color = t == .loyal ? .green : (t == .diva ? .orange : .purple)
                     Button {
-                        let ok = store.act("Promoted \(e.name)") { $0.promote(e.id, to: t) }
+                        let ok = store.act(clearsDiva ? "Promoted \(e.name) — peer morale drain removed!" : "Promoted \(e.name)") { $0.promote(e.id, to: t) }
                         if ok { onDismiss() }
                     } label: {
                         HStack(alignment: .center, spacing: 12) {
                             Image(systemName: t.symbol)
                                 .font(.title3)
-                                .foregroundStyle(t == .loyal ? .green : (t == .diva ? .orange : .purple))
+                                .foregroundStyle(traitColor)
                                 .frame(width: 30, height: 30)
-                                .background((t == .loyal ? Color.green : (t == .diva ? Color.orange : Color.purple)).opacity(0.12), in: .rect(cornerRadius: Theme.Radius.chip))
+                                .background(traitColor.opacity(0.12), in: .rect(cornerRadius: Theme.Radius.chip))
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
                                     Text(t.title).font(.callout.weight(.semibold))
-                                    Pill(text: t.short, color: t == .loyal ? .green : .purple)
+                                    Pill(text: t.short, color: t == .loyal ? .green : (t == .diva ? .orange : .purple))
                                     Pill(text: "×\(Fmt.trim(t.multiplier, 2))", color: .secondary)
                                     if isCurrent {
                                         Pill("Current", tone: .info)
+                                    } else if clearsDiva {
+                                        Pill(text: "Clears peer drain", color: Theme.good, symbol: "checkmark.circle.fill")
+                                    }
+                                    if t == .diva {
+                                        Pill(text: "Drains peers", color: .orange, symbol: "exclamationmark.triangle.fill")
                                     }
                                 }
-                                Text(t.detail).font(.caption).foregroundStyle(.secondary)
+                                Text(t == .diva ? "\(t.detail) (−2.5 morale/mo per same-role colleague.)" : t.detail)
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
                             Image(systemName: "chevron.right")
@@ -336,15 +436,19 @@ private struct PromotionSheet: View {
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
-                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(isCurrent ? Color.blue.opacity(0.4) : Theme.hairline, lineWidth: 1))
+                        .background(clearsDiva ? Theme.good.opacity(0.05) : Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(isCurrent ? Color.blue.opacity(0.45) : (clearsDiva ? Theme.good.opacity(0.3) : Theme.hairline), lineWidth: 1))
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .help(clearsDiva
+                          ? "Promote to \(t.title): stops Brilliant Diva peer drain and boosts skill +3, salary +20%, morale +15."
+                          : "Promote to \(t.title): \(t.detail)")
+                    .accessibilityLabel("Promote \(e.name) to \(t.title). \(t.short)\(clearsDiva ? ". Removes peer morale drain" : "")")
                 }
             }
         }
         .padding(20)
-        .frame(width: 540)
+        .frame(minWidth: 480, idealWidth: 560)
     }
 }

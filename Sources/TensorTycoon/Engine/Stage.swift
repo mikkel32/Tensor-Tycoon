@@ -21,10 +21,10 @@ enum Stage {
 
     /// The model a launch event would put on stage today: your best unreleased model, else one released since booking.
     static func showModel(_ s: GameState, _ e: StageEvent) -> (model: AIModel, release: Bool)? {
-        if e.kind == .devDay { return s.releasedModels.filter(\.api).max { $0.index < $1.index }.map { ($0, false) } }
+        if e.kind == .devDay { return s.releasedModels.filter(\.api).max { ($0.index, $0.id.uuidString) < ($1.index, $1.id.uuidString) }.map { ($0, false) } }
         if let id = e.modelID, let m = s.models.first(where: { $0.id == id && $0.released && !$0.retired }) { return (m, false) }
-        if let m = s.models.filter({ !$0.released && !$0.retired }).max(by: { $0.index < $1.index }) { return (m, true) }
-        if let m = s.releasedModels.filter({ ($0.releaseDate.map { GameCalendar.daysBetween($0, s.date) } ?? 999) <= 21 }).max(by: { $0.index < $1.index }) { return (m, false) }
+        if let m = s.models.filter({ !$0.released && !$0.retired }).max(by: { ($0.index, $0.id.uuidString) < ($1.index, $1.id.uuidString) }) { return (m, true) }
+        if let m = s.releasedModels.filter({ ($0.releaseDate.map { GameCalendar.daysBetween($0, s.date) } ?? 999) <= 21 }).max(by: { ($0.index, $0.id.uuidString) < ($1.index, $1.id.uuidString) }) { return (m, false) }
         return nil
     }
 
@@ -120,6 +120,7 @@ enum Stage {
         if e.postponed >= 2 { return "You've postponed twice already. Hold it or cancel it." }
         s.hype.event?.date = GameCalendar.addDays(e.date, days)
         s.hype.event?.postponed += 1
+        s.decisions.removeAll { $0.kind == Hype.noShowKind }
         Hype.add(&s, -6, "\(e.kind.title) postponed")
         if !quiet {
             Sim.news(&s, "Your \(e.kind.title.lowercased()) moves to \(GameCalendar.addDays(e.date, days).gameShort)", "\"We want it to be ready.\" The crowd shrugs; hype −6.", .company)
@@ -130,9 +131,16 @@ enum Stage {
     static func cancel(_ s: inout GameState) -> String? {
         guard let e = s.hype.event else { return "No show on the calendar." }
         s.hype.event = nil
+        s.decisions.removeAll { $0.kind == Hype.noShowKind }
         Hype.add(&s, -15, "\(e.kind.title) cancelled")
         if GameCalendar.daysBetween(s.date, e.date) <= 14 { Fun.brand(&s, -1) }
         Sim.news(&s, "You cancel your \(e.kind.title.lowercased())", "The booking (\(Fmt.money(e.cost))) is gone, and so is some goodwill: hype −15.", .company, good: false)
+        // If a released model was holding its day-one hype for this stage, spend it now rather than orphaning the launch record.
+        if let id = e.modelID, let m = s.models.first(where: { $0.id == id && $0.released && !$0.retired }) {
+            let rank = Leaderboard.rank(of: m.id, in: s)
+            let prev = s.releasedModels.filter { $0.id != m.id }.map(\.index).max()
+            Hype.spend(&s, m, rank: rank, previousBest: prev)
+        }
         return nil
     }
 
@@ -198,12 +206,29 @@ enum Stage {
             case .benchmarks:
                 if let m, !vision {
                     let a: Double = rank == 1 ? 16 : (rank <= 3 ? 10 : (rank <= 5 ? 3 : -6))
-                    let text = rank == 1 ? "The charts: \(m.name) is #1 on the Intelligence Index (\(Fmt.score(m.index))). The bar chart gets its own cheer."
-                        : (rank <= 5 ? "The charts: \(m.name) lands #\(rank) at \(Fmt.score(m.index)). Solid, and the slide says so in big letters."
-                                     : "The charts: #\(rank). Someone in the press row notices the y-axis doesn't start at zero. Chart crimes trend within minutes.")
+                    let text: String
+                    if rank == 1 {
+                        text = pick([
+                            "The charts: \(m.name) is #1 on the Intelligence Index (\(Fmt.score(m.index))). The bar chart gets its own cheer.",
+                            "Slide 12: \(m.name) tops the index at \(Fmt.score(m.index)). Half the press row screenshots it before the animation finishes.",
+                        ], "bench|top")
+                    } else if rank <= 5 {
+                        text = pick([
+                            "The charts: \(m.name) lands #\(rank) at \(Fmt.score(m.index)). Solid, and the slide says so in big letters.",
+                            "The charts: #\(rank) on the index (\(Fmt.score(m.index))). Honest axes, quiet nods from the analysts.",
+                        ], "bench|mid")
+                    } else {
+                        text = pick([
+                            "The charts: #\(rank). Someone in the press row notices the y-axis doesn't start at zero. Chart crimes trend within minutes.",
+                            "The charts: #\(rank) at \(Fmt.score(m.index)). The slide switches to a cherry-picked radar plot in record time.",
+                        ], "bench|low")
+                    }
                     beats.append(Beat(text: text, appeal: a, segment: seg))
                 } else {
-                    beats.append(Beat(text: "Charts of last year's results. Phones come out.", appeal: -4, segment: seg))
+                    beats.append(Beat(text: pick([
+                        "Charts of last year's results. Phones come out.",
+                        "A roadmap slide where every bar is labelled 'coming soon'. The room checks its email.",
+                    ], "bench|none"), appeal: -4, segment: seg))
                 }
             case .liveDemo, .agentDemo:
                 let agent = seg == .agentDemo
@@ -211,11 +236,13 @@ enum Stage {
                 let who = m?.name ?? "A prototype"
                 if r("demo|\(seg.rawValue)") < risk {
                     demo = "fail"
-                    beats.append(Beat(text: "Live \(agent ? "agent " : "")demo: \(who) \(pick(agent ? HypeCatalog.agentFails : HypeCatalog.demoFails, "fail|\(seg.rawValue)")). The clip is online before the next slide.",
+                    let failVerb = pick(agent ? HypeCatalog.agentFails : HypeCatalog.demoFails, "fail|\(seg.rawValue)")
+                    beats.append(Beat(text: "Live \(agent ? "agent " : "")demo: \(who) \(failVerb). \(pick(["The clip is online before the next slide.", "Silence long enough to hear the HVAC."], "failend|\(seg.rawValue)"))",
                                       appeal: agent ? -18 : -14, segment: seg))
                 } else {
                     if demo.isEmpty { demo = "ok" }
-                    beats.append(Beat(text: "Live \(agent ? "agent " : "")demo: \(who) \(pick(agent ? HypeCatalog.agentDemos : HypeCatalog.demos, "ok|\(seg.rawValue)")). First try. The room erupts.",
+                    let okVerb = pick(agent ? HypeCatalog.agentDemos : HypeCatalog.demos, "ok|\(seg.rawValue)")
+                    beats.append(Beat(text: "Live \(agent ? "agent " : "")demo: \(who) \(okVerb). \(pick(["First try. The room erupts.", "No cuts, no safety net — half the audience stands up."], "okend|\(seg.rawValue)"))",
                                       appeal: (agent ? 28 : 20) * (vision ? 0.6 : 1), segment: seg))
                 }
             case .pricing:
@@ -223,10 +250,17 @@ enum Stage {
                     beats.append(Beat(text: "\"Pricing later.\" Nobody writes it down.", appeal: -2, segment: seg))
                     continue
                 }
+                let alreadyOut = !(found?.release ?? true)
                 switch e.pricing {
-                case .undercut: beats.append(Beat(text: "The price: a quarter under the going rate. The developers in the room stand up. Somewhere a rival schedules an emergency meeting.", appeal: 14, segment: seg))
-                case .match: beats.append(Beat(text: "The price: the going rate for a model like \(m.name). Fair; nobody tweets about it.", appeal: 4, segment: seg))
-                case .premium: beats.append(Beat(text: "The price: a quarter above the going rate. A murmur, then a joke about luxury goods. Investors nod.", appeal: -3, segment: seg))
+                case .undercut:
+                    let text = alreadyOut
+                        ? "Surprise price cut on \(m.name): a quarter under the going rate. Developers cheer; somewhere a rival calls an emergency pricing meeting."
+                        : "The price: a quarter under the going rate. The developers in the room stand up. Somewhere a rival schedules an emergency meeting."
+                    beats.append(Beat(text: text, appeal: 14, segment: seg))
+                case .match:
+                    beats.append(Beat(text: "The price: the going rate for a model like \(m.name). Fair; nobody tweets about it.", appeal: 4, segment: seg))
+                case .premium:
+                    beats.append(Beat(text: "The price: a quarter above the going rate. A murmur, then a joke about luxury goods. Investors nod.", appeal: -3, segment: seg))
                 }
             case .safety:
                 s.hype.calmUntil = GameCalendar.addDays(s.date, 90)
@@ -282,6 +316,7 @@ enum Stage {
             beats.append(Beat(text: "Closing on the high point. \(e.kind == .launch && !vision ? "\(name) is live as the lights come up." : "The hall empties buzzing.")", appeal: 0, segment: nil))
         } else if let first = segs.first, first.appeal < 0 {
             bonus -= 3
+            beats.append(Beat(text: "A rough opener leaves the room slow to thaw.", appeal: 0, segment: nil))
         }
         var score = 30 + segs.reduce(0) { $0 + $1.appeal } + bonus + (before - 40) * 0.1
         if vision { score = min(score - 8, 62) }
@@ -341,7 +376,7 @@ enum Stage {
             Hype.add(&s, 12, "\"One more thing\": \(promised)")
         }
         if let i = s.hype.shows.firstIndex(where: { $0.id == show.id }) { s.hype.shows[i].hypeAfter = (s.hype.meter * 10).rounded() / 10 }
-        if e.segments.contains(.hackathon), r("hackviral") < 0.3, let best = s.releasedModels.max(by: { $0.index < $1.index }),
+        if e.segments.contains(.hackathon), r("hackviral") < 0.3, let best = s.releasedModels.max(by: { ($0.index, $0.id.uuidString) < ($1.index, $1.id.uuidString) }),
            let def = HypeCatalog.byID["student"] {
             Viral.fire(&s, def, model: best, key: key + "|hack")
         }
@@ -379,13 +414,14 @@ enum Stage {
         }
         let def = ViralDef(id: "show", positive: show.score >= 50, title: "", detail: "", hashtag: "", size: 1, year: 0, posts: posts)
         Viral.chatter(&s, def, model: show.model, key: key, views: show.viewers)
-        if demoFailed, let m = s.releasedModels.max(by: { $0.index < $1.index }) ?? s.models.max(by: { $0.index < $1.index }) {
+        if demoFailed, let m = s.releasedModels.max(by: { ($0.index, $0.id.uuidString) < ($1.index, $1.id.uuidString) }) ?? s.models.max(by: { ($0.index, $0.id.uuidString) < ($1.index, $1.id.uuidString) }) {
             // The fail clip is a moment of its own (no decision: it's already the story of the day).
             var moment = ViralMoment(date: s.date, kind: "demofail", title: "The \(show.title) demo fail", detail: "The clip of the demo going wrong on stage.",
                                      hashtag: "#\(Hype.tag(s.companyName))DemoFail", positive: false, views: (show.viewers * 3 / 1_000).rounded() * 1_000)
             moment.model = m.name
             moment.response = "On stage"
             s.hype.viral.insert(moment, at: 0)
+            if s.hype.viral.count > 30 { s.hype.viral.removeLast(s.hype.viral.count - 30) }
         }
     }
 }

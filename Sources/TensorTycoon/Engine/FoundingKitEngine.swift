@@ -52,7 +52,8 @@ extension FoundingKit {
     /// Day one: grant what the chosen cards promise. Does nothing for an empty kit (other than Genius mode or quests).
     static func setup(_ s: inout GameState, _ settings: NewGameSettings) {
         s.questsOn = settings.starterQuests
-        let kit = settings.kit.filter { byID[$0] != nil }
+        var seen = Set<String>()
+        let kit = settings.kit.filter { byID[$0] != nil && seen.insert($0).inserted }
         guard !kit.isEmpty || settings.kitMode == .genius else { return }
         s.kit = kit
         s.kitMode = settings.kitMode.rawValue
@@ -93,8 +94,8 @@ extension FoundingKit {
             s.sites.append(hall)
             let chips = HardwareCatalog.all.filter { $0.cls == .datacenter && $0.purchasable && !$0.liquid && $0.available <= start.ym
                 && ($0.discontinued.map { $0 > start.ym } ?? true) }
-                .max { $0.bf16 < $1.bf16 }
-            if let a = chips, let price = a.price {
+                .max { $0.bf16 != $1.bf16 ? $0.bf16 < $1.bf16 : $0.id > $1.id }
+            if let a = chips, let price = a.price, price > 0, a.tdpW > 0 {
                 let byCash = Int(base * 0.5 / price)
                 let byPower = Int(250_000 / (a.tdpW * 1.4))
                 let n = max(8, min(byCash, byPower, 256) / 8 * 8)
@@ -108,8 +109,8 @@ extension FoundingKit {
         // Talent
         func join(_ id: String, _ role: Role, _ skill: Double, _ trait: TalentTrait?, star: Bool, pay: Double = 1.4) {
             let k = "kit|\(s.peopleSalt)|\(s.companyName)|\(id)"
-            let first = NameBank.first[Int(RivalIntel.unit(k + "|f") * Double(NameBank.first.count)) % NameBank.first.count]
-            let last = NameBank.last[Int(RivalIntel.unit(k + "|l") * Double(NameBank.last.count)) % NameBank.last.count]
+            let first = NameBank.first[max(0, Int(RivalIntel.unit(k + "|f") * Double(NameBank.first.count))) % NameBank.first.count]
+            let last = NameBank.last[max(0, Int(RivalIntel.unit(k + "|l") * Double(NameBank.last.count))) % NameBank.last.count]
             var e = Employee(name: "\(first) \(last)", role: role, skill: skill, salary: (Macro.salary(role, y) * pay / 1000).rounded() * 1000,
                              morale: 88, hired: start, star: star, equity: s.isPublicProgram ? 0 : (star ? 0.5 : 0.1))
             if let trait { e.trait = trait.rawValue }
@@ -148,7 +149,7 @@ extension FoundingKit {
             for _ in 0..<3 {
                 let next = (s.researchQueue.first { ResearchCatalog.byID[$0] != nil })
                     ?? ResearchCatalog.core.filter { !s.researched.contains($0.id) && $0.category != .frontier && $0.prereqs.allSatisfy { s.researched.contains($0) } }
-                        .min { $0.year < $1.year }?.id
+                        .min { $0.year != $1.year ? $0.year < $1.year : $0.id < $1.id }?.id
                 if let next { learn(next) }
             }
         }
@@ -157,7 +158,7 @@ extension FoundingKit {
             ResearchLab.checkFusions(&s)
             lines.append("already known: " + known.joined(separator: ", "))
         }
-        let rl = min(rlMaxLevel, kit.reduce(0) { $0 + rlLevels($1) })
+        let rl = min(rlMaxLevel, max(s.rlLabLevel, kit.reduce(0) { $0 + rlLevels($1) }))
         if rl > 0 {
             s.rlLabLevel = rl
             lines.append("an RL lab at level \(rl)")
@@ -216,8 +217,10 @@ extension FoundingKit {
         }
         if r.researchDays > 0, let current = s.researchQueue.first {
             let rp = r.researchDays * max(s.rpToday, 5)
-            s.researchProgress[current, default: 0] += rp
-            got.append("\(Fmt.count(rp)) research points on \(ResearchLab.entryName(current))")
+            if rp.isFinite && rp > 0 {
+                s.researchProgress[current, default: 0] += rp
+                got.append("\(Fmt.count(rp)) research points on \(ResearchLab.entryName(current))")
+            }
         }
         if r.brand > 0 {
             s.brand = min(100, s.brand + r.brand)

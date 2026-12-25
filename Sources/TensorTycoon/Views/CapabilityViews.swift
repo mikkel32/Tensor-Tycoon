@@ -23,8 +23,8 @@ enum CapStyle {
 }
 
 /// A spider chart of domain scores. Every series shares one radial scale, so shapes compare directly.
-struct DomainRadar: View {
-    struct Series: Identifiable {
+struct DomainRadar: View, Equatable {
+    struct Series: Identifiable, Equatable {
         let id: String
         let scores: DomainScores
         let color: Color
@@ -50,7 +50,16 @@ struct DomainRadar: View {
         Canvas { ctx, size in
             let w = size.width, h = size.height
             let center = CGPoint(x: w / 2, y: h / 2)
-            let r = max(10, min(w, h) / 2 - (labels ? 22 : 4))
+            let pad: CGFloat = 6
+            let resolvedLabels: [(GraphicsContext.ResolvedText, CGSize)] = labels ? doms.map { d in
+                let rt = ctx.resolve(Text(d.short).font(.system(size: 9)).foregroundStyle(Color.secondary))
+                return (rt, rt.measure(in: CGSize(width: w, height: h)))
+            } : []
+            let maxLabelW = resolvedLabels.map(\.1.width).max() ?? 0
+            let maxLabelH = resolvedLabels.map(\.1.height).max() ?? 0
+            let r = labels
+                ? max(10, min(Double(w / 2 - maxLabelW - pad - 4), Double(h / 2 - maxLabelH - pad - 4)))
+                : max(10, Double(min(w, h) / 2 - 4))
             for f in [0.34, 0.67, 1.0] {
                 ctx.stroke(outline(Array(repeating: f, count: doms.count), center: center, r: r),
                            with: .color(Color.secondary.opacity(0.25)), lineWidth: 0.5)
@@ -68,13 +77,19 @@ struct DomainRadar: View {
                 ctx.stroke(shape, with: .color(sr.color), lineWidth: 1.5)
             }
             if labels {
-                for d in doms {
-                    let pt = point(d.index, 1, center: center, r: r + 13)
-                    ctx.draw(Text(d.short).font(.system(size: 9)).foregroundStyle(.secondary), at: pt, anchor: .center)
+                let labelR = r + Double(pad)
+                for (d, pair) in zip(doms, resolvedLabels) {
+                    let a = -Double.pi / 2 + 2 * Double.pi * Double(d.index) / Double(doms.count)
+                    let ca = cos(a), sa = sin(a)
+                    let pt = CGPoint(x: center.x + ca * labelR, y: center.y + sa * labelR)
+                    let anchor: UnitPoint = abs(ca) <= 0.25 ? (sa < 0 ? .bottom : .top) : (ca > 0 ? .leading : .trailing)
+                    ctx.draw(pair.0, at: pt, anchor: anchor)
                 }
             }
         }
-        .accessibilityLabel("Capability domain radar chart")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Capability domain radar chart across \(doms.count) domains")
+        .accessibilityValue(series.isEmpty ? "No scores yet" : "\(Fmt.plural(series.count, "series")) plotted, range \(Int(rg.lo.rounded())) to \(Int(rg.hi.rounded()))")
     }
 
     private func point(_ i: Int, _ f: Double, center: CGPoint, r: Double) -> CGPoint {
@@ -100,9 +115,10 @@ struct DomainLegend: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 7, height: 7)
+            Circle().fill(color).frame(width: 7, height: 7).accessibilityHidden(true)
             Text(label).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -117,17 +133,18 @@ struct DomainGrid: View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: columns), alignment: .leading, spacing: 5) {
             ForEach(CapDomain.allCases) { d in
                 HStack(spacing: 5) {
-                    Image(systemName: d.symbol).font(.caption2).foregroundStyle(.secondary).frame(width: 14)
+                    Image(systemName: d.symbol).font(.caption2).foregroundStyle(.secondary).frame(width: 14).accessibilityHidden(true)
                     Text(d.short).font(.caption).lineLimit(1)
                     Spacer(minLength: 2)
                     Text(verbatim: "\(Int(scores[d].rounded()))").font(.caption.monospacedDigit().weight(.semibold))
                     if let c = compare {
                         let gap = scores[d] - c[d]
                         Text(CapStyle.delta(gap)).font(.caption2.monospacedDigit()).foregroundStyle(CapStyle.deltaColor(gap))
-                            .frame(width: 30, alignment: .trailing)
+                            .frame(width: 34, alignment: .trailing)
                     }
                 }
-                .help(d.about)
+                .help("\(d.label): \(d.about)")
+                .accessibilityElement(children: .combine)
             }
         }
     }
@@ -148,10 +165,11 @@ struct ModelDomainsSection: View {
             HStack(alignment: .top, spacing: 18) {
                 DomainRadar(series: [.init(id: "rival", scores: rival, color: .orange),
                                      .init(id: "model", scores: v, color: .accentColor)])
-                    .frame(width: 200, height: 180)
+                    .equatable()
+                    .frame(width: 300, height: 248)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("Capability domains").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        Text("Capability domains (\(CapDomain.allCases.count))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         Spacer()
                         DomainLegend(label: model.name, color: .accentColor)
                         DomainLegend(label: "Best rival in each domain", color: .orange)
@@ -162,7 +180,8 @@ struct ModelDomainsSection: View {
                     if !firsts.isEmpty {
                         Label("First AI to: " + firsts.compactMap { MilestoneCatalog.byID[$0.id]?.title }.joined(separator: " · "),
                               systemImage: "signpost.right.fill")
-                            .font(.caption).foregroundStyle(.green)
+                            .font(.caption).foregroundStyle(Color.green)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -184,12 +203,13 @@ struct LabCapabilitiesCard: View {
         let lines = ProductLines.rivalLines(s, lab: labID)
         Card {
             CardHeader("Capabilities, milestones & product lines", symbol: "circle.hexagongrid.fill",
-                       subtitle: "Its best released score in each domain")
+                       subtitle: "Its best released score in each of the \(CapDomain.allCases.count) domains")
             if let v = s.labDomains[labID] {
                 HStack(alignment: .top, spacing: 14) {
                     DomainRadar(series: (mine.map { [DomainRadar.Series(id: "you", scores: $0, color: CapStyle.labColor("player", s))] } ?? [])
                         + [.init(id: labID, scores: v, color: CapStyle.labColor(labID, s))])
-                        .frame(width: 190, height: 170)
+                        .equatable()
+                        .frame(width: 276, height: 234)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             DomainLegend(label: CapStyle.labName(labID, s), color: CapStyle.labColor(labID, s))
@@ -199,6 +219,7 @@ struct LabCapabilitiesCard: View {
                         if mine != nil {
                             Text("The small number is its lead (+) or deficit (−) against your best released model.")
                                 .font(.caption2).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -209,11 +230,11 @@ struct LabCapabilitiesCard: View {
             if wins.isEmpty {
                 Text("No AI milestones reached first yet.").font(.caption).foregroundStyle(.secondary)
             } else {
-                Text("First to \(wins.count) AI milestone\(wins.count == 1 ? "" : "s")").font(.caption.weight(.semibold))
+                Text("First to \(Fmt.plural(wins.count, "AI milestone"))").font(.caption.weight(.semibold))
                 ForEach(Array(wins.suffix(5).reversed())) { w in
                     let ms = MilestoneCatalog.byID[w.id]
                     HStack {
-                        Image(systemName: ms?.symbol ?? "signpost.right.fill").font(.caption2).foregroundStyle(.secondary)
+                        Image(systemName: ms?.symbol ?? "signpost.right.fill").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
                         Text(ms?.title ?? w.id).font(.caption)
                         Spacer()
                         Text("\(w.model) · \(w.date.gameMonth)").font(.caption2).foregroundStyle(.secondary)
@@ -227,7 +248,7 @@ struct LabCapabilitiesCard: View {
                 Text("Product lines").font(.caption.weight(.semibold))
                 ForEach(lines, id: \.product.id) { l in
                     HStack {
-                        Image(systemName: l.def.symbol).font(.caption2).foregroundStyle(.secondary).frame(width: 14)
+                        Image(systemName: l.def.symbol).font(.caption2).foregroundStyle(.secondary).frame(width: 14).accessibilityHidden(true)
                         Text(ProductLines.rivalProductName(l.def, lab: labID)).font(.caption)
                         Spacer()
                         Text("\(Fmt.pct(l.product.share)) of \(l.def.name.lowercased()) · ≈\(Fmt.money(l.monthly))/mo")
@@ -253,16 +274,26 @@ struct DomainRaceCard: View {
         let unreleased = Capabilities.playerBest(s, releasedOnly: false)
         Card {
             CardHeader(title: "Capability domains: you vs the best rival", symbol: "circle.hexagongrid.fill",
-                       subtitle: "Your best released model in each domain against the strongest rival model there") {
+                       subtitle: "Your best released model in each of the \(CapDomain.allCases.count) domains against the strongest rival model there") {
                 Button("Milestones") { store.open(.milestones) }.buttonStyle(.link)
             }
             HStack(alignment: .top, spacing: 18) {
-                DomainRadar(series: [.init(id: "rival", scores: rival, color: .orange)]
-                            + (mine.map { [DomainRadar.Series(id: "you", scores: $0, color: CapStyle.labColor("player", s))] } ?? []))
-                    .frame(width: 230, height: 210)
+                VStack(alignment: .leading, spacing: 8) {
+                    DomainRadar(series: [.init(id: "rival", scores: rival, color: .orange)]
+                                + (mine.map { [DomainRadar.Series(id: "you", scores: $0, color: CapStyle.labColor("player", s))] } ?? []))
+                        .equatable()
+                        .frame(width: 336, height: 270)
+                    HStack(spacing: 12) {
+                        if mine != nil {
+                            DomainLegend(label: "You", color: CapStyle.labColor("player", s))
+                        }
+                        DomainLegend(label: "Best rival per domain", color: .orange)
+                    }
+                    .frame(width: 336, alignment: .center)
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text("Domain").frame(width: 150, alignment: .leading)
+                        Text("Domain").frame(width: 158, alignment: .leading)
                         Text("You").frame(width: 44, alignment: .trailing)
                         Text("Best rival").frame(width: 70, alignment: .trailing)
                         Text("Lab").frame(width: 130, alignment: .leading)
@@ -272,7 +303,7 @@ struct DomainRaceCard: View {
                     ForEach(CapDomain.allCases) { d in
                         let r = best[d.index]
                         HStack {
-                            Label(d.label, systemImage: d.symbol).frame(width: 150, alignment: .leading)
+                            Label(d.label, systemImage: d.symbol).lineLimit(1).frame(width: 158, alignment: .leading)
                             Text(mine.map { "\(Int($0[d].rounded()))" } ?? "—").frame(width: 44, alignment: .trailing)
                             Text(verbatim: "\(Int(r.score.rounded()))").frame(width: 70, alignment: .trailing)
                             Text(r.lab.isEmpty ? "—" : CapStyle.labName(r.lab, s)).lineLimit(1).frame(width: 130, alignment: .leading)
@@ -281,20 +312,27 @@ struct DomainRaceCard: View {
                                 Text(CapStyle.delta(gap)).foregroundStyle(CapStyle.deltaColor(gap))
                                     .frame(width: 44, alignment: .trailing)
                             } else {
-                                Text("—").frame(width: 44, alignment: .trailing)
+                                Text("—").foregroundStyle(Color.secondary).frame(width: 44, alignment: .trailing)
                             }
                         }
                         .font(.caption.monospacedDigit())
-                        .help(d.about)
+                        .help("\(d.label): \(d.about)")
+                        .accessibilityElement(children: .combine)
                     }
                     if let u = unreleased, let m = mine {
                         let stronger = CapDomain.allCases.filter { u[$0] > m[$0] + 0.5 }
                         if !stronger.isEmpty {
                             Text("An unreleased model of yours is stronger in \(stronger.map(\.short).joined(separator: ", ")). Ship it to count.")
-                                .font(.caption2).foregroundStyle(.orange)
+                                .font(.caption2).foregroundStyle(Color.orange)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
+                    } else if mine == nil {
+                        Text("Release a model to compare your domain scores against the best rivals.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Text(CapStyle.scaleNote).font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -317,22 +355,25 @@ struct DesignDomainsCard: View {
         let products = ProductLines.clears(v).filter { p in !s.productLines.contains { $0.id == p.id } }
         Card {
             CardHeader("Capability domains (forecast)", symbol: "circle.hexagongrid.fill",
-                       subtitle: mine == nil ? "At the expected capability" : "At the expected capability · small numbers: change vs your best released model")
+                       subtitle: mine == nil ? "At the expected capability across all \(CapDomain.allCases.count) domains" : "At the expected capability · small numbers: change vs your best released model")
             DomainGrid(scores: v, compare: mine, columns: 3)
             if !firsts.isEmpty {
                 Label("Would be the first AI to: " + firsts.prefix(4).map(\.title).joined(separator: " · ") + (firsts.count > 4 ? " and \(firsts.count - 4) more" : ""),
                       systemImage: "signpost.right.fill")
-                    .font(.caption).foregroundStyle(.green)
+                    .font(.caption).foregroundStyle(Color.green)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !products.isEmpty {
                 Label("Clears the bar for: " + products.map { p in
                     p.name + (s.researched.contains(p.research) ? "" : " (needs \(ResearchCatalog.byID[p.research]?.name ?? p.research))")
                 }.joined(separator: " · "), systemImage: "square.grid.2x2.fill")
                     .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !design.vision || !design.audio {
                 Text("\(design.vision ? "" : "Without vision it can't see (Vision and Robotics stay low). ")\(design.audio ? "" : "Without audio it talks through a speech pipeline (Voice stays low).")")
                     .font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

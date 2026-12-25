@@ -29,9 +29,10 @@ struct DashboardView: View {
             HealthStrip(tiles: Health.tiles(s, pools: d.pools))   // 3.9
             CommandStrip(state: s)
             if Progression.isSmallLab(s) { SmallLabStrip(state: s) }
+            OpportunitiesStrip(state: s)
 
             DashboardSection(title: "Needs you", symbol: "exclamationmark.bubble.fill",
-                             subtitle: needs.isEmpty ? "Nothing waiting on you" : "\(needs.count) item\(needs.count == 1 ? "" : "s") to look at") {
+                             subtitle: needs.isEmpty ? "Nothing waiting on you" : "\(Fmt.plural(needs.count, "item")) to look at") {
                 NeedsYouCard(needs: needs, stepsLeft: stepsLeft)
                 GettingStarted(state: s, steps: steps)
                 FoundingKitCard(state: s)   // 3.5
@@ -66,7 +67,7 @@ struct DashboardView: View {
             }
 
             DashboardSection(title: "Programmes", symbol: "square.stack.3d.up.fill",
-                             subtitle: liveRuns == 0 ? "No training runs in progress" : "\(liveRuns) training run\(liveRuns == 1 ? "" : "s") in progress") {
+                             subtitle: liveRuns == 0 ? "No training runs in progress" : "\(Fmt.plural(liveRuns, "training run")) in progress") {
                 ActiveRunsCard(state: s)
                 if hasFamilies { ModelFamiliesCard(state: s) }   // 3.5
                 if !liveRSI.isEmpty { RSIStatusCard(runs: liveRSI) }
@@ -131,16 +132,18 @@ private struct TodayHeader: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
                             Text(s.companyName).font(.system(size: 28, weight: .bold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                             PhotoPill(text: s.doctrine.title, symbol: s.doctrine.symbol)
                         }
                         Text("\(s.date.gameLong) · day \(Fmt.int(day))")
                             .font(.callout.weight(.semibold).monospacedDigit())
-                        Text("\(Economy.office(s, s.officeLevel).name) · \(Fmt.int(s.employees.count + 1)) people · \(Fmt.int(d.totalChips)) accelerators · \(Fmt.count(d.h100e)) H100e")
+                        Text("\(Economy.office(s, s.officeLevel).name) · \(Fmt.plural(s.employees.count + 1, "person", "people")) · \(Fmt.plural(d.totalChips, "accelerator")) · \(Fmt.count(d.h100e)) H100e")
                             .font(.callout).opacity(0.9)
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text("Your net worth").font(.caption).opacity(0.8)
+                        Text("Your net worth").font(.caption).opacity(0.8).lineLimit(1)
                         Text(Fmt.money(s.founderNetWorth)).font(.title2.weight(.bold).monospacedDigit())
                         Text("\(Fmt.pct(s.founderStake)) of the company\(s.founderCash > 0 ? " · \(Fmt.money(s.founderCash)) cashed out" : "")")
                             .font(.caption).opacity(0.8)
@@ -193,13 +196,14 @@ private struct HealthStrip: View {
         KPIRow(minWidth: 200) {
             ForEach(tiles) { t in
                 let tint: Color = switch t.tone { case .good: Theme.good; case .watch: .orange; case .bad: Theme.bad }
+                let statusWord = t.tone == .good ? "Fine" : (t.tone == .watch ? "Watch" : "Needs attention")
                 Button { store.open(t.screen) } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
-                            Image(systemName: t.symbol).font(.caption.weight(.bold)).foregroundStyle(tint)
-                            Text(t.title).font(TypeRamp.label).foregroundStyle(.secondary)
+                            Image(systemName: t.symbol).font(.caption.weight(.bold)).foregroundStyle(tint).accessibilityHidden(true)
+                            Text(t.title).font(TypeRamp.label).foregroundStyle(.secondary).lineLimit(1)
                             Spacer(minLength: 0)
-                            Circle().fill(tint).frame(width: 8, height: 8).accessibilityLabel(t.tone == .good ? "Fine" : (t.tone == .watch ? "Watch" : "Needs attention"))
+                            Circle().fill(tint).frame(width: 8, height: 8).accessibilityHidden(true)
                         }
                         Text(t.value).font(.headline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
                         Text(t.detail).font(.caption).foregroundStyle(.secondary).lineLimit(3, reservesSpace: true).multilineTextAlignment(.leading)
@@ -207,10 +211,14 @@ private struct HealthStrip: View {
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.background.secondary, in: .rect(cornerRadius: Theme.Radius.tile))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile).strokeBorder(t.tone == .good ? Color.secondary.opacity(0.25) : tint.opacity(0.6), lineWidth: t.tone == .good ? 0.5 : 1))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile).strokeBorder(t.tone == .good ? Theme.hairline : tint.opacity(0.6), lineWidth: t.tone == .good ? 0.6 : 1))
+                    .contentShape(.rect(cornerRadius: Theme.Radius.tile))
                 }
                 .buttonStyle(.plain)
-                .help("Open \(t.screen.title)")
+                .help("\(t.title): \(t.value) (\(statusWord)) — open \(t.screen.title)")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(t.title), \(t.value), \(statusWord). \(t.detail)")
+                .accessibilityHint("Opens \(t.screen.title)")
             }
         }
     }
@@ -228,44 +236,178 @@ private struct CommandStrip: View {
         let activeDelegates = [s.ops.autoscale, s.ops.autoLaunch, s.ops.autoRenew, s.ops.leaseIdle, s.ops.autoHire,
                                s.ops.autoRaises, s.ops.autoLeads, s.ops.autoTrain, s.ops.autoOptimizeServing, s.ops.autoSilicon]
             .filter { $0 }.count
+        let sprintReady = ResearchLab.canPaperSprint(s) == nil
         HStack(spacing: 10) {
-            commandButton("Train Model", symbol: "flask.fill", tint: .purple, badge: nil) { store.open(.lab) }
-            commandButton("Silicon Studio", symbol: "circle.grid.cross.fill", tint: .indigo,
-                          badge: readyChips >= 64 ? "\(Fmt.count(Double(readyChips))) ready" : (inDesign > 0 ? "\(inDesign) active" : nil)) {
+            CommandStripButton(
+                title: "Train Model", symbol: "flask.fill", tint: .purple, badge: nil,
+                help: "Design and forecast a new training run on Model Lab (⌥⌘2)"
+            ) { store.open(.lab) }
+            CommandStripButton(
+                title: "Silicon Studio", symbol: "circle.grid.cross.fill", tint: .indigo,
+                badge: readyChips >= 64 ? "\(Fmt.count(Double(readyChips))) ready" : (inDesign > 0 ? "\(inDesign) active" : nil),
+                help: readyChips >= 64
+                    ? "Open Semiconductors Sales to deploy \(Fmt.int(readyChips)) ready chips (⌥⌘7)"
+                    : "Design custom chips, book fabs and track supply chain (⌥⌘7)"
+            ) {
                 store.openSemiconductors(readyChips >= 64 ? .sales : .design)
             }
-            commandButton("Hardware Store", symbol: "cart.fill", tint: .teal, badge: nil) { store.open(.hardware) }
-            commandButton("Research Tree", symbol: "lightbulb.fill", tint: .pink, badge: s.researchQueue.isEmpty ? "Empty" : nil) {
+            CommandStripButton(
+                title: "Hardware Store", symbol: "cart.fill", tint: .teal, badge: nil,
+                help: "Buy, rent or reserve accelerators and spot cloud GPUs"
+            ) { store.open(.hardware) }
+            CommandStripButton(
+                title: "Research Tree", symbol: "lightbulb.fill", tint: .pink,
+                badge: s.researchQueue.isEmpty ? "Empty" : nil,
+                help: s.researchQueue.isEmpty
+                    ? "Research queue is empty — queue a technique on Research (⌥⌘5)"
+                    : (sprintReady
+                        ? "Open Research queue, category mastery, or fund a Paper Sprint (⌥⌘5)"
+                        : "Manage research queue, tech tree and category mastery (⌥⌘5)")
+            ) {
                 store.researchTab = .tree; store.open(.research)
             }
-            commandButton("COO Delegates", symbol: "switch.2", tint: .blue, badge: activeDelegates > 0 ? "\(activeDelegates) on" : nil) {
+            CommandStripButton(
+                title: "COO Delegates", symbol: "switch.2", tint: .blue,
+                badge: activeDelegates > 0 ? "\(activeDelegates) on" : nil,
+                help: activeDelegates > 0
+                    ? "\(Fmt.plural(activeDelegates, "delegate")) active on Operations"
+                    : "Automate routine work with COO delegates on Operations"
+            ) {
                 store.open(.operations)
             }
         }
     }
+}
 
-    private func commandButton(_ title: String, symbol: String, tint: Color, badge: String?, action: @escaping () -> Void) -> some View {
+private struct CommandStripButton: View {
+    let title: String
+    let symbol: String
+    let tint: Color
+    let badge: String?
+    let help: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
         Button(action: action) {
             HStack(spacing: 7) {
-                Image(systemName: symbol).font(.callout.weight(.semibold)).foregroundStyle(tint)
-                Text(title).font(.callout.weight(.semibold)).lineLimit(1)
+                Image(systemName: symbol).font(.callout.weight(.semibold)).foregroundStyle(tint).accessibilityHidden(true)
+                Text(title).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.85)
                 if let badge {
                     Text(badge)
                         .font(.system(size: 9, weight: .bold).monospacedDigit())
                         .foregroundStyle(.white)
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(tint, in: .capsule)
+                        .fixedSize()
                 }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
-            .background(tint.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.control))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(tint.opacity(0.28), lineWidth: 0.7))
+            .background(tint.opacity(hovering ? 0.15 : 0.08), in: .rect(cornerRadius: Theme.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(tint.opacity(hovering ? 0.50 : 0.28), lineWidth: 0.7))
             .contentShape(.rect(cornerRadius: Theme.Radius.control))
         }
         .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(badge.map { "\(title), \($0)" } ?? title)
+        .accessibilityHint(help)
+    }
+}
+
+/// Quiet, single-line strip surfacing actionable v4.0 opportunities (Paper Sprint, Culture Points, near-miss synergy)
+/// only when at least one is ready so the dashboard stays uncluttered.
+private struct OpportunitiesStrip: View {
+    @Environment(GameStore.self) private var store
+    let state: GameState
+
+    var body: some View {
+        let s = state
+        let sprintReady = ResearchLab.canPaperSprint(s) == nil
+        let cp = s.culturePoints
+        let nearMiss = TraitSynergies.nearMiss(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit)
+
+        if sprintReady || cp > 0 || !nearMiss.isEmpty {
+            HStack(spacing: 8) {
+                Label("Ready", systemImage: "sparkles")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                if sprintReady {
+                    let cost = ResearchLab.paperSprintCost(s)
+                    let rp = ResearchLab.paperSprintRP(s)
+                    let target = s.researchQueue.first.map { ResearchLab.entryName($0) } ?? "top queued tech"
+                    OpportunityChipButton(
+                        symbol: "bolt.fill",
+                        text: "Paper Sprint · +\(Fmt.count(rp)) RP",
+                        tint: .pink,
+                        help: "Paper Sprint ready for \(target): spend \(Fmt.money(cost)) for ~\(Fmt.count(rp)) RP (\(ResearchLab.paperSprintCooldownDays)-day cooldown). Click to open Research."
+                    ) {
+                        store.researchTab = .tree
+                        store.open(.research)
+                    }
+                }
+                if cp > 0 {
+                    OpportunityChipButton(
+                        symbol: "theatermasks.fill",
+                        text: Fmt.plural(cp, "Culture Point"),
+                        tint: .purple,
+                        help: "Spend \(Fmt.plural(cp, "Culture Point")) on culture perks and branch masteries on Strategy & Traits (⌥⌘6)."
+                    ) {
+                        store.open(.strategy)
+                    }
+                }
+                if let first = nearMiss.first {
+                    let extra = nearMiss.count > 1 ? " (+\(nearMiss.count - 1))" : ""
+                    OpportunityChipButton(
+                        symbol: "bolt.shield.fill",
+                        text: "\(first.name) · 1 away\(extra)",
+                        tint: .orange,
+                        help: "Near-miss synergy: \(first.name) — \(first.requirements). Unlocks: \(first.summary). Click to open Strategy & Traits."
+                    ) {
+                        store.open(.strategy)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(Theme.hairline, lineWidth: 0.6))
+        }
+    }
+}
+
+private struct OpportunityChipButton: View {
+    let symbol: String
+    let text: String
+    let tint: Color
+    let help: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).font(.caption2.weight(.bold)).accessibilityHidden(true)
+                Text(text).font(.caption2.weight(.semibold)).lineLimit(1)
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(tint.opacity(hovering ? 0.22 : 0.13), in: .capsule)
+            .overlay(Capsule().strokeBorder(tint.opacity(hovering ? 0.48 : 0.26), lineWidth: 0.6))
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(text)
+        .accessibilityHint(help)
     }
 }
 
@@ -276,25 +418,39 @@ private struct SmallLabStrip: View {
 
     var body: some View {
         let s = state
-        let agilityPct = Int(((Sim.smallLabAgility(s) - 1) * 100).rounded())
+        let agility = Sim.smallLabAgility(s)
+        let agilityPct = Int(((agility - 1) * 100).rounded())
         let indie = Contests.nextIndieContest(s)
         let garage = s.sites.first { $0.kind == .garage }
+        let currentKW = Int(max(4, garage?.capacityKW ?? 4))
         let canUpgradeGarage = garage.map { s.garagePowerKW < 16 && $0.capacityKW < 16 } ?? false
+        let indieText: String = {
+            if let indie {
+                let when = indie.daysAway <= 0 ? "today" : "\(indie.daysAway)d"
+                return "Indie: \(s.indieContestWins)W · next \(indie.name) (\(when))"
+            }
+            return "Indie: \(Fmt.plural(s.indieContestWins, "win"))"
+        }()
         HStack(spacing: 10) {
             HStack(spacing: 6) {
-                Image(systemName: "bolt.shield.fill").foregroundStyle(.teal)
-                Text("Small Lab · Agile").font(.caption.weight(.bold))
+                Image(systemName: "bolt.shield.fill").foregroundStyle(.teal).accessibilityHidden(true)
+                Text("Small Lab · Agile").font(.caption.weight(.bold)).lineLimit(1)
             }
+            .help("Small-lab agility: teams of 4 or fewer earn +35% RP, tapering smoothly to 0% at 30 people.")
             Pill(text: agilityPct > 0 ? "+\(agilityPct)% RP" : "1.0× RP", color: .teal, symbol: "hare.fill")
+                .fixedSize()
+                .help("Research output multiplier: ×\(Fmt.trim(agility, 2)) (\(Fmt.plural(s.employees.count + 1, "person", "people")) including you)")
             Button {
                 store.open(.events)
             } label: {
-                Pill(text: indie.map { "Indie: \(s.indieContestWins)W · next \($0.name) (\($0.daysAway)d)" }
-                         ?? "Indie: \(s.indieContestWins) win\(s.indieContestWins == 1 ? "" : "s")",
-                     color: .orange, symbol: "trophy.fill")
+                Pill(text: indieText, color: .orange, symbol: "trophy.fill")
+                    .lineLimit(1)
             }
             .buttonStyle(.plain)
-            .help("Open Indie & Efficiency contests on Events & Records")
+            .help(indie.map {
+                let when = $0.daysAway <= 0 ? "today" : "in \(Fmt.plural($0.daysAway, "day"))"
+                return "Next Indie & Efficiency contest: \($0.name) (\($0.domain)) \(when). Win for prize cash and credits. Click to open Events & Records."
+            } ?? "Open Indie & Efficiency contests on Events & Records")
             Spacer(minLength: 4)
             if canUpgradeGarage {
                 Button("Upgrade Garage → 16 kW ($45K)") {
@@ -303,11 +459,18 @@ private struct SmallLabStrip: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .tint(.orange)
+                .lineLimit(1)
+                .fixedSize()
                 .disabled(s.cash < 45_000)
+                .help(s.cash >= 45_000
+                    ? "Install a 240 V subpanel ($45K capex) to upgrade your garage from \(currentKW) kW to 16 kW."
+                    : "Upgrade garage from \(currentKW) kW to 16 kW — costs $45K capex (\(Fmt.money(max(0, s.cash))) cash on hand).")
             }
             Button("Playbook") { store.open(.progression) }
                 .buttonStyle(.link)
                 .font(.caption)
+                .fixedSize()
+                .help("Open the Small-Lab Playbook on Progression for lean promotion goals, credits and contests")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -370,7 +533,7 @@ private struct HeadlineTile: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.background.secondary, in: .rect(cornerRadius: Theme.Radius.tile))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile).strokeBorder(.separator.opacity(0.6), lineWidth: 0.5))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile).strokeBorder(Theme.hairline, lineWidth: 0.6))
     }
 }
 
@@ -422,7 +585,7 @@ private struct NeedsYouCard: View {
             case .decision, .alert: true
             }
         }.count
-        return "\(needs.count) item\(needs.count == 1 ? "" : "s"), \(quick) with a one-click action"
+        return "\(Fmt.plural(needs.count, "item")), \(quick) with a one-click action"
     }
 }
 
@@ -479,6 +642,7 @@ struct AdviceRow: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .tint(tint)
+                    .help(item.fixLabel.isEmpty ? "Apply the recommended fix" : item.fixLabel)
             }
             Button("Open \(item.screen.title)") {
                 if item.screen == .semiconductors {
@@ -489,6 +653,7 @@ struct AdviceRow: View {
             }
                 .buttonStyle(.link)
                 .font(.caption)
+                .help("Go to \(item.screen.title)")
             Spacer(minLength: 0)
             SnoozeMenu { days in store.snooze(item, days: days) }
         }
@@ -513,7 +678,7 @@ private struct InboxRow: View {
         let tint: Color = left <= 3 ? .orange : .blue
         let fallback = Agenda.defaultAnswer(decision, store.game).map { " it resolves as \"\($0)\"" } ?? " it resolves on its own"
         NeedLayout(symbol: "tray.full.fill", tint: tint, title: decision.title,
-                   detail: "Waiting in your inbox. \(left == 0 ? "Today is the last day; then" : "\(left) day\(left == 1 ? "" : "s") left, then")\(fallback).") {
+                   detail: "Waiting in your inbox. \(left <= 0 ? "Today is the last day; then" : "\(Fmt.plural(left, "day")) left, then")\(fallback).") {
             Button("Answer") { store.openDecisionID = decision.id }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -547,7 +712,8 @@ private struct AlertRow: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .tint(alert.tint)
-            Text(alert.date.gameShort).font(.caption2).foregroundStyle(.tertiary)
+                .help(alert.target.map { "Open \($0.title)" } ?? "Mark alert read")
+            Text(alert.date.gameShort).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
             Spacer(minLength: 0)
             Button {
                 store.mutate { $0.dismissAlert(alert.id) }
@@ -719,7 +885,9 @@ struct ActiveRunsCard: View {
         let b = store.derived.bonuses
         Card {
             CardHeader(title: "Training runs", symbol: "chart.line.downtrend.xyaxis") {
-                Button("Training Runs") { store.open(.training) }.buttonStyle(.link)
+                Button("Training Runs") { store.open(.training) }
+                    .buttonStyle(.link)
+                    .help("Open Training Runs (⌥⌘3)")
             }
             if runs.isEmpty {
                 NextStep("No runs in progress. Design one in the Model Lab; its forecast shows what you'd get before you spend.",
@@ -728,16 +896,19 @@ struct ActiveRunsCard: View {
             ForEach(runs) { run in
                 let post = run.status == .postTraining
                 let share = post ? (run.postTrainFlops > 0 ? run.postTrainDone / run.postTrainFlops : 0) : run.progress
+                let etaText = eta(run, b)
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
-                        Text(run.design.name).font(.callout.weight(.semibold))
+                        Text(run.design.name).font(.callout.weight(.semibold)).lineLimit(1)
                         if run.status == .paused {
                             Pill(run.status.rawValue, tone: .warning)
                         } else {
                             Pill(text: run.status.rawValue, color: post ? .purple : .blue)
                         }
                         Spacer()
-                        Text(eta(run, b)).font(.caption).foregroundStyle(.secondary)
+                        if !etaText.isEmpty {
+                            Text(etaText).font(.caption).foregroundStyle(.secondary)
+                        }
                         Text(Fmt.pct(share, decimals: 0)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                     Meter(value: share, tint: post ? .purple : .blue)
@@ -761,13 +932,16 @@ struct RSIStatusCard: View {
         Card {
             CardHeader(title: "Self-improvement", symbol: "arrow.triangle.2.circlepath") {
                 HelpButton(term: .alignmentDrift)
-                Button("Lab") { store.open(.rsi) }.buttonStyle(.link)
+                Button("RSI Lab") { store.open(.rsi) }
+                    .buttonStyle(.link)
+                    .help("Open Self-Improvement Lab")
             }
             ForEach(runs) { r in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text(r.name).font(.callout.weight(.semibold))
+                        Text(r.name).font(.callout.weight(.semibold)).lineLimit(1)
                         Pill(text: "g\(r.generation)", color: .purple)
+                            .help("Generation \(r.generation)")
                         Spacer()
                         let a = r.alignmentMeasured
                         AlignmentBadge(value: a)
@@ -792,7 +966,7 @@ struct SwarmStatusCard: View {
             }
             ForEach(s.swarms) { sw in
                 HStack {
-                    Image(systemName: sw.mission.symbol).foregroundStyle(.secondary).frame(width: 18)
+                    Image(systemName: sw.mission.symbol).foregroundStyle(.secondary).frame(width: 18).accessibilityHidden(true)
                     Text(sw.name).font(.callout.weight(.semibold)).lineLimit(1)
                     Text("\(Fmt.count(sw.active)) agents").font(.caption).foregroundStyle(.secondary)
                     Spacer()
@@ -801,9 +975,11 @@ struct SwarmStatusCard: View {
                 }
             }
             if s.xenoInsightToday > 0 || s.xenoInsight > 0 {
+                let needed = max(1.0, Xeno.insightNeeded(s))
+                let progress = s.xenoInsight / needed
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Alien architecture #\(s.alienArchs.count + 1): \(Fmt.pct(s.xenoInsight / Xeno.insightNeeded(s), decimals: 0))").font(.caption.weight(.semibold))
-                    Meter(value: s.xenoInsight / Xeno.insightNeeded(s), tint: .purple, height: 6)
+                    Text("Alien architecture #\(s.alienArchs.count + 1): \(Fmt.pct(progress, decimals: 0))").font(.caption.weight(.semibold))
+                    Meter(value: progress, tint: .purple, height: 6)
                 }
             }
         }
@@ -835,24 +1011,24 @@ private struct BusinessCard: View {
                          symbol: profit >= 0 ? "arrow.up.forward" : "arrow.down.forward", tint: profit >= 0 ? Theme.good : Theme.warning)
                 let cap = Commercial.capacity(s)
                 StatTile(title: "You can book", value: "\(Fmt.money(cap.cap))/mo",
-                         detail: "API, chat, agents, contracts · limited by \(cap.limit.title)", symbol: "person.badge.plus",
+                         detail: "Limited by \(cap.limit.title)", symbol: "person.badge.plus",
                          tint: (last?.revUnbooked ?? 0) > 1 ? Theme.warning : Theme.good)
                 StatTile(title: "Chat users", value: Fmt.count(s.consumerUsers), detail: "\(Fmt.count(s.paidUsers)) paying", symbol: "person.2.fill", tint: .pink)
                 StatTile(title: "API tokens a day", value: Fmt.count(s.models.reduce(0) { $0 + $1.servedTokensDay }),
                          detail: "Reliability \(Fmt.pct(s.reliability, decimals: 0))", symbol: "bolt.horizontal.fill", tint: .teal)
                 StatTile(title: "Best model", value: best.map { Fmt.score($0.index) } ?? "—",
-                         detail: best.map { "\($0.model) · capability \(Int($0.capability.rounded()))\($0.released ? "" : " (unreleased)")" } ?? "Train one in the Model Lab",
+                         detail: best.map { "\($0.model) · cap \(Int($0.capability.rounded()))\($0.released ? "" : " (unreleased)")" } ?? "Train one in Model Lab",
                          symbol: "trophy.fill", tint: .orange)
                 StatTile(title: "Agent seats", value: Fmt.count(s.agentSeats),
-                         detail: s.agentModelID == nil ? "Launch an agent product in Market" : "\(Fmt.pct(s.agentShare, decimals: 1)) share · \(Fmt.money(s.agentPrice)) a seat",
+                         detail: s.agentModelID == nil ? "Launch in Market" : "\(Fmt.pct(s.agentShare, decimals: 1)) share · \(Fmt.money(s.agentPrice))/seat",
                          symbol: "person.badge.key.fill", tint: .indigo)
                 if !s.swarms.isEmpty {
                     StatTile(title: "Agent swarms", value: Fmt.count(s.swarms.filter { !$0.paused }.reduce(0) { $0 + $1.active }),
-                             detail: "\(Fmt.count(s.swarmRPToday)) RP a day · \(Fmt.money(s.laborToday * 30.4)) a month of labor", symbol: "person.3.sequence.fill", tint: .purple)
+                             detail: "\(Fmt.count(s.swarmRPToday)) RP/d · \(Fmt.money(s.laborToday * 30.4))/mo", symbol: "person.3.sequence.fill", tint: .purple)
                 }
                 if !s.leases.isEmpty || !s.chipLines.isEmpty {
                     StatTile(title: "Compute sales", value: "\(Fmt.money((s.leaseRevenueToday + s.chipLines.reduce(0) { $0 + $1.unitsToday * $1.price }) * 365))/yr",
-                             detail: "Leasing and chip sales", symbol: "shippingbox.fill", tint: .green)
+                             detail: "Leasing & chip sales", symbol: "shippingbox.fill", tint: .green)
                 }
                 StatTile(title: "Interest on cash", value: "\(Fmt.trim(Treasury.yieldRate(s), 2))%", detail: "\(Fmt.money(s.month.interestIncome)) this month",
                          symbol: "percent", tint: .mint)
@@ -923,13 +1099,14 @@ private struct TopLabsCard: View {
                 } label: {
                     HStack {
                         Text(verbatim: "\(r.rank)").font(.caption.monospacedDigit().weight(.bold)).frame(width: 18).foregroundStyle(.secondary)
+                            .accessibilityLabel("Rank \(r.rank)")
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(r.lab).font(.callout.weight(r.isPlayer ? .bold : .regular))
-                            Text(verbatim: "\(r.flagship.model) · capability \(Int(r.flagship.capability.rounded()))").font(.caption).foregroundStyle(.secondary)
+                            Text(r.lab).font(.callout.weight(r.isPlayer ? .bold : .regular)).lineLimit(1)
+                            Text(verbatim: "\(r.flagship.model) · capability \(Int(r.flagship.capability.rounded()))").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer()
                         Text(Fmt.score(r.flagship.index)).font(.callout.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(r.isPlayer ? Color.accentColor : .primary)
+                            .foregroundStyle(r.isPlayer ? Color.accentColor : Color.primary)
                             .help("Intelligence Index")
                     }
                     .contentShape(.rect)
@@ -956,7 +1133,7 @@ private struct RivalWatchList: View {
                     store.openLab(r.id)
                 } label: {
                     HStack(spacing: 8) {
-                        Circle().fill(Theme.competitorColor(r.color)).frame(width: 8, height: 8)
+                        Circle().fill(Theme.competitorColor(r.color)).frame(width: 8, height: 8).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(r.project.name).font(.callout.weight(.semibold)).lineLimit(1)
                             Text("\(r.lab) · \(r.outlook.phase.rawValue)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
@@ -972,6 +1149,7 @@ private struct RivalWatchList: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .help("Open \(r.lab)'s profile — \(r.project.name) (\(RivalIntel.windowText(r.outlook)))")
             }
             HStack {
                 HelpLink(term: .forecastBand)
@@ -1007,22 +1185,33 @@ struct BenchmarkRaceCard: View {
             )
         }
         Collapsible("Benchmark race", symbol: "flame.fill", subtitle: "The tests in the Intelligence Index now", key: "benchmarks") {
-            Text("Orange: the best score in the world; blue: yours. The red tick is the saturation line: once two labs pass it, the benchmark rotates out when a successor is ready.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            ForEach(raceRows) { row in
-                HStack(spacing: 8) {
-                    Text(row.name).font(.caption.weight(.medium)).frame(width: 150, alignment: .leading).lineLimit(1)
-                        .help(row.retiring ? "Saturated: leaves the index when a successor is ready." : row.about)
-                    BenchmarkRaceBar(sota: row.sota, you: row.you, saturation: row.saturation, retiring: row.retiring)
-                        .equatable()
-                    Text(Fmt.score(row.sota)).font(.caption.monospacedDigit()).frame(width: 34, alignment: .trailing)
+            if raceRows.isEmpty {
+                Text("No benchmarks active in the index yet.").font(.callout).foregroundStyle(.secondary)
+            } else {
+                Text("Orange: world best (green: saturated); blue: yours. Red tick: saturation line — once two labs pass it, a successor rotates in.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(raceRows) { row in
+                    let youText = row.you.map { "you \(Fmt.score($0))" } ?? "not yet tested"
+                    let statusText = row.retiring ? "Saturated — rotates out once a successor is ready." : row.about
+                    HStack(spacing: 8) {
+                        Text(row.name).font(.caption.weight(.medium)).frame(width: 150, alignment: .leading).lineLimit(1)
+                        BenchmarkRaceBar(sota: row.sota, you: row.you, saturation: row.saturation, retiring: row.retiring)
+                            .equatable()
+                        Text(Fmt.score(row.sota)).font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
+                    }
+                    .help("\(row.name) — world best \(Fmt.score(row.sota)), \(youText), saturation \(Fmt.score(row.saturation)). \(statusText)")
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(row.name)
+                    .accessibilityValue("World best \(Fmt.score(row.sota)), \(youText), saturation \(Fmt.score(row.saturation))\(row.retiring ? ", saturated" : "")")
                 }
             }
             HStack {
                 HelpLink(term: .saturation)
                 Spacer()
-                Button("All benchmarks") { store.open(.benchmarks) }.buttonStyle(.link)
+                Button("All benchmarks") { store.open(.benchmarks) }
+                    .buttonStyle(.link)
+                    .help("Open Benchmarks")
             }
         }
     }
@@ -1069,7 +1258,7 @@ private struct BenchmarkRaceBar: View, Equatable {
                              with: .color(Color.accentColor))
                 }
             }
-            let satX = w * CGFloat(clamp(saturation / 100, 0, 1)) - 1
+            let satX = clamp(w * CGFloat(clamp(saturation / 100, 0, 1)) - 1, 0, max(0, w - 2))
             ctx.fill(Path(CGRect(x: satX, y: 0, width: 2, height: size.height)),
                      with: .color(Color.red.opacity(0.75)))
         }
@@ -1096,11 +1285,13 @@ private struct LatestNewsCard: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(n.title).font(.callout.weight(.medium)).lineLimit(2)
-                        Text(n.date.gameShort).font(.caption2).foregroundStyle(.tertiary)
+                        Text(n.date.gameShort).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
                     }
                 }
             }
-            Button("All news") { store.open(.news) }.buttonStyle(.link)
+            Button("All news") { store.open(.news) }
+                .buttonStyle(.link)
+                .help("Open News")
         }
     }
 }
@@ -1131,10 +1322,12 @@ private struct Collapsible<Content: View>: View {
                     Image(systemName: open ? "chevron.up" : "chevron.down")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                 }
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .help(open ? "Collapse \(title)" : "Expand \(title)")
             .accessibilityLabel("\(title), \(open ? "shown" : "hidden")")
             .accessibilityHint(open ? "Hides this card's contents" : "Shows this card's contents")
             if open { content }
@@ -1176,7 +1369,7 @@ struct RevenueChart: View, Equatable {
              Bar(month: m.month, kind: "Contracts & divisions", value: m.revContracts + m.revGroup)]
         }
         if history.allSatisfy({ $0.revenue == 0 && $0.opex == 0 }) {
-            EmptyStateView(symbol: "chart.bar", title: "No numbers yet", message: "Revenue and costs appear here as the weeks go by.")
+            EmptyStateView(symbol: "chart.bar", title: "No numbers yet", message: "Revenue and costs appear here as the weeks go by.", compact: true)
         } else {
             Chart {
                 ForEach(bars) { b in
@@ -1212,7 +1405,9 @@ struct GettingStarted: View {
         if !remaining.isEmpty {
             Card {
                 CardHeader(title: "Next steps", symbol: "checklist", subtitle: "\(steps.count - remaining.count) of \(steps.count) done") {
-                    Button("Era briefing") { store.showEraIntro = true }.buttonStyle(.link)
+                    Button("Era briefing") { store.showEraIntro = true }
+                        .buttonStyle(.link)
+                        .help("Review the era's backdrop and starting tips")
                 }
                 ForEach(steps) { step in
                     Button {
@@ -1225,17 +1420,19 @@ struct GettingStarted: View {
                                 .accessibilityLabel(step.done ? "Done" : "To do")
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(step.title).font(.callout.weight(.semibold)).strikethrough(step.done)
+                                    .foregroundStyle(step.done ? Color.secondary : Color.primary)
                                 Text(step.detail).font(.caption).foregroundStyle(.secondary)
                                 if FoundingKit.questsActive(state), !step.done, let r = FoundingKit.questReward(step.key) {
                                     Text("Reward: \(r.text)").font(.caption.weight(.semibold)).foregroundStyle(.green)
                                 }
                             }
                             Spacer()
-                            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                            Image(systemName: "chevron.right").foregroundStyle(.tertiary).accessibilityHidden(true)
                         }
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .help("Open \(step.screen.title)")
                 }
             }
         }

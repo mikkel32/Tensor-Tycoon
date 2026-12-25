@@ -26,6 +26,6 @@ extension GameState {
     /// " N are leased out." when recalling would help, for "only X free" errors.
     func leasedNote(_ accelID: String) -> String {
         let n = leases[accelID] ?? 0
-        return n > 0 ? " \(Fmt.int(n)) are leased out (Chip Sales > Leasing)." : ""
+        return n > 0 ? " \(Fmt.int(n)) \(n == 1 ? "is" : "are") leased out (Chip & Cloud Sales → Leasing)." : ""
     }
 }

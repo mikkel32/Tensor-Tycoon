@@ -18,7 +18,7 @@ struct ChipSalesView: View {
                 }
             }
             KPIRow(minWidth: 190) {
-                StatTile(title: "Cloud leasing", value: "\(Fmt.money(s.leaseRevenueToday * 365))/yr", detail: "\(Fmt.int(leased)) chips leased out", symbol: "cloud.fill", tint: .teal)
+                StatTile(title: "Cloud leasing", value: "\(Fmt.money(s.leaseRevenueToday * 365))/yr", detail: "\(Fmt.plural(leased, "chip")) leased out", symbol: "cloud.fill", tint: .teal)
                 StatTile(title: "Chip sales", value: "\(Fmt.money(chipRevenueDay * 365))/yr", detail: "This month \(Fmt.money(s.month.revChips))", symbol: "shippingbox.fill", tint: .green)
                 StatTile(title: "Vendor reputation", value: "\(Int(ChipBusiness.reputation(s) * 100))/100", detail: "Grows with chips shipped", symbol: "star.fill", tint: .orange)
                 StatTile(title: "Chips shipped", value: Fmt.count(ChipBusiness.shippedTotal(s)), detail: "Lifetime \(Fmt.money(s.chipLines.reduce(0) { $0 + $1.revenue }))", symbol: "shippingbox.and.arrow.backward.fill", tint: .indigo)
@@ -49,11 +49,13 @@ struct ChipSalesView: View {
                         ChipLineCard(line: line, chip: c, state: s)
                     } else {
                         Card {
+                            let chipAccel = HardwareCatalog.get(c.id)
                             HStack {
-                                Image(systemName: c.alien ? "atom" : "memorychip").foregroundStyle(c.alien ? .purple : .indigo).frame(width: 24)
+                                Image(systemName: c.alien ? "atom" : "memorychip").foregroundStyle(c.alien ? Color.purple : Color.indigo).frame(width: 24)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(c.name).font(.headline)
-                                    Text("\(Fmt.money(c.unitCost)) to make · \(c.alien ? "alien architecture" : "\(c.focus.rawValue.lowercased()) chip, gen \(c.generation)")")
+                                    let specNote = chipAccel.map { " · \(Fmt.memory($0.memoryGB)) \($0.memoryType) · \($0.bestPrecisionLabel) \(Fmt.tflops($0.best))" } ?? ""
+                                    Text("\(Fmt.money(c.unitCost)) to make · \(c.alien ? "alien architecture" : "\(c.focus.rawValue.lowercased()) chip, gen \(c.generation)")\(specNote)")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
@@ -68,14 +70,17 @@ struct ChipSalesView: View {
                                     }
                                     Button("Manage in Semiconductors → Sales") { store.openSemiconductors(.sales) }
                                         .buttonStyle(.borderedProminent)
+                                        .help("Open Semiconductors → Sales to adjust pricing, auto-pricing, and customer orders.")
                                 } else if !c.alien {   // 3.9: partner-programme chips are built for you only
                                     Text("Built for you only by a partner programme. To sell chips, design and make one on the Semiconductors page.")
                                         .font(.caption).foregroundStyle(.secondary)
                                     Button("Semiconductors") { store.open(.semiconductors) }
+                                        .help("Design and manufacture your own accelerators for external sale.")
                                 } else {
-                                    Text(c.alien ? "Selling it ends exclusivity for this architecture." : "Only you can buy it today.").font(.caption).foregroundStyle(.secondary)
+                                    Text("Selling it ends exclusivity for this architecture.").font(.caption).foregroundStyle(.secondary)
                                     Button("Start selling") { store.act("Sales line opened") { $0.openChipLine(c.id) } }
                                         .buttonStyle(.borderedProminent)
+                                        .help("Open external merchant sales for \(c.name).")
                                 }
                             }
                         }
@@ -104,7 +109,8 @@ private struct LeaseRow: View {
                 Photo(key: p.accel.image, size: .icon).frame(width: 54, height: 36).clipShape(.rect(cornerRadius: 7)).acceleratorPhotoLabel(p.accel)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(p.accel.name).font(.callout.weight(.semibold))
-                    Text("\(Fmt.int(p.owned)) owned · \(Fmt.int(p.free)) idle · \(Fmt.int(leased)) leased · market \(Fmt.price(rate))/chip-hour")
+                    let pflopDay = p.accel.best > 0 ? " · \(Fmt.money(rate * 24 / (p.accel.best / 1000.0)))/\(p.accel.bestPrecisionLabel) PF-day" : ""
+                    Text("\(Fmt.memory(p.accel.memoryGB)) \(p.accel.memoryType) · \(Fmt.int(p.owned)) owned · \(Fmt.int(p.free)) idle · \(Fmt.int(leased)) leased · market \(Fmt.price(rate))/chip-hr\(pflopDay)")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -113,9 +119,12 @@ private struct LeaseRow: View {
                 }
                 QuantityPicker(value: $count, range: 0...max(0, maxLease), presets: [0, 64, 512, 4096, 32768])
                 Button(count == 0 && leased > 0 ? "Recall all" : "Set lease") {
-                    store.act(count == 0 ? "Leases recalled" : "Leasing \(Fmt.int(count)) chips") { $0.setLeaseByHand(p.accel.id, chips: count) }
+                    store.act(count == 0 ? "Leases recalled" : "Leasing \(Fmt.plural(count, "chip"))") { $0.setLeaseByHand(p.accel.id, chips: count) }
                 }
                 .disabled(count == leased)
+                .help(count == leased ? "Adjust the chip count to update this lease."
+                                      : (count == 0 && leased > 0 ? "Recall all \(Fmt.plural(leased, "chip")) from leasing."
+                                                                  : "Set lease to \(Fmt.plural(count, "chip"))."))
             }
             // 3.9: the idle-leasing delegate used to re-lease recalled chips on its next run. Say what it does, and that a
             // lease set here is left alone.
@@ -125,6 +134,7 @@ private struct LeaseRow: View {
                         Text("Set by hand: the idle-leasing delegate won't lease more of these, but still recalls them when your own work needs them.")
                         Button("Let the delegate manage them") { store.mutate { $0.releaseLeaseToDelegate(p.accel.id) } }
                             .buttonStyle(.borderless)
+                            .help("Let the Operations idle-leasing delegate manage \(p.accel.name) again.")
                     } else {
                         Text("The idle-leasing delegate (Operations) leases idle chips every few days. Setting a lease here, or recalling it, keeps it as you set it.")
                     }
@@ -161,20 +171,23 @@ private struct ChipLineCard: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
-                        Image(systemName: chip.alien ? "atom" : "memorychip").font(.title2).foregroundStyle(chip.alien ? .purple : .indigo)
+                        Image(systemName: chip.alien ? "atom" : "memorychip").font(.title2).foregroundStyle(chip.alien ? Color.purple : Color.indigo)
                         Text(chip.name).font(.title2.weight(.bold))
                         Pill(text: l.active ? "On sale" : "Paused", color: l.active ? .green : .orange)
                         if chip.alien { Pill(text: "Alien", color: .purple, symbol: "atom") }
                     }
+                    let specLine = accel.map { " · \(Fmt.memory($0.memoryGB)) \($0.memoryType) · \($0.bestPrecisionLabel) \(Fmt.tflops($0.best))" } ?? ""
                     Text(chip.alien
-                         ? "\(Fmt.money(chip.unitCost)) to make · selling at \(Fmt.money(l.price)) · up to \(Fmt.count(AlienFab.merchantPerLine(s) * 30.4))/month from your alien fab line\(s.alienFab.pendingCapacity > 0 ? " (expanding \(s.alienFab.pendingReady?.gameShort ?? ""))" : "")"
-                         : "\(Fmt.money(chip.unitCost)) to make · selling at \(Fmt.money(l.price)) · \(Fmt.count(l.capacityMonth))/month capacity\(l.pendingCapacity > 0 ? " (+\(Fmt.count(l.pendingCapacity)) from \(l.pendingReady?.gameShort ?? ""))" : "")")
+                         ? "\(Fmt.money(chip.unitCost)) to make · selling at \(Fmt.money(l.price))\(specLine) · up to \(Fmt.count(AlienFab.merchantPerLine(s) * 30.4))/month from your alien fab line\(s.alienFab.pendingCapacity > 0 ? " (expanding \(s.alienFab.pendingReady?.gameShort ?? ""))" : "")"
+                         : "\(Fmt.money(chip.unitCost)) to make · selling at \(Fmt.money(l.price))\(specLine) · \(Fmt.count(l.capacityMonth))/month capacity\(l.pendingCapacity > 0 ? " (+\(Fmt.count(l.pendingCapacity)) from \(l.pendingReady?.gameShort ?? ""))" : "")")
                         .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
                 Toggle("Sell to rival labs", isOn: Binding(get: { l.sellToRivals }, set: { v in store.act { $0.setChipLine(l.chipID, sellToRivals: v) } }))
                     .help("Rival labs are half the market. Every chip they buy makes their next models stronger.")
                 Toggle("On sale", isOn: Binding(get: { l.active }, set: { v in store.act { $0.setChipLine(l.chipID, active: v) } }))
+                    .help("Pause or resume external sales for \(chip.name).")
             }
             EqualColumns(minWidth: 120, spacing: 10, maxColumns: 5) {
                 LineStat(label: "Shipping", value: "\(Fmt.count(l.unitsToday * 30.4))/mo", tint: .blue)
@@ -193,12 +206,17 @@ private struct ChipLineCard: View {
                     Text("Price").font(.headline)
                     HStack {
                         Slider(value: $priceLog, in: log10(max(chip.unitCost * 1.05, 100))...log10(max(chip.unitCost * 2, ChipBusiness.listPrice(ref, s) * 12)))
+                            .accessibilityLabel("\(chip.name) sale price")
                             .accessibilityValue(Fmt.money(price))
                         Text(Fmt.money(price)).font(.callout.monospacedDigit().weight(.semibold)).frame(width: 90, alignment: .trailing)
                     }
-                    Text("\(Fmt.trim(value, 2))× the performance per dollar of a \(ref.name) at \(Fmt.money(ChipBusiness.listPrice(ref, s))) · buyers would take \(Fmt.count(demandAtPrice * 30.4))/month · margin \(Fmt.pct(max(0, 1 - chip.unitCost / max(price, 1)), decimals: 0))")
+                    let buyerPFDay = accel.flatMap { $0.best > 0 ? (price / (4 * 365)) / ($0.best / 1000.0) : nil }
+                    let pfNote = buyerPFDay.map { " · buyer \(Fmt.money($0))/\(accel?.bestPrecisionLabel ?? "FP8") PF-day (4-yr)" } ?? ""
+                    Text("\(Fmt.trim(value, 2))× the performance per dollar of a \(ref.name) at \(Fmt.money(ChipBusiness.listPrice(ref, s)))\(pfNote) · buyers would take \(Fmt.count(demandAtPrice * 30.4))/month · margin \(Fmt.pct(max(0, 1 - chip.unitCost / max(price, 1)), decimals: 0))")
                         .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Button("Set price") { store.act("Price updated") { $0.setChipLine(l.chipID, price: price) } }
+                        .help("Apply \(Fmt.money(price)) per chip for external sales.")
                 }
                 .frame(maxWidth: .infinity)
                 VStack(alignment: .leading, spacing: 8) {
@@ -206,18 +224,22 @@ private struct ChipLineCard: View {
                     if chip.alien {
                         HStack {
                             Slider(value: $capacityLog, in: 3...6.3)
+                                .accessibilityLabel("Monthly alien fab capacity expansion")
                                 .accessibilityValue("\(Fmt.count(capacity)) chips a month")
                             Text("+\(Fmt.count(capacity))/mo").font(.callout.monospacedDigit().weight(.semibold)).frame(width: 90, alignment: .trailing)
                         }
-                        Text("Costs \(Fmt.money(AlienFab.expansionCost(s, units: capacity))) up front and serves your own orders too. Online in about \(AlienFab.expansionDays(s) / 30 + 1) months.")
+                        Text("Costs \(Fmt.money(AlienFab.expansionCost(s, units: capacity))) up front and serves your own orders too. Online in about \(Fmt.plural(AlienFab.expansionDays(s) / 30 + 1, "month")).")
                             .font(.caption).foregroundStyle(.secondary)
                         Button("Expand the line") { store.act("Capacity reserved") { $0.addFabCapacity(l.chipID, units: capacity) } }
                             .disabled(s.alienFab.pendingCapacity > 0)
+                            .help(s.alienFab.pendingCapacity > 0 ? "An expansion of \(Fmt.count(s.alienFab.pendingCapacity))/mo is already under way (ready \(s.alienFab.pendingReady?.gameShort ?? "soon"))."
+                                                                 : "Add \(Fmt.count(capacity)) chips/month to your alien fab line.")
                     } else {
                         // 3.9: no more one-payment capacity: real production is wafers, packaging and HBM.
                         Text("This line keeps the \(Fmt.count(l.capacityMonth)) chips a month it has. New capacity for your own chips is booked as wafers, packaging and HBM on the Semiconductors page.")
                             .font(.caption).foregroundStyle(.secondary)
                         Button("Semiconductors") { store.open(.semiconductors) }
+                            .help("Book wafers, advanced packaging, and HBM on the Semiconductors page.")
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -228,7 +250,7 @@ private struct ChipLineCard: View {
                     ForEach(Array(buyers), id: \.key) { kv in
                         HStack {
                             Image(systemName: BigPlayerCatalog.isRival(kv.key) ? "flag.2.crossed.fill" : "building.2.fill")
-                                .foregroundStyle(BigPlayerCatalog.isRival(kv.key) ? .orange : .teal)
+                                .foregroundStyle(BigPlayerCatalog.isRival(kv.key) ? Color.orange : Color.teal)
                                 .frame(width: 20)
                             Text(BigPlayerCatalog.name(kv.key)).font(.callout)
                             Spacer()

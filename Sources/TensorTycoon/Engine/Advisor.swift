@@ -30,7 +30,7 @@ enum AdvisorFix: Hashable {
     case chipsOnSale(UUID)
     /// 3.9: bring a retired model back on sale.
     case unretire(UUID)
-    /// 3.9: put idle chips on experiments up to the full research boost.
+    /// 3.9: put idle chips on experiments up to the ~88 PF linear research knee.
     case fillResearch
     /// 3.9: end a month-to-month rental whose chips sit idle.
     case cancelRental(UUID)
@@ -65,7 +65,8 @@ enum Advisor {
         if s.cash < 0 {
             add("cash", .urgent, "exclamationmark.octagon.fill", "Out of cash", s.isPublicProgram
                 ? "An emergency appropriation in \(max(0, 14 - s.daysNegativeCash)) days costs oversight and probation. Cut costs or ask for funding."
-                : "Raise money, borrow, sell hardware or cut costs within \(60 - s.daysNegativeCash) days.", .funding)
+                : "Raise money, borrow, sell hardware or cut costs within \(max(0, 60 - s.daysNegativeCash)) days.",
+                s.isPublicProgram ? .publicFunding : .funding)
         } else if s.isPublicProgram, let months = Treasury.runwayMonths(s), months < 4 {
             add("runway", .urgent, "hourglass", "\(Fmt.trim(months, 1)) months of reserves", "Ask the committee for funding, or cut costs before the next quarterly budget.", .publicFunding)
         } else if let months = Treasury.runwayMonths(s), months < 4 {
@@ -132,7 +133,7 @@ enum Advisor {
         // Nothing training: the frontier moves without you.
         if !s.runs.contains(where: { $0.kind == .full && ($0.status == .running || $0.status == .postTraining || $0.status == .paused) }),
            let newest = s.models.filter({ !$0.preview }).map(\.created).max(), GameCalendar.daysBetween(newest, s.date) > 60,
-           pools.reduce(0, { $0 + $1.free }) >= 8 {
+           pools.reduce(0, { $0 + $1.free }) >= (Progression.isSmallLab(s) ? 4 : 8) {
             add("next-run", .info, "flask.fill", "No frontier run in progress", "Your newest model is \(GameCalendar.daysBetween(newest, s.date)) days old and chips are free. Rivals ship every few months.", .lab,
                 fix: s.ops.autoTrain ? nil : .enableDelegate("autoTrain"), "Let the COO plan it")
         }
@@ -142,8 +143,43 @@ enum Advisor {
             add("signature", .warning, "crown.fill", "Choose your lab's signature secret", "A research programme only you have, live from day one.", .research)
         }
         if s.researchQueue.isEmpty && !s.autoResearch {
-            add("research", .warning, "lightbulb.fill", "Research queue is empty", "Your researchers are idle. The research director keeps the queue full.", .research,
+            let idleNote = s.signature != nil && s.signatureLevel < SignatureSecret.maxLevel
+                ? "Daily RP is going to your signature programme instead."
+                : (s.researchBanked >= 1 ? "\(Fmt.count(s.researchBanked)) RP is banked waiting for your next project." : "Queue a project or turn on the research director.")
+            add("research", .warning, "lightbulb.fill", "Research queue is empty", "\(idleNote) The research director keeps the queue full.", .research,
                 fix: .autoResearch, "Turn on the director")
+        } else if let head = s.researchQueue.first, ResearchLab.blocked(s, head) {
+            add("research-blocked", .warning, "lightbulb.slash.fill", "Research head project is blocked",
+                ResearchLab.blockReason(s, head) ?? "\(ResearchLab.entryName(head)) can't start yet. Remove or reorder it on Research.", .research)
+        } else if !s.researchQueue.isEmpty && s.rpToday > 0 && ResearchLab.queueRate(s, total: s.rpToday) <= 0.0001 {
+            add("research-stalled", .warning, "pause.circle.fill", "Research queue is getting 0 RP/day",
+                "100% of daily RP is routed to your signature programme, alien study or moonshots. Lower those shares on Research to move the queue.", .research)
+        }
+        // 3.9: Paper Sprint ready when the queue is moving and cash is healthy (≥3× cost, ≥6 mo runway).
+        if let head = s.researchQueue.first, !ResearchLab.blocked(s, head), ResearchLab.canPaperSprint(s) == nil {
+            let cost = ResearchLab.paperSprintCost(s)
+            if s.cash >= cost * 3 && (Treasury.runwayMonths(s) ?? 99) >= 6 {
+                let rp = ResearchLab.paperSprintRP(s)
+                add("paper-sprint", .info, "bolt.badge.clock.fill", "Paper Sprint ready",
+                    "Spend \(Fmt.money(cost)) to push ~\(Fmt.count(rp)) RP into \(ResearchLab.entryName(head)) (\(ResearchLab.paperSprintCooldownDays)-day cooldown).", .research)
+            }
+        }
+        // 3.9: Category Mastery close to next tier (1–2 techniques left, within 5 percentage points of threshold).
+        if let near = ResearchCatalog.categoryMastery(s.researched).compactMap({ m -> (CategoryMastery, Int, Int)? in
+            guard let next = m.nextThreshold, m.total > 0 else { return nil }
+            let left = Int((next * Double(m.total)).rounded(.up)) - m.done
+            guard left > 0 && left <= 2 && m.fraction >= next - 0.05 else { return nil }
+            return (m, left, m.tier + 1)
+        }).sorted(by: { a, b in
+            if a.1 != b.1 { return a.1 < b.1 }
+            if a.0.fraction != b.0.fraction { return a.0.fraction > b.0.fraction }
+            return a.0.category.rawValue < b.0.category.rawValue
+        }).first {
+            let (m, left, nextTier) = near
+            let speedPct = Int(([0.0, 0.06, 0.14, 0.24, 0.35][nextTier] * 100).rounded())
+            let rpPct = [0.0, 0.005, 0.012, 0.02, 0.035][nextTier]
+            add("mastery-\(m.category.rawValue)", .info, "rosette", "\(m.category.rawValue) Mastery T\(nextTier) is close",
+                "\(m.done)/\(m.total) researched — \(left) more \(left == 1 ? "technique" : "techniques") unlocks +\(speedPct)% \(m.category.rawValue.lowercased()) speed and +\(Fmt.pct(rpPct, decimals: 1)) global RP.", .research)
         }
         let refinable = s.exoticOwned.filter { s.researched.contains($0) && (s.exoticMastery[$0] ?? 1) < Breakthroughs.maxMastery }
         if let r = refinable.first, s.researchQueue.count <= 1 && !s.researchQueue.contains(where: { $0.hasPrefix(Breakthroughs.refinePrefix) }) {
@@ -166,7 +202,7 @@ enum Advisor {
                 fix: fix.map { .deploy(model: m.id, accel: $0.0, chips: $0.1) },
                 fix.map { "Deploy \(Fmt.int($0.1)) chips (\(Fmt.count($0.2)) tokens/day)" } ?? "")
         }
-        if let m = s.models.filter({ $0.capacityTokensDay > 0 && $0.demandTokensDay > $0.capacityTokensDay * 1.15 }).max(by: { $0.demandTokensDay < $1.demandTokensDay }) {
+        if let m = s.models.filter({ $0.released && !$0.retired && $0.capacityTokensDay > 0 && $0.demandTokensDay > $0.capacityTokensDay * 1.15 }).max(by: { $0.demandTokensDay < $1.demandTokensDay }) {
             let fix = growFix(s, m)
             add("capacity-\(m.id)", .warning, "flame.fill", "\(m.name) is over capacity", "Demand is \(Int(m.demandTokensDay / m.capacityTokensDay * 100))% of capacity; users are churning.", .models,
                 fix: fix.map { .deploy(model: m.id, accel: $0.0, chips: $0.1) } ?? (s.ops.autoscale ? nil : .enableDelegate("autoscale")),
@@ -250,15 +286,22 @@ enum Advisor {
                 "When it ends, those chips leave your fleet and whatever runs on them gets cut back.", .compute, fix: .renewRental(r.id), "Renew it")
         }
 
-        // 3.9: research runs on chips you assign; below the cap every petaflop speeds every project.
+        // 3.9: garage 4 -> 16 kW electrical upgrade while cash is comfortable ($90K+ for a $45K job).
+        if let garage = s.sites.first(where: { $0.kind == .garage }), s.garagePowerKW < 16 && garage.capacityKW < 16, s.cash >= 90_000 {
+            let haveKW = max(garage.capacityKW, s.garagePowerKW)
+            add("garage-power", .info, "powerplug.fill", "Upgrade garage power to 16 kW",
+                "A $45K 240 V subpanel takes your garage from \(Fmt.trim(haveKW, 0)) kW to 16 kW — 4× the power for starter rigs before leasing a colo.", .progression)
+        }
+        // 3.9: research scales steeply up to the ~88 PF linear knee, then keeps rewarding mega-clusters logarithmically.
         let havePF = Sim.researchPF(s.researchChips)
         if (!s.researchQueue.isEmpty || s.autoResearch), havePF < Sim.researchComputeCapPF * 0.9, pools.contains(where: { $0.free > 0 && $0.accel.bf16 > 0 }) {
             var probe = s
             let n = probe.assignResearchChipsForCap()
             if n > 0 {
                 let onNow = s.researchChips.values.reduce(0, +)
+                let kneePct = Fmt.pct(min(1, havePF / Sim.researchComputeCapPF), decimals: 0)
                 add("research-chips", .warning, "flask.fill", "Research has \(onNow == 0 ? "no chips" : "only \(Fmt.int(onNow)) chips") working",
-                    "Experiments run at \(Fmt.trim(s.rpToday, 0)) RP/day. Researchers get faster with compute up to \(Fmt.int(onNow + n)) chips, and you have them idle.", .research,
+                    "Experiments run at \(Fmt.trim(s.rpToday, 0)) RP/day (\(kneePct) of the ~88 PF linear knee). Assigning \(Fmt.int(n)) idle chips reaches the full linear boost, with smaller log gains beyond.", .research,
                     fix: .fillResearch, "Put \(Fmt.int(n)) idle chips on research")
             }
         }
@@ -271,11 +314,13 @@ enum Advisor {
             add("waiting-chips", days > 90 ? .warning : .info, "shippingbox.fill", "\(Fmt.int(waitingChips)) chips are waiting for a datacenter",
                 "\(Fmt.money(paid)) of hardware sits at sites that aren't open; the first, \(first.site.name), opens \(first.site.ready.gameShort) (\(Agenda.daysText(days))). Until then they do no work.", .datacenters)
         }
-        // 3.9: paying for rented chips nobody uses.
+        // 3.9: paying for rented chips nobody uses (track remaining free per chip so multiple rentals don't double-count).
+        var spareFree: [String: Int] = Dictionary(uniqueKeysWithValues: pools.map { ($0.accel.id, min($0.free, $0.rented)) })
         for r in s.rentals {
-            guard let p = pools.first(where: { $0.accel.id == r.accelID }), p.free >= r.count, p.rented >= r.count else { continue }
+            guard let avail = spareFree[r.accelID], avail >= r.count, let p = pools.first(where: { $0.accel.id == r.accelID }) else { continue }
             let monthly = r.hourly * 24 * 30.4 * Double(r.count)
             guard monthly >= 20_000 else { continue }
+            spareFree[r.accelID] = avail - r.count
             let name = p.accel.name
             if r.end == nil {
                 add("idle-rental-\(r.id)", .warning, "creditcard.trianglebadge.exclamationmark", "\(Fmt.int(r.count))× \(name) rented and idle",
@@ -374,9 +419,82 @@ enum Advisor {
                 fix: .upgradeSecurity, "Upgrade to \(next.title) (\(Fmt.money(SecurityOps.upgradeCost(next, s))))")
         }
 
+        // 3.9: Upcoming Indie & Efficiency Contest for small labs (within 30 days).
+        if Progression.isSmallLab(s), let next = Contests.nextIndieContest(s), next.daysAway <= 30 {
+            let entry = Contests.indieEligibleModel(s)
+            let cpNote = s.indieContestWins == 0 ? " + 1 CP on your first win" : ""
+            add("indie-contest", .info, "trophy.fill", "\(next.name) \(Agenda.daysText(next.daysAway))",
+                entry.map { "\($0.name) qualifies for the \(next.domain) Indie & Efficiency track ($75K–$250K purse, $250K credits\(cpNote))." }
+                    ?? "Small labs can enter any released model in the \(next.domain) track ($75K–$250K purse, $250K credits\(cpNote)). Ship a model first.",
+                .events)
+        }
+
+        // Strategy: near-miss Build Synergy (only genuinely perk-unlockable ones) and unspent Culture Points (flattened 1/1/2/3/4).
+        let nearMisses = TraitSynergies.nearMiss(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit)
+        if let pick = nearMisses.compactMap({ syn -> (TraitSynergy, CulturePerk, Int)? in
+            guard let perkID = synergyPerkUnlock(syn.id, s), let perk = CultureCatalog.byID[perkID] else { return nil }
+            let cpNeed = branchCPNeeded(to: perk, owned: s.perks)
+            return (syn, perk, cpNeed)
+        }).sorted(by: { a, b in
+            let aReady = s.culturePoints >= a.2, bReady = s.culturePoints >= b.2
+            if aReady != bReady { return aReady }
+            if a.2 != b.2 { return a.2 < b.2 }
+            return a.0.name < b.0.name
+        }).first {
+            let (syn, perk, cpNeed) = pick
+            let readyText = s.culturePoints >= cpNeed ? "You have the CP now." : "Needs \(cpNeed) CP total (\(s.culturePoints) available)."
+            add("synergy-\(syn.id)", .info, "sparkles.rectangle.stack.fill", "Build synergy almost active: \(syn.name)",
+                "One perk path away (\(perk.name) in \(perk.branch.rawValue)). \(syn.summary). \(readyText)", .strategy)
+        }
+        if s.culturePoints >= 2 {
+            let affordable = CultureCatalog.all.filter { p in
+                !s.perks.contains(p.id) && p.cost <= s.culturePoints && isPerkUnlockable(p, owned: s.perks)
+            }
+            if !affordable.isEmpty {
+                let mastered = CultureCatalog.masteredBranches(s.perks)
+                if let capstone = affordable.first(where: { $0.tier == 5 }) {
+                    add("culture-cp", .info, "theatermasks.fill", "\(capstone.branch.rawValue) mastery ready (\(s.culturePoints) CP)",
+                        "Adopt \(capstone.name) (\(capstone.cost) CP) to complete all 5 tiers and unlock free \(capstone.branch.capstoneLabel.lowercased()). Tiers cost 1/1/2/3/4 CP; respec fee \(CultureCatalog.respecCost) CP.", .strategy)
+                } else {
+                    let closeBranch = CultureBranch.allCases
+                        .filter { !mastered.contains($0) }
+                        .map { b -> (CultureBranch, Int) in
+                            (b, CultureCatalog.all.filter { $0.branch == b && s.perks.contains($0.id) }.count)
+                        }
+                        .filter { $0.1 >= 2 }
+                        .max { $0.1 < $1.1 }
+                    let masteryHint = closeBranch.map { " \($0.0.rawValue) is at \($0.1)/5 tiers toward its free capstone." }
+                        ?? (!mastered.isEmpty ? " \(mastered.count) branch\(mastered.count == 1 ? "" : "es") already mastered." : "")
+                    add("culture-cp", .info, "theatermasks.fill", "\(s.culturePoints) culture points unspent",
+                        "\(affordable.count) perk\(affordable.count == 1 ? "" : "s") affordable now (tiers cost 1/1/2/3/4 CP; respec fee \(CultureCatalog.respecCost) CP).\(masteryHint)", .strategy)
+                }
+            }
+        }
+
         // People
         if s.employees.count >= Economy.officeCapacity(s) {
-            add("office", .info, "building.2.fill", "Office is full", "Upgrade it to keep hiring.", .team, fix: .upgradeOffice, "Move to a bigger office")
+            if s.officeLevel + 1 < Economy.officeLevels.count {
+                let next = Economy.office(s, s.officeLevel + 1)
+                add("office", .info, "building.2.fill", "Office is full (\(Economy.officeCapacity(s)) seats)",
+                    "Move into \(next.name) (\(Fmt.int(next.capacity)) seats, \(Fmt.money(next.monthly * 3)) fit-out) or open a satellite office on Team.", .team,
+                    fix: .upgradeOffice, "Move to \(next.name)")
+            } else {
+                add("office", .info, "building.2.fill", "HQ and offices are full (\(Economy.officeCapacity(s)) seats)",
+                    "You already hold the largest campus. Open or expand a satellite office on Team to keep hiring.", .team)
+            }
+        }
+        let promotable = s.employees.filter { s.canPromote($0) }
+        if !promotable.isEmpty {
+            if let diva = promotable.filter({ $0.talent == .diva }).max(by: { $0.skill < $1.skill }) {
+                let others = promotable.count - 1
+                add("promote-team", .info, "person.badge.shield.checkmark.fill", "Promote \(diva.name) to replace Brilliant Diva",
+                    "Eligible veteran (1+ yr, skill \(Int(diva.skill))). Promoting swaps out Brilliant Diva to stop peer morale drain (+20% pay, +3 skill, +15 morale)."
+                        + (others > 0 ? " \(others) other veteran\(others == 1 ? " is" : "s are") eligible too." : ""), .team)
+            } else if let top = promotable.max(by: { $0.skill < $1.skill }) {
+                add("promote-team", .info, "person.badge.shield.checkmark.fill",
+                    promotable.count == 1 ? "\(top.name) is ready for promotion" : "\(promotable.count) veterans ready for promotion",
+                    "1+ year tenure and skill 65+. Promote into a specialty, Mentor, Workhorse or Loyal (+20% pay, +3 skill, +15 morale).", .team)
+            }
         }
         let underpaid = s.employees.filter { $0.salary < Macro.salary($0.role, s.year) * 0.75 }
         if underpaid.count >= 3 && !s.ops.autoRaises {
@@ -393,6 +511,73 @@ enum Advisor {
         // 3.9: an inbox offer with three days or less to go comes back even if it was hidden, so it never answers itself unseen.
         let dueSoon = Set(s.decisions.filter { !Alerts.isUrgent($0) && Agenda.daysLeft($0, today: today) <= 3 }.map { "inbox-\($0.id)" })
         return out.filter { item in dueSoon.contains(item.id) || (s.snoozed[item.id].map { $0 <= today } ?? true) }.sorted { $0.level > $1.level }
+    }
+
+    /// 3.9: true when a perk is tier 1 or its preceding tier in the same branch is already owned.
+    private static func isPerkUnlockable(_ perk: CulturePerk, owned: Set<String>) -> Bool {
+        if perk.tier <= 1 { return true }
+        return CultureCatalog.all.contains { $0.branch == perk.branch && $0.tier == perk.tier - 1 && owned.contains($0.id) }
+    }
+
+    /// 3.9: cumulative CP required to unlock `perk` (including any missing lower tiers in its branch).
+    private static func branchCPNeeded(to perk: CulturePerk, owned: Set<String>) -> Int {
+        CultureCatalog.all
+            .filter { $0.branch == perk.branch && $0.tier <= perk.tier && !owned.contains($0.id) }
+            .reduce(0) { $0 + $1.cost }
+    }
+
+    /// 3.9: returns the culture perk that completes a near-miss synergy when its missing requirement is actually perk-reachable.
+    private static func synergyPerkUnlock(_ id: String, _ s: GameState) -> String? {
+        let d = s.doctrine, b = s.background, perks = s.perks, kit = s.kit
+        switch id {
+        case "open_standard":
+            let doc = d == .open || d == .distillers
+            guard doc else { return nil }
+            let bgOrPerk = b == .ossMaintainer || perks.contains("o2")
+            let third = kit.contains("dev_darling") || kit.contains("oss_hype_machine") || kit.contains("strict_open_charter") || perks.contains("o4")
+            if !bgOrPerk && third { return "o2" }
+            if bgOrPerk && !third { return "o4" }
+            return nil
+        case "fullstack_foundry":
+            let doc = d == .hardware, bg = b == .chipArchitect || b == .hardwareExec
+            return (doc && bg && !perks.contains("h2")) ? "h2" : nil
+        case "small_and_mighty":
+            let doc = d == .efficiency || d == .boutique || d == .distillers
+            guard doc else { return nil }
+            let p = perks.contains("d1") || perks.contains("r2")
+            let third = kit.contains("distill_playbook") || kit.contains("lora_forge") || perks.contains("d5")
+            if !p && third { return perks.contains("r1") ? "r2" : "d1" }
+            if p && !third { return "d5" }
+            return nil
+        case "verifiable_ascent":
+            let bg = b == .rlLead
+            let p = perks.contains("d3") || perks.contains("d4")
+            let card = kit.contains("rl_gym_architects") || kit.contains("verifier_farm") || kit.contains("self_play")
+            return (bg && card && !p) ? "d3" : nil
+        case "constitutional_fortress":
+            guard d == .safety else { return nil }
+            let bgOrPerk = b == .policy || perks.contains("s3")
+            let third = kit.contains("reg_friend") || kit.contains("gov_pipeline") || kit.contains("safety_lead") || perks.contains("s4")
+            if !bgOrPerk && third { return "s3" }
+            if bgOrPerk && !third { return "s4" }
+            return nil
+        case "ai_for_humanity":
+            guard d == .science && b == .scientist && !perks.contains("r3") && !perks.contains("o3") else { return nil }
+            guard let r3 = CultureCatalog.byID["r3"], let o3 = CultureCatalog.byID["o3"] else { return "r3" }
+            return branchCPNeeded(to: o3, owned: perks) < branchCPNeeded(to: r3, owned: perks) ? "o3" : "r3"
+        case "velocity_engine":
+            let doc = d == .inference, bg = b == .inferenceArchitect
+            let third = kit.contains("disagg_pioneers") || perks.contains("p2")
+            return (doc && bg && !third) ? "p2" : nil
+        case "frontier_architects":
+            let doc = d == .moonshot || d == .scaling
+            let bg = b == .researcher || b == .optimizerTheorist
+            guard doc && bg && !perks.contains("r4") && !perks.contains("a3") else { return nil }
+            guard let r4 = CultureCatalog.byID["r4"], let a3 = CultureCatalog.byID["a3"] else { return "r4" }
+            return branchCPNeeded(to: a3, owned: perks) < branchCPNeeded(to: r4, owned: perks) ? "a3" : "r4"
+        default:
+            return nil
+        }
     }
 
     /// 3.9: whether a run's model still fits in memory on `chips` lead chips (the check `resizeRun` makes).

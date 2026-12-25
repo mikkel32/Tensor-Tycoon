@@ -38,6 +38,8 @@ struct HallOfFame: Codable {
         Kind(id: "papers", title: "Papers accepted", symbol: "doc.text.magnifyingglass"),
         Kind(id: "bestPapers", title: "Best-paper awards", symbol: "rosette"),
         Kind(id: "contests", title: "Challenges won", symbol: "trophy.circle.fill"),
+        Kind(id: "indieWins", title: "Indie challenges won", symbol: "trophy.fill"),
+        Kind(id: "masteredBranches", title: "Culture branches mastered", symbol: "square.stack.3d.up.fill"),
         Kind(id: "achievements", title: "Achievements in one game", symbol: "medal.fill"),
     ]
 
@@ -46,23 +48,26 @@ struct HallOfFame: Codable {
     /// This game's numbers for each record (nil: nothing to show yet).
     static func values(_ s: GameState) -> [String: (Double, String)] {
         var v: [String: (Double, String)] = [:]
-        if s.valuation > 0 { v["valuation"] = (s.valuation, "\(Fmt.money(s.valuation)) in \(s.date.gameMonth)") }
-        if let best = s.history.suffix(12).count == 12 ? s.history.suffix(12).reduce(0, { $0 + $1.revenue }) : nil, best > 0 {
+        if s.valuation.isFinite && s.valuation > 0 { v["valuation"] = (s.valuation, "\(Fmt.money(s.valuation)) in \(s.date.gameMonth)") }
+        if let best = s.history.suffix(12).count == 12 ? s.history.suffix(12).reduce(0, { $0 + $1.revenue }) : nil, best.isFinite, best > 0 {
             v["revenue"] = (best, "\(Fmt.money(best)) in the year to \(s.date.gameMonth)")
         }
         if let first = s.fun.firstNo1 {
-            let days = Double(GameCalendar.daysBetween(s.startDate, first))
+            let days = max(0, Double(GameCalendar.daysBetween(s.startDate, first)))
             v["fastestNo1"] = (days, "\(Int(days / 30.44)) months (\(first.gameMonth), from \(s.startDate.ym.year))")
         }
-        if s.monthsAtTop > 0 { v["monthsTop"] = (Double(s.monthsAtTop), "\(s.monthsAtTop) months in a row") }
+        if s.monthsAtTop > 0 { v["monthsTop"] = (Double(s.monthsAtTop), "\(s.monthsAtTop) month\(s.monthsAtTop == 1 ? "" : "s") in a row") }
         let claimed = s.milestoneWins.filter { $0.labID == "player" }.count
-        if claimed > 0 { v["milestones"] = (Double(claimed), "\(claimed) milestones") }
+        if claimed > 0 { v["milestones"] = (Double(claimed), "\(claimed) milestone\(claimed == 1 ? "" : "s")") }
         let accepted = s.fun.papers.filter { $0.outcome == .poster || $0.outcome == .oral || $0.outcome == .best }.count
-        if accepted > 0 { v["papers"] = (Double(accepted), "\(accepted) papers") }
+        if accepted > 0 { v["papers"] = (Double(accepted), "\(accepted) paper\(accepted == 1 ? "" : "s")") }
         let best = s.fun.papers.filter { $0.outcome == .best }.count
-        if best > 0 { v["bestPapers"] = (Double(best), "\(best) awards") }
+        if best > 0 { v["bestPapers"] = (Double(best), "\(best) award\(best == 1 ? "" : "s")") }
         let wins = s.fun.contests.filter { $0.standings.first?.lab == "player" }.count
-        if wins > 0 { v["contests"] = (Double(wins), "\(wins) wins") }
+        if wins > 0 { v["contests"] = (Double(wins), "\(wins) win\(wins == 1 ? "" : "s")") }
+        if s.indieContestWins > 0 { v["indieWins"] = (Double(s.indieContestWins), "\(s.indieContestWins) indie win\(s.indieContestWins == 1 ? "" : "s")") }
+        let mastered = CultureCatalog.masteredBranches(s.perks).count
+        if mastered > 0 { v["masteredBranches"] = (Double(mastered), "\(mastered) of \(CultureBranch.allCases.count) branches") }
         if !s.achievements.isEmpty { v["achievements"] = (Double(s.achievements.count), "\(s.achievements.count) of \(AchievementCatalog.all.count)") }
         return v
     }
@@ -87,9 +92,10 @@ struct HallOfFame: Codable {
         }
         if let o = s.fun.scenarioOutcome, let d = FunCatalog.scenarioByID[s.fun.scenarioID] {
             let old = scenarios[d.id]
-            if old.map({ Double(o.score) > $0.value }) ?? true {
+            let score = Double(o.score)
+            if score.isFinite, old.map({ score > $0.value }) ?? true {
                 if let old, old.game != game { broken.append("\(d.title) high score") }
-                scenarios[d.id] = HallRecord(value: Double(o.score), company: s.companyName,
+                scenarios[d.id] = HallRecord(value: score, company: s.companyName,
                                              detail: "\(o.won ? "Won" : "Lost") in \(o.date.gameMonth)", game: game)
             }
         }

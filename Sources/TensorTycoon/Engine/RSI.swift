@@ -49,22 +49,25 @@ enum RSI {
 
     static func forecast(target: RSITarget, autonomy: Int, oversight: Double, accelID: String, chips: Int,
                          c: Double, _ s: GameState, _ b: ResearchBonuses) -> Forecast {
+        let autoIdx = clamp(autonomy, 0, autonomyGain.count - 1)
         let pf = effectivePF(accelID: accelID, chips: chips, oversight: oversight, s, b)
-        var days = clamp(14 / pow(max(pf, 1) / 1000, 0.35), 1, 60) / autonomySpeed[autonomy]
+        var days = clamp(14 / pow(max(pf, 1) / 1000, 0.35), 1, 60) / autonomySpeed[autoIdx]
         if accelID == "tpu8t" { days *= 0.85 }
         let maxGain = maxGainFor(pf: pf, cStart: c, s, b)
-        let gain = 0.03 * autonomyGain[autonomy] * (target == .capabilities ? 1 : 0.15) * (s.signatureAt(.lodestar, 5) ? 1.3 : 1)
-        let drift = 1.1 * autonomyDrift[autonomy] * max(0.05, 1 - 1.6 * oversight) * (1 - safetyFactor(s, b)) * (b.has(.aiControl) ? 0.65 : 1) * s.traits.driftKeep
+        let rsiScale = max(0.3, 1 + (s.traits.rsi.isFinite ? s.traits.rsi : 0))
+        let gain = 0.03 * autonomyGain[autoIdx] * (target == .capabilities ? 1 : 0.15) * rsiScale * (s.signatureAt(.lodestar, 5) ? 1.3 : 1)
+        let rawDrift = 1.1 * autonomyDrift[autoIdx] * max(0.05, 1 - 1.6 * oversight) * (1 - safetyFactor(s, b)) * (b.has(.aiControl) ? 0.65 : 1) * s.traits.driftKeep
             * (s.signatureAt(.keel, 3) ? 0.7 : 1)
-        let rp = target == .research ? researchRP(pf: pf, c: c, autonomy: autonomy, s) : 0
+        let drift = rawDrift.isFinite ? max(0, rawDrift) : 0
+        let rp = target == .research ? researchRP(pf: pf, c: c, autonomy: autoIdx, s) : 0
         // A what-if probe: built without drawing game IDs (StableID), so forecasting never changes the game.
         var probe = StableID.isolated {
-            RSIRun(name: "", baseModelID: StableID.next(), design: ModelDesign(), started: s.date, target: target, autonomy: autonomy,
+            RSIRun(name: "", baseModelID: StableID.next(), design: ModelDesign(), started: s.date, target: target, autonomy: autoIdx,
                    oversight: oversight, checkpointEvery: 1, accelID: accelID, chips: chips, cStart: c, c: c, cMeasured: c,
                    reasoning: 0, code: 0, agent: 0, arena: 0)
         }
         probe.oversight = oversight
-        let insight = target == .architecture ? architectureInsight(pf: pf, c: c, autonomy: autonomy, s) : 0
+        let insight = target == .architecture ? architectureInsight(pf: pf, c: c, autonomy: autoIdx, s, bonuses: b) : 0
         return Forecast(effectivePF: pf, daysPerGeneration: days, firstGain: gain, maxGain: maxGain,
                         driftPerGeneration: drift, rpPerDay: rp, detection: detection(probe, s, b), insightPerDay: insight)
     }
@@ -104,8 +107,12 @@ enum RSI {
     }
 
     /// Alien-architecture insight per day from a model searching its own design space.
-    static func architectureInsight(pf: Double, c: Double, autonomy: Int, _ s: GameState) -> Double {
-        0.4 * sqrt(max(pf, 0)) * exp(0.8 * min(1.5, c - Macro.frontier(s.year))) * autonomyGain[autonomy] * (1 + s.traits.insight + s.bonuses.insight)
+    static func architectureInsight(pf: Double, c: Double, autonomy: Int, _ s: GameState, bonuses b: ResearchBonuses? = nil) -> Double {
+        let autoIdx = clamp(autonomy, 0, autonomyGain.count - 1)
+        let insightBonus = (b ?? s.bonuses).insight
+        let scale = max(0.3, 1 + (s.traits.insight.isFinite ? s.traits.insight : 0) + insightBonus)
+        let raw = 0.4 * sqrt(max(pf, 0)) * exp(0.8 * min(1.5, c - Macro.frontier(s.year))) * autonomyGain[autoIdx] * scale
+        return raw.isFinite ? max(0, raw) : 0
     }
 
     // MARK: Daily step
@@ -115,22 +122,25 @@ enum RSI {
         for i in s.rsiRuns.indices where s.rsiRuns[i].status == .running {
             guard let a = HardwareCatalog.get(s.rsiRuns[i].accelID) else { continue }
             let run = s.rsiRuns[i]
+            let autoIdx = clamp(run.autonomy, 0, autonomySpeed.count - 1)
             let pf = effectivePF(accelID: run.accelID, chips: run.chips, oversight: run.oversight, s, b)
+            guard pf.isFinite, pf >= 0 else { continue }
             s.rsiRuns[i].flops += pf / max(1 - run.oversight, 0.01) * 1e15 * 86_400
             s.lifetimeFLOPs += pf * 1e15 * 86_400
             s.rsiRuns[i].cost += Economy.chipDailyCost(a, count: run.chips, state: s)
             if run.target == .research {
-                let rp = researchRP(pf: pf, c: run.c, autonomy: run.autonomy, s)
+                let rp = researchRP(pf: pf, c: run.c, autonomy: autoIdx, s)
                 s.rsiRPToday += rp
                 s.rsiRuns[i].rpGenerated += rp
             } else if run.target == .architecture {
-                let insight = architectureInsight(pf: pf, c: run.c, autonomy: run.autonomy, s)
+                let insight = architectureInsight(pf: pf, c: run.c, autonomy: autoIdx, s, bonuses: b)
                 s.xenoInsightToday += insight
                 s.rsiRuns[i].rpGenerated += insight
             }
-            var days = clamp(14 / pow(max(pf, 1) / 1000, 0.35), 1, 60) / autonomySpeed[run.autonomy]
+            var days = clamp(14 / pow(max(pf, 1) / 1000, 0.35), 1, 60) / autonomySpeed[autoIdx]
             if run.accelID == "tpu8t" { days *= 0.85 }
             days *= generationCost(run, maxGain: maxGainFor(pf: pf, cStart: run.cStart, s, b))
+            guard days.isFinite, days > 0 else { continue }
             s.rsiRuns[i].genProgress += 1 / days
             while s.rsiRuns[i].genProgress >= 1 && s.rsiRuns[i].status == .running {
                 s.rsiRuns[i].genProgress -= 1
@@ -146,24 +156,26 @@ enum RSI {
 
     static func nextGeneration(_ s: inout GameState, _ i: Int, pf: Double, _ b: ResearchBonuses) {
         var run = s.rsiRuns[i]
+        let autoIdx = clamp(run.autonomy, 0, autonomyGain.count - 1)
         run.generation += 1
         let p = run.c - run.cStart
         let maxGain = maxGainFor(pf: pf, cStart: run.cStart, s, b)
         let ceiling = max(0.03, 1 - pow(max(0, p) / max(maxGain, 0.01), 2))
-        var dc = 0.03 * autonomyGain[run.autonomy] * (1 + 1.5 * max(0, p)) * ceiling * (1 + s.traits.rsi) * (s.signatureAt(.lodestar, 5) ? 1.3 : 1)
+        let rsiScale = max(0.3, 1 + (s.traits.rsi.isFinite ? s.traits.rsi : 0))
+        var dc = 0.03 * autonomyGain[autoIdx] * (1 + 1.5 * max(0, p)) * ceiling * rsiScale * (s.signatureAt(.lodestar, 5) ? 1.3 : 1)
         if run.target != .capabilities { dc *= 0.15 }
         // Past its ceiling a run gains nothing more; below it, never overshoot.
         let room = max(0, run.cStart + maxGain - run.c)
-        dc = min(dc, room)
+        dc = dc.isFinite ? min(max(0, dc), room) : 0
 
         // Alignment drift (hidden). Oversight and safety work slow it down.
-        var drift = s.rng.range(0.4, 1.8) * autonomyDrift[run.autonomy] * max(0.05, 1 - 1.6 * run.oversight)
+        var drift = s.rng.range(0.4, 1.8) * autonomyDrift[autoIdx] * max(0.05, 1 - 1.6 * run.oversight)
             * (1 - safetyFactor(s, b)) * (1 + 0.6 * max(0, p))
         if b.has(.aiControl) { drift *= 0.65 }
         drift *= s.traits.driftKeep * (s.signatureAt(.keel, 3) ? 0.7 : 1)
-        run.alignment -= drift
+        if drift.isFinite && drift > 0 { run.alignment -= drift }
         if run.oversight >= 0.25 { run.alignment += 0.4 }
-        run.alignment = clamp(run.alignment, 0, 100)
+        run.alignment = run.alignment.isFinite ? clamp(run.alignment, 0, 100) : 50
 
         // Reward hacking: low alignment means some "gains" only fool the evals.
         let hackP = max(0, (60 - run.alignment) / 120)
@@ -342,14 +354,15 @@ extension GameState {
         let free = recallLeased(accelID, needing: chips)
         if chips > free { return "Only \(free) free chips of that type.\(leasedNote(accelID))" }
         if rsiRuns.contains(where: { $0.baseModelID == baseModelID && $0.status != .halted }) { return "That model already has an active run." }
-        let run = RSIRun(name: "\(m.name)-SI", baseModelID: m.id, design: m.design, started: date, target: target, autonomy: autonomy,
-                         oversight: oversight, checkpointEvery: checkpointEvery, accelID: accelID, chips: chips,
+        let safeAutonomy = clamp(autonomy, 0, RSIRun.autonomyNames.count - 1)
+        let run = RSIRun(name: "\(m.name)-SI", baseModelID: m.id, design: m.design, started: date, target: target, autonomy: safeAutonomy,
+                         oversight: clamp(oversight, 0, 0.5), checkpointEvery: max(1, checkpointEvery), accelID: accelID, chips: chips,
                          cStart: m.c, c: m.c, cMeasured: m.c, reasoning: m.reasoningBoost, code: m.codeBoost, agent: m.agentBoost,
                          arena: m.arenaBonus, alignment: clamp(70 + m.safety * 0.3, 0, 100), alignmentMeasured: clamp(70 + m.safety * 0.3, 0, 100))
         rsiRuns.append(run)
         Achievements.unlock(&self, "rsi_start")
         Sim.news(&self, "Self-improvement run started: \(run.name)",
-                 "\(target.rawValue) target, \(RSIRun.autonomyNames[autonomy].lowercased()), \(Int(oversight * 100))% oversight, \(Fmt.int(chips)) accelerators.",
+                 "\(target.rawValue) · \(RSIRun.autonomyNames[safeAutonomy].lowercased()), \(Int(run.oversight * 100))% oversight, \(Fmt.int(chips)) accelerators.",
                  .research, image: "supercomputer", important: true)
         return nil
     }
@@ -370,11 +383,12 @@ extension GameState {
         if autonomy == 2 && !bonuses.has(.rsi) { return "Full autonomy needs Recursive Self-Improvement research." }
         let free = Economy.freeChips(self, rsiRuns[i].accelID) + (rsiRuns[i].status == .running ? rsiRuns[i].chips : 0)
         if chips > free { return "Only \(free) chips available." }
-        rsiRuns[i].autonomy = autonomy
-        rsiRuns[i].oversight = oversight
-        rsiRuns[i].checkpointEvery = checkpointEvery
+        let safeAutonomy = clamp(autonomy, 0, RSIRun.autonomyNames.count - 1)
+        rsiRuns[i].autonomy = safeAutonomy
+        rsiRuns[i].oversight = clamp(oversight, 0, 0.5)
+        rsiRuns[i].checkpointEvery = max(1, checkpointEvery)
         rsiRuns[i].chips = max(1, chips)
-        RSI.log(&self, i, "Settings: \(RSIRun.autonomyNames[autonomy]), oversight \(Int(oversight * 100))%, checkpoint every \(checkpointEvery) gen, \(Fmt.int(chips)) chips.")
+        RSI.log(&self, i, "Updated: \(RSIRun.autonomyNames[safeAutonomy]), \(Int(rsiRuns[i].oversight * 100))% oversight, checkpoint every \(rsiRuns[i].checkpointEvery) gen, \(Fmt.int(rsiRuns[i].chips)) chips.")
         return nil
     }
 

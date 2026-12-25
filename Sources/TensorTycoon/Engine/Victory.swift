@@ -33,7 +33,7 @@ enum VictoryPath: String, CaseIterable, Identifiable, Sendable {
         case .empire: "Reach a $10T valuation, or $1T of personal net worth (after 2030 the bar rises with what frontier labs are worth)."
         case .dominance: "Hold the #1 model for 24 months in a row while taking 40% of the API market."
         case .guardian: "Keep a safety score of 95+ with a top-3 model for 12 months in a row."
-        case .xeno: "Discover three alien architectures and ship a million alien chips."
+        case .xeno: "Discover four alien architectures and either ship a million alien chips or complete Contact."
         case .publicService: "Build a level-4 National AI Service with 12 delivered missions, oversight 75+ and safety 70+."
         }
     }
@@ -110,7 +110,7 @@ enum Victory {
             score += s.world.publicTrust * 2
             score -= Double(s.publicProgram.failedMissions) * 40
         } else {
-            score += 10 * log10(1 + max(0, s.founderNetWorth) / 1e6) * 10
+            score += 10 * log10(1 + max(0, s.founderNetWorth.isFinite ? s.founderNetWorth : 0) / 1e6) * 10
         }
         score += Double(s.achievements.count) * 40
         score += Double(s.victories.count) * 1_000

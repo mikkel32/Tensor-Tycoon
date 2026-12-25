@@ -15,9 +15,11 @@ enum TrainingSystems {
     /// relevance fades linearly from half a decade away to zero at two decades. Two decades is a substantial
     /// extrapolation, not a hard claim that an old recipe is useless for every other purpose.
     static func evidence(_ d: ModelDesign, state s: GameState, flops: Double) -> RecipeEvidence {
-        guard let learning = s.recipeLearning.first(where: { $0.signature == d.recipeSignature }) else { return RecipeEvidence() }
+        guard flops.isFinite, flops > 0,
+              let learning = s.recipeLearning.first(where: { $0.signature == d.recipeSignature }) else { return RecipeEvidence() }
         let logC = log10(max(flops, 1e12))
         let relevant = learning.observations.compactMap { observation -> (RecipeObservation, Double)? in
+            guard observation.compute.isFinite, observation.compute > 0, observation.residual.isFinite else { return nil }
             let distance = abs(logC - log10(max(observation.compute, 1e12)))
             let weight: Double
             if distance <= 0.5 { weight = 1 }
@@ -38,6 +40,7 @@ enum TrainingSystems {
         }
         guard count >= 2 else { return out }
         let mean = relevant.reduce(0.0) { $0 + $1.0.residual * $1.1 } / total
+        guard mean.isFinite else { return out }
         let n = min(24, total)
         let effective = min(12, n)
         let shrinkage = effective / (effective + 6)
@@ -54,7 +57,7 @@ enum TrainingSystems {
         if policy.redTeam, TrainingInterventions.redTeamBlocker(s, s.runs[i]) == nil {
             TrainingInterventions.redTeam(&s, i)
             s.runs[i].automationActions += 1
-            Training.runLog(&s, i, "Supervisor red-teamed the reasoning environments before launch of the RL stage.")
+            Training.runLog(&s, i, "Supervisor red-teamed the reasoning-RL environments before the stage began.")
         }
 
         if policy.investigate, s.runs[i].spikes > 0, !s.runs[i].investigated,
@@ -65,20 +68,25 @@ enum TrainingSystems {
         }
 
         guard policy.diagnostics, s.runs[i].status == .running else { return }
+        let cap = policy.spendingCap.isFinite ? max(0, policy.spendingCap) : 0
+        let reserve = policy.cashReserve.isFinite ? max(0, policy.cashReserve) : 0
         for milestone in diagnosticMilestones where s.runs[i].progress >= milestone && !s.runs[i].automationMilestones.contains(milestone) {
             let cost = TrainingInterventions.diagnoseCost(s, s.runs[i]).money
-            let affordable = s.runs[i].automationSpent + cost <= max(0, policy.spendingCap)
-                && s.cash - cost >= max(0, policy.cashReserve)
+            let underCap = cost.isFinite && s.runs[i].automationSpent + cost <= cap
+            let aboveReserve = cost.isFinite && s.cash - cost >= reserve
+            let affordable = underCap && aboveReserve
+            let pctLabel = Int((milestone * 100).rounded())
             if affordable, TrainingInterventions.diagnoseBlocker(s, s.runs[i]) == nil {
                 _ = TrainingInterventions.diagnose(&s, i)
                 s.runs[i].automationSpent += cost
                 s.runs[i].automationActions += 1
                 s.runs[i].automationDiagnostics += 1
                 s.runs[i].automationMilestones.append(milestone)
-                Training.runLog(&s, i, "Supervisor completed the \(Int(milestone * 100))% diagnostic within its spending safeguards.")
+                Training.runLog(&s, i, "Supervisor completed the \(pctLabel)% diagnostic (\(Fmt.money(cost))) within its spending safeguards.")
             } else if !affordable {
                 s.runs[i].automationMilestones.append(milestone)
-                Training.runLog(&s, i, "Supervisor skipped the \(Int(milestone * 100))% diagnostic: its cash reserve or per-run spending cap protected the budget.")
+                let reason = !underCap ? "per-run cap of \(Fmt.money(cap))" : "cash reserve of \(Fmt.money(reserve))"
+                Training.runLog(&s, i, "Supervisor skipped the \(pctLabel)% diagnostic (\(Fmt.money(cost))): protected by its \(reason).")
             }
         }
         s.runs[i].automationMilestones.sort()
@@ -86,13 +94,14 @@ enum TrainingSystems {
 
     /// Captures one full run exactly once and updates its recipe's bounded evidence set.
     static func recordOutcome(_ s: inout GameState, run: TrainingRun, model: AIModel) {
-        guard run.kind == .full, run.status == .done, !s.trainingOutcomes.contains(where: { $0.runID == run.id }) else { return }
+        guard run.kind == .full, run.status == .done, run.flopsTotal.isFinite, run.flopsTotal > 0,
+              !s.trainingOutcomes.contains(where: { $0.runID == run.id }) else { return }
         let base = run.forecast?.baseC ?? model.cForecast
         // Remove the learning rate actually earned and known incident damage. What remains is evidence about the
         // recipe, not a lesson that an unlucky hardware storm makes the architecture worse.
         let bugAdjustment = run.bugFound ? 0 : run.bugPenalty
         let adjusted = model.c - base - run.lrCreditAtEnd + run.qualityPenalty + bugAdjustment
-        let residual = clamp(adjusted, -0.25, 0.25)
+        let residual = adjusted.isFinite ? clamp(adjusted, -0.25, 0.25) : 0
         let outcome = RunOutcome(runID: run.id, blueprintID: run.blueprintID, name: run.design.name,
                                  signature: run.design.recipeSignature, date: run.finished ?? s.date,
                                  compute: run.flopsTotal, forecastC: run.forecast?.c ?? model.cForecast,
@@ -129,7 +138,8 @@ enum TrainingSystems {
         }
         if s.recipeLearning.count > maxRecipeLearning { s.recipeLearning.removeFirst(s.recipeLearning.count - maxRecipeLearning) }
         if let i = s.runs.firstIndex(where: { $0.id == run.id }) {
-            Training.runLog(&s, i, "Outcome recorded: adjusted recipe residual \(Fmt.trim(residual, 3)) log10 effective compute. Future comparable forecasts learn conservatively from it.")
+            let signed = residual >= 0 ? "+\(Fmt.trim(residual, 3))" : Fmt.trim(residual, 3)
+            Training.runLog(&s, i, "Outcome recorded: adjusted recipe residual \(signed) log10 effective compute. Future comparable forecasts learn conservatively from it.")
         }
     }
 }
@@ -142,8 +152,9 @@ extension GameState {
         guard !name.isEmpty else { return "Name the blueprint." }
         var bp = blueprint
         bp.name = name
-        bp.automation.cashReserve = max(0, bp.automation.cashReserve)
-        bp.automation.spendingCap = max(0, bp.automation.spendingCap)
+        bp.checkpointEvery = bp.checkpointEvery.isFinite && bp.checkpointEvery > 0 ? clamp(bp.checkpointEvery, 0.01, 1.0) : 0.1
+        bp.automation.cashReserve = bp.automation.cashReserve.isFinite ? max(0, bp.automation.cashReserve) : 0
+        bp.automation.spendingCap = bp.automation.spendingCap.isFinite ? max(0, bp.automation.spendingCap) : 0
         if let i = blueprints.firstIndex(where: { $0.id == bp.id }) {
             bp.created = blueprints[i].created
             bp.lastUsed = blueprints[i].lastUsed
@@ -176,7 +187,7 @@ extension GameState {
             suffix += 1
         }
         d.name = candidate
-        let before = runs.map(\.id)
+        let before = Set(runs.map(\.id))
         if let error = startTraining(d, lr: bp.lr, checkpointEvery: bp.checkpointEvery, autoRollback: bp.autoRollback) { return error }
         guard let ri = runs.lastIndex(where: { !before.contains($0.id) && $0.kind == .full }) else { return "The run could not be created." }
         runs[ri].blueprintID = id
@@ -190,8 +201,13 @@ extension GameState {
 
     mutating func setRunAutomation(_ id: UUID, _ policy: RunAutomationPolicy) -> String? {
         guard let i = runs.firstIndex(where: { $0.id == id }), Training.isLive(runs[i]) else { return "That run is no longer live." }
-        runs[i].automation = policy
-        Training.runLog(&self, i, policy.enabled ? "Run supervision enabled with independent cash and spending safeguards." : "Run supervision disabled; the run continues normally.")
+        var clean = policy
+        clean.cashReserve = clean.cashReserve.isFinite ? max(0, clean.cashReserve) : 0
+        clean.spendingCap = clean.spendingCap.isFinite ? max(0, clean.spendingCap) : 0
+        runs[i].automation = clean
+        Training.runLog(&self, i, clean.enabled
+            ? "Run supervision enabled (reserve \(Fmt.money(clean.cashReserve)), diagnostic cap \(Fmt.money(clean.spendingCap)))."
+            : "Run supervision disabled; the run continues normally.")
         return nil
     }
 }

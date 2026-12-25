@@ -53,9 +53,15 @@ private struct GovHero: View {
                     Text("The state funds you. You deliver.").font(.title3.weight(.medium)).opacity(0.92)
                     HStack(spacing: 8) {
                         heroPill(PublicProgram.levelNames[clamp(p.level, 1, 4)], "star.fill")
+                            .help("Current national-programme tier. Complete missions with strong oversight and safety to be promoted.")
                         heroPill("Oversight \(Int(p.oversight))/100", "checkmark.shield.fill")
+                            .help("Committee confidence. Reviews begin below 45; met request tasks add +5, missed deadlines cost −8.")
                         heroPill("\(GovRequests.open(s).count)/\(GovRequests.maxOpen) requests open", "list.bullet.clipboard.fill")
-                        if withheld > 0 { heroPill("\(Fmt.money(withheld)) to be withheld", "exclamationmark.triangle.fill") }
+                            .help("Up to \(GovRequests.maxOpen) government requests with active tasks may be open at once.")
+                        if withheld > 0 {
+                            heroPill("\(Fmt.money(withheld)) to be withheld", "exclamationmark.triangle.fill")
+                                .help("Unpaid clawback from missed funding commitments, withheld from upcoming quarterly budgets.")
+                        }
                     }
                 }
                 Spacer()
@@ -138,6 +144,8 @@ private struct AskGovernmentCard: View {
         Text(Fmt.money(amount)).font(.system(size: 44, weight: .heavy, design: .rounded).monospacedDigit()).foregroundStyle(GovTheme.gradient)
         Text("\(Fmt.pct(share, decimals: 0)) of your \(Fmt.money(budget)) annual budget, paid today").font(.callout).foregroundStyle(.secondary)
         Slider(value: $share, in: 0.1...2.0).tint(GovTheme.tint)
+            .accessibilityLabel("Funding request share of annual budget")
+            .accessibilityValue(Fmt.money(amount))
         HStack(spacing: 6) {
             ForEach([0.1, 0.25, 0.5, 1.0, 2.0], id: \.self) { v in
                 Button(Fmt.money(budget * v)) { share = v }
@@ -160,6 +168,8 @@ private struct AskGovernmentCard: View {
                 .font(.callout).foregroundStyle(.secondary)
             if range.upperBound > range.lowerBound {
                 Slider(value: $chips, in: Double(range.lowerBound)...Double(range.upperBound)).tint(GovTheme.tint)
+                    .accessibilityLabel("Number of GPUs to request")
+                    .accessibilityValue(Fmt.plural(n, "GPU"))
                 HStack(spacing: 6) {
                     ForEach([512, 1_024, 2_048, 4_096, 8_192].filter { $0 >= range.lowerBound && $0 < range.upperBound }, id: \.self) { v in
                         Button(Fmt.int(v)) { chips = Double(v) }.buttonStyle(.bordered).controlSize(.small)
@@ -186,13 +196,15 @@ private struct AskGovernmentCard: View {
                     VStack(spacing: 3) {
                         Image(systemName: "bolt.fill").font(.title2)
                         Text("+\(Fmt.watts(kw * 1000))").font(.callout.weight(.bold))
-                        Text("\(GovRequests.tasks(s, tier: GovRequests.powerTier(kw)).count) tasks").font(.caption2).opacity(0.8)
+                        Text("\(Fmt.plural(GovRequests.tasks(s, tier: GovRequests.powerTier(kw)).count, "task"))").font(.caption2).opacity(0.8)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 12)
                     .background(power == kw ? AnyShapeStyle(GovTheme.gradient) : AnyShapeStyle(GovTheme.wash), in: .rect(cornerRadius: 12))
-                    .foregroundStyle(power == kw ? .white : .primary)
+                    .foregroundStyle(power == kw ? Color.white : Color.primary)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Expand facility power by \(Fmt.watts(kw * 1000))")
+                .help("Adds \(Fmt.watts(kw * 1000)) of power capacity with tier-\(GovRequests.powerTier(kw)) committee tasks.")
             }
         }
     }
@@ -282,22 +294,27 @@ private struct TermsPanel: View {
             HStack {
                 Text("The committee asks in return").font(.headline)
                 Spacer()
-                Text(String(repeating: "●", count: tier) + String(repeating: "○", count: 4 - tier)).foregroundStyle(GovTheme.tint).help("Size of the request: more tasks for more")
+                Text(String(repeating: "●", count: tier) + String(repeating: "○", count: 4 - tier))
+                    .foregroundStyle(GovTheme.tint)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Request size tier \(tier) of 4")
+                    .help("Size of the request (tier \(tier) of 4): larger requests attach more tasks and longer deadlines.")
             }
             ForEach(tasks) { task in
                 HStack(spacing: 10) {
-                    Image(systemName: task.kind.symbol).foregroundStyle(GovTheme.tint).frame(width: 22)
+                    Image(systemName: task.kind.symbol).foregroundStyle(GovTheme.tint).frame(width: 22).accessibilityHidden(true)
                     Text(task.title).font(.callout)
                 }
             }
             Divider()
-            Label("Due \(GameCalendar.addDays(s.date, days).gameShort) · \(days) days\(arrives.map { " · arrives in \($0) days" } ?? "")", systemImage: "calendar.badge.clock")
+            Label("Due \(GameCalendar.addDays(s.date, days).gameShort) · \(Fmt.plural(days, "day"))\(arrives.map { " · arrives in \(Fmt.plural($0, "day"))" } ?? "")", systemImage: "calendar.badge.clock")
                 .font(.caption).foregroundStyle(.secondary)
             Button(action: submit) {
                 Label(action, systemImage: "checkmark.seal.fill").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent).tint(GovTheme.tint).controlSize(.large)
             .disabled(disabled)
+            .help(reason ?? "Submit this request to the state — granted immediately with the listed tasks attached.")
             if let reason { Text(reason).font(.caption).foregroundStyle(.orange) }
         }
         .padding(14)
@@ -324,6 +341,7 @@ private struct FacilityCard: View {
                     .sorted { ($0.0?.bf16 ?? 0) > ($1.0?.bf16 ?? 0) }
                 CardHeader(title: f.name, symbol: "building.columns.fill", subtitle: "The state's own compute: power paid by the ministry") {
                     Pill(text: Fmt.watts(cap * 1000), color: GovTheme.tint, symbol: "bolt.fill")
+                        .help("Total IT power capacity at the national facility.")
                 }
                 HStack {
                     Text("Power in use").font(.caption.weight(.semibold))
@@ -331,6 +349,9 @@ private struct FacilityCard: View {
                     Text("\(Fmt.watts(used * 1000)) of \(Fmt.watts(cap * 1000))\(pendingPower > 0 ? " · +\(Fmt.watts(pendingPower * 1000)) coming" : "")").font(.caption.monospacedDigit())
                 }
                 Meter(value: usedRatio, tint: usedRatio > 0.85 ? .orange : GovTheme.tint, height: 12)
+                if batches.isEmpty && pendingRequests.isEmpty {
+                    Text("No GPUs installed in the national facility yet.").font(.caption).foregroundStyle(.secondary)
+                }
                 LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(Array(batches.enumerated()), id: \.offset) { _, b in
                         HStack {
@@ -388,13 +409,15 @@ private struct CommitmentsCard: View {
                                 }
                                 Spacer()
                                 Text("\(r.tasks.filter(\.done).count)/\(r.tasks.count)").font(.title3.weight(.bold).monospacedDigit()).foregroundStyle(GovTheme.tint)
-                                Text(days >= 0 ? "\(days)d left" : "Overdue").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(days < 30 ? .orange : .secondary)
+                                Text(days >= 0 ? "\(days)d left" : "Overdue").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(days < 30 ? Color.orange : Color.secondary)
+                                    .help("Due \(r.due.gameShort)")
                             }
                             Meter(value: 1 - Double(max(0, days)) / total, tint: days < 30 ? .orange : GovTheme.tint.opacity(0.6), height: 4)
                             ForEach(r.tasks) { task in
                                 let prog = GovRequests.progress(task, r, s)
                                 HStack(spacing: 8) {
-                                    Image(systemName: task.done ? "checkmark.circle.fill" : "circle").foregroundStyle(task.done ? .green : .secondary)
+                                    Image(systemName: task.done ? "checkmark.circle.fill" : "circle").foregroundStyle(task.done ? Color.green : Color.secondary)
+                                        .accessibilityLabel(task.done ? "Completed" : "In progress")
                                     Text(task.title).font(.caption).strikethrough(task.done, color: .secondary)
                                     Spacer()
                                     if !task.done { Meter(value: prog, tint: GovTheme.tint, height: 5).frame(width: 70) }
@@ -410,7 +433,8 @@ private struct CommitmentsCard: View {
                 LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(Array(closed)) { r in
                         HStack {
-                            Image(systemName: r.status == .completed ? "checkmark.seal.fill" : "xmark.octagon.fill").foregroundStyle(r.status == .completed ? .green : .red)
+                            Image(systemName: r.status == .completed ? "checkmark.seal.fill" : "xmark.octagon.fill").foregroundStyle(r.status == .completed ? Color.green : Color.red)
+                                .accessibilityLabel(r.status == .completed ? "Met" : "Missed")
                             Text(r.title).font(.caption)
                             Spacer()
                             Text(r.status == .completed ? "Met" : "Missed").font(.caption2).foregroundStyle(.secondary)
@@ -444,12 +468,12 @@ private struct MoneySourcesCard: View {
                 source("1", "calendar", .blue, "Quarterly budget", "Automatic",
                        "\(Fmt.money(tranche)) arrives \(p.lastTranche.map { "on \(GameCalendar.addDays($0, 90).gameShort)" } ?? "each quarter")\(p.clawback > 0 ? ", less \(Fmt.money(min(p.clawback, tranche * 0.5))) withheld" : "").")
                 source("2", "target", .purple, "Mission payments", "Automatic",
-                       missions.isEmpty ? "New missions arrive soon." : "\(Fmt.money(missions.reduce(0) { $0 + $1.reward })) waiting on \(missions.count) active mission\(missions.count == 1 ? "" : "s"), paid the day each is met.",
+                       missions.isEmpty ? "New missions arrive soon." : "\(Fmt.money(missions.reduce(0) { $0 + $1.reward })) waiting on \(Fmt.plural(missions.count, "active mission")), paid the day each is met.",
                        action: ("Missions", .publicProgram))
                 source("3", "hand.raised.fill", .indigo, "Requests", "\(openRequests.count)/\(GovRequests.maxOpen) open",
                        "Ask for up to twice your budget, GPUs or power. Granted at once; the committee attaches tasks.")
                 source("4", "building.2.fill", .orange, "Agency commissions", "\(inService.count) in service",
-                       "Agencies order models built for them: paid to build, then \(service > 0 ? "\(Fmt.money(service)) a year" : "a yearly fee") to run.\(openOffers.isEmpty ? "" : " \(openOffers.count) order\(openOffers.count == 1 ? "" : "s") waiting.")")
+                       "Agencies order models built for them: paid to build, then \(service > 0 ? "\(Fmt.money(service)) a year" : "a yearly fee") to run.\(openOffers.isEmpty ? "" : " \(Fmt.plural(openOffers.count, "order")) waiting.")")
             }
         }
     }
@@ -493,8 +517,9 @@ private struct CommissionsCard: View {
                 Pill(text: "\(s.publicProgram.commissionsDelivered) delivered", color: .green)
             }
             if offers.isEmpty && active.isEmpty && service.isEmpty {
-                Text("No orders yet. Agencies send one about every \(Commissions.offerEveryDays) days; they arrive in the news and here.")
-                    .font(.callout).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "building.2", title: "No active agency orders",
+                               message: "Ministries send a new commission roughly every \(Fmt.plural(Commissions.offerEveryDays, "day")). Orders appear in the news and here.",
+                               compact: true)
             }
             if !offers.isEmpty {
                 section("Orders waiting for an answer", "tray.and.arrow.down.fill")
@@ -530,7 +555,8 @@ private struct CommissionsCard: View {
                     ForEach(Array(record.prefix(6))) { c in
                         HStack {
                             Image(systemName: c.status == .completed ? "checkmark.circle.fill" : c.status == .failed || c.status == .cancelled ? "xmark.octagon.fill" : "minus.circle")
-                                .foregroundStyle(c.status == .completed ? .green : c.status == .failed || c.status == .cancelled ? .red : .secondary)
+                                .foregroundStyle(c.status == .completed ? Color.green : (c.status == .failed || c.status == .cancelled ? Color.red : Color.secondary))
+                                .accessibilityLabel(statusText(c.status))
                             Text("\(c.agency): \(c.title)").font(.caption)
                             Spacer()
                             Text(statusText(c.status)).font(.caption2).foregroundStyle(.secondary)
@@ -601,18 +627,23 @@ private struct OfferRow: View {
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(Fmt.money(c.value)).font(.title3.weight(.bold).monospacedDigit()).foregroundStyle(.green)
-                    Text("+ \(Fmt.money(c.serviceYearly))/yr for \(c.serviceMonths / 12) years").font(.caption2).foregroundStyle(.secondary)
+                    Text("+ \(Fmt.money(c.serviceYearly))/yr for \(Fmt.plural(c.serviceMonths / 12, "year"))").font(.caption2).foregroundStyle(.secondary)
                 }
             }
             RequirementChips(commission: c)
             HStack {
-                Text("\(Fmt.money(c.value * Commissions.upfront)) when you accept, the rest on delivery. \(c.deliveryDays) days to deliver a model trained after you accept. Offer open \(max(0, left)) more days.")
+                Text("\(Fmt.money(c.value * Commissions.upfront)) when you accept, the rest on delivery. \(Fmt.plural(c.deliveryDays, "day")) to deliver a model trained after you accept. Offer open \(Fmt.plural(max(0, left), "more day")).")
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
+                if activeCount >= Commissions.maxActive {
+                    Text("Max \(Commissions.maxActive) active").font(.caption2).foregroundStyle(Theme.warning)
+                }
                 Button("Decline") { store.mutate { $0.declineCommission(c.id) } }
+                    .help("Decline this agency commission.")
                 Button("Accept") { store.act("Order accepted") { $0.acceptCommission(c.id) } }
                     .buttonStyle(.borderedProminent)
                     .disabled(activeCount >= Commissions.maxActive)
+                    .help(activeCount >= Commissions.maxActive ? "You can build for \(Commissions.maxActive) agencies at once — deliver one first." : "Accept this order and receive \(Fmt.money(c.value * Commissions.upfront)) upfront.")
             }
         }
         .padding(11)
@@ -639,7 +670,8 @@ private struct ActiveCommissionRow: View {
                     Text("\(Fmt.money(c.value * (1 - Commissions.upfront))) on delivery, then \(Fmt.money(c.serviceYearly))/yr").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(days >= 0 ? "\(days) days left" : "Overdue").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(days < 45 ? .orange : .secondary)
+                Text(days >= 0 ? "\(Fmt.plural(days, "day")) left" : "Overdue").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(days < 45 ? Color.orange : Color.secondary)
+                    .help(c.due.map { "Due \($0.gameShort)" } ?? "")
             }
             Meter(value: elapsed, tint: days < 45 ? .orange : .purple, height: 6)
             RequirementChips(commission: c)
@@ -656,7 +688,8 @@ private struct ActiveCommissionRow: View {
                     let checks = Commissions.checks(c, m, s)
                     let ok = Commissions.qualifies(c, m, s)
                     HStack(alignment: .center, spacing: 8) {
-                        Image(systemName: ok ? "checkmark.circle.fill" : "circle.dashed").foregroundStyle(ok ? .green : .secondary)
+                        Image(systemName: ok ? "checkmark.circle.fill" : "circle.dashed").foregroundStyle(ok ? Color.green : Color.secondary)
+                            .accessibilityLabel(ok ? "Meets all requirements" : "Missing requirements")
                         Text(m.name).font(.callout.weight(.medium)).frame(width: 150, alignment: .leading).lineLimit(1)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 5) {
@@ -669,6 +702,7 @@ private struct ActiveCommissionRow: View {
                         Button("Deliver") { store.act("Model delivered") { $0.deliverCommission(c.id, modelID: m.id) } }
                             .buttonStyle(.borderedProminent)
                             .disabled(!ok)
+                            .help(ok ? "Hand over \(m.name) to \(c.agency) and collect \(Fmt.money(c.value * (1 - Commissions.upfront)))." : "Unmet: \(checks.filter { !$0.met }.map(\.label).joined(separator: ", ")).")
                     }
                 }
             }

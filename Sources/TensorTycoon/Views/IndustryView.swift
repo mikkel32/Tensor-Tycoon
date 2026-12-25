@@ -32,12 +32,12 @@ struct IndustryTab: View {
                 StatTile(title: "Your share of lab revenue", value: Fmt.pct(yourRevenue / max(1, rivalRevenue + yourRevenue)),
                          detail: "\(Fmt.money(yourRevenue)) of \(Fmt.money(rivalRevenue + yourRevenue))", symbol: "chart.pie.fill", tint: .indigo)
                 StatTile(title: "Valuation ÷ revenue", value: multiple > 0 ? "\(Int(multiple))×" : "—",
-                         detail: "Independent labs with real revenue", symbol: "gauge.with.dots.needle.67percent", tint: multiple > 30 ? .orange : .teal)
+                         detail: "Independent labs with real revenue", symbol: "gauge.with.dots.needle.67percent", tint: multiple > 30 ? Color.orange : Color.teal)
                 StatTile(title: "Investor mood", value: Fmt.trim(s.market.hype, 2),
                          detail: RivalEconomy.inCorrection(s) ? "Correction under way" : "AI hype index", symbol: "flame.fill",
-                         tint: RivalEconomy.inCorrection(s) ? .red : .orange)
+                         tint: RivalEconomy.inCorrection(s) ? Color.red : Color.orange)
                 StatTile(title: "Your stakes in rivals", value: Fmt.money(RivalEconomy.stakesValue(s)),
-                         detail: "\(s.rivalStakes.count) lab\(s.rivalStakes.count == 1 ? "" : "s")", symbol: "briefcase.fill", tint: .green)
+                         detail: Fmt.plural(s.rivalStakes.count, "lab"), symbol: "briefcase.fill", tint: .green)
             }
             LabFinancesCard(state: s, yourRevenue: yourRevenue, open: open)
             HStack(alignment: .top, spacing: Theme.gap) {
@@ -50,7 +50,7 @@ struct IndustryTab: View {
                 StakesCard(state: s)
                     .frame(width: 440)
             }
-            Text("Calibrated on real figures until October 2026: rounds from 2019–2026, compute at about $1,000–1,500 per H100-equivalent a month, multiples of 20–40× revenue that shrink as labs grow. After that every number follows the money: compute is what a lab's revenue, cash and backers pay for, staff follow revenue and compute, valuations follow revenue and how close a lab's best model is to the frontier. Researchers leave to found new labs, governments fund national ones, the rich buy the weak and the rest are rescued, wound down or go bankrupt.")
+            Text("Calibrated on real figures through late 2026: rounds from 2019–2026, compute at about $1,000–1,500 per H100e a month, multiples of 20–40× revenue that shrink as labs grow. After that every number follows the money: compute is what a lab's revenue, cash and backers pay for, staff follow revenue and compute, valuations follow revenue and how close a lab's best model is to the frontier. Researchers leave to found new labs, governments fund national ones, the rich buy the weak and the rest are rescued, wound down or go bankrupt.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -75,16 +75,52 @@ struct IndustryView: View {
 // MARK: - The labs' books
 
 private struct LabFinancesCard: View {
+    enum SortKey: String, CaseIterable, Identifiable {
+        case revenue = "Revenue"
+        case valuation = "Valuation"
+        case cash = "Cash"
+        case compute = "H100e"
+        case staff = "Staff"
+        var id: String { rawValue }
+    }
+
     let state: GameState
     let yourRevenue: Double
     let open: (String) -> Void
+    @State private var sortBy: SortKey = .revenue
+    @State private var showExited = true
 
     var body: some View {
         let s = state
-        let labs = s.competitors.filter { s.year >= $0.def.founded.decimal }
-            .sorted { ($0.acquired ? 0 : 1, $0.revenueRun) > ($1.acquired ? 0 : 1, $1.revenueRun) }
+        let founded = s.competitors.filter { s.year >= $0.def.founded.decimal }
+        let filtered = showExited ? founded : founded.filter(\.alive)
+        let labs = filtered.sorted { a, b in
+            if a.acquired != b.acquired { return !a.acquired }
+            if a.alive != b.alive { return a.alive }
+            switch sortBy {
+            case .revenue: return a.revenueRun > b.revenueRun
+            case .valuation: return a.valuation > b.valuation
+            case .cash: return a.cash > b.cash
+            case .compute: return a.computeH100e > b.computeH100e
+            case .staff: return a.headcount > b.headcount
+            }
+        }
         Card {
-            CardHeader("The labs' books", symbol: "building.columns.fill", subtitle: "Annualised revenue, what investors pay for it, how long the cash lasts. Click a lab for its profile.")
+            CardHeader(title: "The labs' books", symbol: "building.columns.fill", subtitle: "Annualised revenue, what investors pay for it, how long the cash lasts. Click a lab for its profile.") {
+                HStack(spacing: 8) {
+                    Toggle("Show exited", isOn: $showExited)
+                        .toggleStyle(.checkbox)
+                        .font(.caption)
+                    Picker("Sort", selection: $sortBy) {
+                        ForEach(SortKey.allCases) { k in Text(k.rawValue).tag(k) }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .frame(width: 108)
+                    .accessibilityLabel("Sort labs by")
+                }
+                .controlSize(.small)
+            }
             HStack(spacing: 8) {
                 Text("Lab").frame(maxWidth: .infinity, alignment: .leading)
                 Text("Revenue").frame(width: 90, alignment: .trailing).help("Annualised revenue: this month × 12")
@@ -93,20 +129,26 @@ private struct LabFinancesCard: View {
                 Text("Multiple").frame(width: 64, alignment: .trailing).help("Valuation ÷ annualised revenue: what investors pay for each dollar of revenue")
                 Text("Cash").frame(width: 84, alignment: .trailing)
                 Text("Runway").frame(width: 70, alignment: .trailing).help("Months of cash at this month's burn; Parent or State when someone else pays the bills")
-                Text("Compute").frame(width: 80, alignment: .trailing).help("Compute in H100-equivalents")
+                Text("H100e").frame(width: 80, alignment: .trailing).help("Compute in H100-equivalents (H100e)")
                 Text("Staff").frame(width: 60, alignment: .trailing)
                 Text("Status").frame(width: 130, alignment: .trailing)
             }
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
             YourRow(state: s, revenue: yourRevenue)
-            ForEach(labs) { c in
-                Button {
-                    open(c.id)
-                } label: {
-                    LabRow(comp: c, state: s).contentShape(.rect)
+            if labs.isEmpty {
+                EmptyStateView(symbol: "building.columns", title: "No rival labs match", message: "Turn on Show exited or wait for new labs to be founded.")
+            } else {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(labs) { c in
+                        Button {
+                            open(c.id)
+                        } label: {
+                            LabRow(comp: c, state: s).contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .buttonStyle(.plain)
             }
         }
     }
@@ -170,13 +212,13 @@ private struct LabRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             Text(gone ? "—" : Fmt.money(c.revenueRun)).frame(width: 90, alignment: .trailing)
             Text(gone ? "—" : (RivalEconomy.growth(c).map { "\($0 >= 1 ? "+" : "−")\(Int(abs($0 - 1) * 100))%" } ?? "—"))
-                .foregroundStyle((RivalEconomy.growth(c) ?? 1) >= 1 ? Color.green : .red)
+                .foregroundStyle((RivalEconomy.growth(c) ?? 1) >= 1 ? Color.green : Color.red)
                 .frame(width: 64, alignment: .trailing)
             Text(gone ? "—" : Fmt.money(c.valuation)).frame(width: 90, alignment: .trailing)
             Text(!gone && c.revenueRun > 1e6 ? "\(Int(c.valuation / c.revenueRun))×" : "—").frame(width: 64, alignment: .trailing)
             Text(backed || gone ? "—" : Fmt.money(c.cash)).frame(width: 84, alignment: .trailing)
             Text(backed ? (RivalEconomy.isStateLab(c) ? "State" : "Parent") : (gone ? "—" : (RivalEconomy.runwayMonths(c).map { "\(Int($0)) mo" } ?? "∞")))
-                .foregroundStyle((RivalEconomy.runwayMonths(c) ?? 99) < 9 && !backed && !gone ? Color.orange : .primary)
+                .foregroundStyle((RivalEconomy.runwayMonths(c) ?? 99) < 9 && !backed && !gone ? Color.orange : Color.primary)
                 .frame(width: 70, alignment: .trailing)
             Text(gone ? "—" : Fmt.count(c.computeH100e)).frame(width: 80, alignment: .trailing)
             Text(gone ? "—" : "\(c.headcount)").frame(width: 60, alignment: .trailing)
@@ -203,18 +245,20 @@ private struct ConsolidationCard: View {
         let items = RivalLifecycle.feed(s, since: .distantPast, limit: 14, eventsOnly: true)
         Card {
             CardHeader("New labs, takeovers and failures", symbol: "arrow.triangle.merge",
-                       subtitle: founded + exits == 0 ? "The field changes after October 2026" : "\(founded) founded · \(exits) gone · \(events.filter { $0.kind == "ipo" }.count) listed")
+                       subtitle: founded + exits == 0 ? "The field shifts after late 2026" : "\(founded) founded · \(exits) gone · \(events.filter { $0.kind == "ipo" }.count) listed")
             ForEach(s.pendingDeals) { d in
                 Label("In talks: \(RivalLifecycle.name(d.buyerID, s)) to buy \(RivalLifecycle.name(d.targetID, s)) for about \(Fmt.money(d.price))", systemImage: "hourglass")
                     .font(.caption.weight(.semibold)).foregroundStyle(.orange)
             }
             if items.isEmpty {
-                Text("No new labs or takeovers yet. After October 2026, researchers leave big labs to found their own, governments back national labs, and the rich buy the weak.")
+                Text("No new labs or takeovers yet. After late 2026, researchers leave big labs to found their own, governments back national labs, and the rich buy the weak.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(items) { item in
-                RivalFeedRow(item: item, open: open)
-                if item.id != items.last?.id { Divider() }
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(items) { item in
+                    RivalFeedRow(item: item, open: open)
+                    if item.id != items.last?.id { Divider() }
+                }
             }
         }
     }
@@ -268,15 +312,17 @@ private struct FundingFeedCard: View {
             if items.isEmpty {
                 Text("No rounds yet.").font(.callout).foregroundStyle(.secondary)
             }
-            ForEach(Array(items)) { item in
-                HStack(alignment: .top, spacing: 10) {
-                    Circle().fill(Theme.competitorColor(item.color)).frame(width: 8, height: 8).padding(.top, 5)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("\(item.lab) · \(item.round.label)").font(.callout.weight(.semibold))
-                        Text(Self.detail(item.round)).font(.caption).foregroundStyle(.secondary)
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(items)) { item in
+                    HStack(alignment: .top, spacing: 10) {
+                        Circle().fill(Theme.competitorColor(item.color)).frame(width: 8, height: 8).padding(.top, 5)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("\(item.lab) · \(item.round.label)").font(.callout.weight(.semibold))
+                            Text(Self.detail(item.round)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(item.round.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
                     }
-                    Spacer()
-                    Text(item.round.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
                 }
             }
         }
@@ -313,7 +359,7 @@ private struct StakesCard: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("\(c?.def.name ?? id) · \(Fmt.pct(s.rivalStakes[id] ?? 0))").font(.callout.weight(.semibold))
                         Text("Cost \(Fmt.money(cost)) · now \(Fmt.money(value)) (\(value >= cost ? "+" : "−")\(Int(abs(value / max(1, cost) - 1) * 100))%)")
-                            .font(.caption).foregroundStyle(value >= cost ? Color.green : .red)
+                            .font(.caption).foregroundStyle(value >= cost ? Color.green : Color.red)
                     }
                     Spacer()
                     Button(c?.isPublic == true ? "Sell" : "Sell (−15%)") { store.act("Stake sold") { $0.sellRivalStake(id) } }

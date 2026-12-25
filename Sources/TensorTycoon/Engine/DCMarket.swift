@@ -109,7 +109,9 @@ enum DCMarket {
 
     /// Existing capacity is worth more when building new is hard (a US moratorium only lifts prices on US soil).
     static func scarcity(_ s: GameState, location: String) -> Double {
-        (s.lawsPassed.contains("dc_moratorium") && Region.of(location: location) == .us ? 1.25 : 1) * (1 + s.world.gridStress / 600) * clamp(s.market.hype, 0.85, 1.1)
+        let stress = clamp(s.world.gridStress.isFinite ? s.world.gridStress : 0, 0, 100)
+        let hype = clamp(s.market.hype.isFinite ? s.market.hype : 1, 0.85, 1.1)
+        return (s.lawsPassed.contains("dc_moratorium") && Region.of(location: location) == .us ? 1.25 : 1) * (1 + stress / 600) * hype
     }
 
     /// Refresh the listings at the start of each month (hashed rolls: no draws on the game's random numbers).
@@ -194,19 +196,21 @@ enum DCMarket {
     static func leaseRate(_ loc: Location, mw: Double, years: Int, cooling: Cooling, toOwn: Bool, _ s: GameState) -> Double {
         let era = interpolate([(2016, 0.85), (2020, 0.9), (2023, 1.0), (2025, 1.2), (2027, 1.3), (2030, 1.15), (2035, 0.95)], at: s.year)
         let size: Double = mw < 1 ? 1.15 : (mw <= 10 ? 1.0 : (mw <= 100 ? 0.92 : (mw <= 1_000 ? 0.85 : 0.8)))
-        let term = interpolate([(1, 1.12), (2, 1.05), (3, 1.0), (5, 0.93), (7, 0.9), (10, 0.86), (15, 0.82)], at: Double(years))
+        let term = interpolate([(1, 1.12), (2, 1.05), (3, 1.0), (5, 0.93), (7, 0.9), (10, 0.86), (15, 0.82)], at: Double(max(1, years)))
         let cool = cooling == .air ? 1.0 : (cooling == .liquid ? 1.2 : 1.3)
         let here = s.sites.filter { $0.kind == .colo && $0.locationID == loc.id }.reduce(0) { $0 + $1.capacityKW + $1.rampKW } / 1000
-        let tight = 1 + (here + mw) / max(1, loc.gridCap(s.year) * 4)
+        let tight = 1 + max(0, here + max(0, mw)) / max(1, loc.gridCap(s.year) * 4)
         let rules = s.lawsPassed.contains("dc_moratorium") && Region.of(location: loc.id) == .us ? 1.15 : 1
         return loc.coloFee * era * size * term * cool * tight * rules * (toOwn ? 1.25 : 1) * Science.coloFactor(s)   // energy discoveries, passed on
     }
 
     /// Days until a leased block is handed over: small cages next month, big blocks built to suit.
     static func leaseLeadDays(mw: Double, _ loc: Location, _ s: GameState) -> Int {
-        let base: Double = mw <= 5 ? 30 : (mw <= 50 ? 60 : (mw <= 300 ? 150 : (mw <= 1_000 ? 300 : 300 + (mw - 1_000) / 1_000 * 120)))
-        let slow = Policy.buildFactor(s, location: loc.id) * s.market.buildDelay * XenoScience.buildFactor(s) * (s.bonuses.has(.dsxPods) ? 0.85 : 1) / Campus.speedup(s.year) / loc.buildSpeed
-        return Int(mw <= 5 ? base : max(30, base * slow))
+        let m = max(0, mw.isFinite ? mw : 0)
+        let base: Double = m <= 5 ? 30 : (m <= 50 ? 60 : (m <= 300 ? 150 : (m <= 1_000 ? 300 : 300 + (m - 1_000) / 1_000 * 120)))
+        let rawSlow = Policy.buildFactor(s, location: loc.id) * s.market.buildDelay * XenoScience.buildFactor(s) * (s.bonuses.has(.dsxPods) ? 0.85 : 1) / Campus.speedup(s.year) / max(0.1, loc.buildSpeed)
+        let slow = max(0.2, rawSlow.isFinite ? rawSlow : 1)
+        return Int(m <= 5 ? base : clamp(base * slow, 30, 3_650))
     }
 
     /// Largest block one provider will build for you in a region this year.
@@ -279,6 +283,10 @@ enum DCMarket {
                 let add = min(site.rampKW, max(site.rampStepKW, 1))
                 s.sites[i].capacityKW += add
                 s.sites[i].rampKW -= add
+                if s.sites[i].rampKW < 0.01 {
+                    s.sites[i].rampKW = 0
+                    s.sites[i].rampStepKW = 0
+                }
                 s.sites[i].nextRamp = s.sites[i].rampKW > 0 ? GameCalendar.addDays(s.date, 91) : nil
                 Sim.news(&s, "\(site.name): +\(Fmt.watts(add * 1000)) handed over",
                          "Leased capacity is now \(Fmt.watts(s.sites[i].capacityKW * 1000))\(s.sites[i].rampKW > 0 ? "; \(Fmt.watts(s.sites[i].rampKW * 1000)) still to come" : "").",
@@ -335,8 +343,13 @@ enum DCMarket {
             s.sites[i].capex = site.capacityKW / 1000 * Campus.capexPerMW(site.cooling, s) * 0.5
             s.sites[i].leaseRate = 0
             s.sites[i].monthlyFee = 0
+            s.sites[i].leaseStart = nil
             s.sites[i].leaseEnd = nil
             s.sites[i].leaseToOwn = false
+            s.sites[i].rolledOver = false
+            s.sites[i].rampKW = 0
+            s.sites[i].rampStepKW = 0
+            s.sites[i].nextRamp = nil
             let back = s.sites[i].deposit
             s.cash += back
             s.sites[i].deposit = 0
@@ -349,7 +362,9 @@ enum DCMarket {
         s.sites[i].leaseStart = s.date
         s.sites[i].leaseEnd = GameCalendar.addMonths(s.date, 12)
         s.sites[i].rolledOver = true
-        Sim.news(&s, "\(site.name): lease rolled over", "The term ended; it renews for a year at \(Fmt.money(rate))/kW-month (\(Fmt.money(rate * site.capacityKW))/month, was \(Fmt.money(site.leaseRate * site.capacityKW))). Leaving now costs one month's rent, and your \(Fmt.money(site.deposit)) deposit comes back when you do. End it from the Datacenters page.",
+        s.sites[i].monthlyFee = s.sites[i].isReady(s.date) ? rate * s.sites[i].capacityKW : 0
+        let depositNote = site.deposit > 0 ? ", and your \(Fmt.money(site.deposit)) deposit comes back when you do" : ""
+        Sim.news(&s, "\(site.name): lease rolled over", "The term ended; it renews for a year at \(Fmt.money(rate))/kW-month (\(Fmt.money(rate * site.capacityKW))/month, was \(Fmt.money(site.leaseRate * site.capacityKW))). Leaving now costs one month's rent\(depositNote). End it from the Datacenters page.",
                  .company, important: true)
     }
 
@@ -365,6 +380,7 @@ enum DCMarket {
 
     /// The ways to add `mw` of capacity for `template`: the best build, the best lease and the best listing.
     static func quotes(_ s: GameState, mw: Double, template: CampusTemplate) -> [CapacityQuote] {
+        guard mw.isFinite, mw > 0 else { return [] }
         var out: [CapacityQuote] = []
         let locs = template == .inference ? LocationCatalog.all.filter { CampusTemplate.edgeLocations.contains($0.id) } : LocationCatalog.all
         let cooling: Cooling = s.year >= 2023 ? (template == .training && s.bonuses.has(.immersion) ? .immersion : .liquid) : .air
@@ -385,7 +401,7 @@ enum DCMarket {
                 let first = s.buildMonths(mw: per / Double(n), loc: loc, power: deal)
                 let full = first + Double(n - 1) * first * 0.35
                 let capex = mw * Campus.capexPerMW(cooling, s, location: loc.id)   // 3.4 overhaul: home incentive, net
-                let pue = cooling.basePUE + loc.pueDelta
+                let pue = max(1.03, cooling.basePUE + loc.pueDelta)
                 let powerMonth = mw * 1000 * 0.8 * pue * 24 * 30.4 * loc.powerPrice * deal.priceMultiplier * grid
                 let score = capex + first * waitCost + (template == .training ? 60 : 36) * powerMonth
                 let incentive = HQ.buildCost(s, location: loc.id) < 1 ? " Includes \(HQ.country(s).adjective) build incentives (−\(Fmt.pct(1 - HQ.buildCost(s, location: loc.id), decimals: 0)))." : ""
@@ -404,7 +420,7 @@ enum DCMarket {
             let ramp = mw > 100
             let first = (ramp ? days * 0.6 : days) / 30.4
             let full = first + (ramp ? 9 : 0)
-            let pue = cooling.basePUE + 0.07 + loc.pueDelta * 0.5
+            let pue = max(1.03, cooling.basePUE + 0.07 + loc.pueDelta * 0.5)
             let powerMonth = mw * 1000 * 0.8 * pue * 24 * 30.4 * loc.powerPrice * 1.1 * grid
             let monthly = rate * mw * 1000
             let score = (monthly + powerMonth) * 36 + first * waitCost
@@ -418,13 +434,15 @@ enum DCMarket {
         // Buy: the listing closest in size, cheapest per MW.
         let listings = s.dcListings.filter { template == .training || CampusTemplate.edgeLocations.contains($0.locationID) }
         if let l = listings.filter({ $0.mw * $0.minStake <= mw * 1.5 }).min(by: { abs(log(max($0.mw, 1) / mw)) + $0.perMW / 3e7 < abs(log(max($1.mw, 1) / mw)) + $1.perMW / 3e7 }) {
-            let share = clamp(mw / l.mw, l.minStake, 1)
-            let pue = l.cooling.basePUE + l.location.pueDelta - l.pueGain
+            let share = clamp(mw / max(l.mw, 0.001), l.minStake, 1)
+            let pue = max(1.03, l.cooling.basePUE + l.location.pueDelta - l.pueGain)
             let got = l.mw * share
             let powerMonth = got * 1000 * 0.8 * pue * 24 * 30.4 * l.location.powerPrice * grid
+            let readyNote = l.readyDays > 0 ? " Energised \(GameCalendar.addDays(s.date, l.readyDays).gameMonth)." : ""
+            let retrofitNote = l.seller == .crypto ? " Air-cooled: needs a liquid-cooling retrofit for modern chips." : ""
             out.append(CapacityQuote(kind: .buy, locationID: l.locationID, mw: got, cooling: l.cooling, listingID: l.id, upfront: l.price * share,
                                      monthly: powerMonth + l.price * share * 0.015 / 12, monthsToFirst: Double(l.readyDays) / 30.4, monthsToFull: Double(l.readyDays) / 30.4,
-                                     note: "\(share < 1 ? "A \(Fmt.pct(share, decimals: 0)) stake in " : "")\(l.name) from \(l.sellerName) (\(l.seller.rawValue.lowercased())), \(Fmt.money(l.perMW))/MW."))
+                                     note: "\(share < 1 ? "A \(Fmt.pct(share, decimals: 0)) stake in " : "")\(l.name) from \(l.sellerName) (\(l.seller.rawValue.lowercased())), \(Fmt.money(l.perMW))/MW.\(readyNote)\(retrofitNote)"))
         }
         return out
     }
@@ -437,7 +455,7 @@ extension GameState {
     mutating func buyListing(_ id: UUID, share: Double = 1) -> String? {
         guard let li = dcListings.firstIndex(where: { $0.id == id }) else { return "That site has been sold." }
         let l = dcListings[li]
-        let f = clamp(share, l.minStake, 1)
+        let f = clamp(share.isFinite ? share : 1, l.minStake, 1)
         let cost = l.price * f
         if cost > cash { return "That costs \(Fmt.money(cost)); you have \(Fmt.money(cash))." }
         cash -= cost
@@ -463,7 +481,7 @@ extension GameState {
     /// optionally lease-to-own.
     mutating func leaseCapacity(locationID: String, mw: Double, years: Int, cooling: Cooling = .liquid, ramp: Bool = true, toOwn: Bool = false, name: String = "") -> String? {
         guard let loc = LocationCatalog.byID[locationID] else { return "Pick a location." }
-        if mw < 1 { return "Wholesale leases start at 1 MW. Rent a cage for less." }
+        if !mw.isFinite || mw < 1 { return "Wholesale leases start at 1 MW. Rent a cage for less." }
         if !(1...15).contains(years) { return "Terms run from 1 to 15 years." }
         if cooling == .immersion && !bonuses.has(.immersion) { return "Research Immersion Cooling first." }
         if toOwn && years < 5 { return "Lease-to-own needs a term of at least 5 years." }
@@ -530,6 +548,7 @@ extension GameState {
         sites[i].deposit = 0
         sites[i].capacityKW += sites[i].rampKW
         sites[i].rampKW = 0
+        sites[i].rampStepKW = 0
         sites[i].nextRamp = nil
         DCMarket.endOfTerm(&self, i)
         sites[i].capex = price
@@ -538,21 +557,26 @@ extension GameState {
 
     /// Rent `kw` of a site's free capacity to another company for `years`.
     mutating func sublease(_ id: UUID, kw: Double, years: Int) -> String? {
+        subleaseSite(id, kw: kw, years: years)
+    }
+
+    private mutating func subleaseSite(_ id: UUID, kw: Double, years: Int, rateMultiplier: Double = 1, tenantOverride: String? = nil) -> String? {
         guard let i = sites.firstIndex(where: { $0.id == id }) else { return "Not found." }
         let site = sites[i]
         guard site.kind == .colo || site.kind == .datacenter else { return "You can't sublet your home base." }
         if !site.isReady(date) { return "Wait until it's online." }
         if site.subleasedKW > 0 { return "\(site.subleaseTenant) already rents space here. End that first." }
-        if kw < 100 { return "Tenants take at least 100 kW." }
-        let free = site.capacityKW - Economy.siteLoadKW(self, id)
+        if !kw.isFinite || kw < 100 { return "Tenants take at least 100 kW." }
+        let free = Economy.siteCapacityKW(site, self) - Economy.siteLoadKW(self, id)
         if kw > free + 0.01 { return "Only \(Fmt.watts(max(0, free) * 1000)) is free here." }
-        let term = DCMarket.subleaseYears(site, years, self)
-        let rate = DCMarket.subleaseRate(site, kw: kw, years: term, self)
+        let term = DCMarket.subleaseYears(site, max(1, years), self)
+        let rate = DCMarket.subleaseRate(site, kw: kw, years: term, self) * rateMultiplier
+        let tenant = tenantOverride ?? DCMarket.pick(DCMarket.tenants, DCMarket.roll(self, "tenant|\(id)|\(date.ym.year)-\(date.ym.month)"))
         sites[i].subleasedKW = kw
         sites[i].subleaseRate = rate
-        sites[i].subleaseTenant = DCMarket.pick(DCMarket.tenants, DCMarket.roll(self, "tenant|\(id)|\(date.ym.year)-\(date.ym.month)"))
+        sites[i].subleaseTenant = tenant
         sites[i].subleaseEnd = GameCalendar.addMonths(date, term * 12)
-        Sim.news(&self, "\(site.name): \(Fmt.watts(kw * 1000)) sublet to \(sites[i].subleaseTenant)",
+        Sim.news(&self, "\(site.name): \(Fmt.watts(kw * 1000)) sublet to \(tenant)",
                  "\(term) year\(term == 1 ? "" : "s") at \(Fmt.money(rate))/kW-month: \(Fmt.money(rate * kw))/month. The tenant pays its own power.", .company, image: "dc_rows")
         return nil
     }
@@ -562,12 +586,8 @@ extension GameState {
         guard let site = sites.first(where: { $0.id == id }) else { return "Not found." }
         if site.kind != .datacenter { return "Only campuses you own can be leased out whole." }
         if owned.contains(where: { $0.siteID == id }) || orders.contains(where: { $0.siteID == id }) { return "Move the chips out first." }
-        if let e = sublease(id, kw: site.capacityKW, years: years) { return e }
-        if let i = sites.firstIndex(where: { $0.id == id }) {
-            sites[i].subleaseRate *= 1.05
-            sites[i].subleaseTenant = DCMarket.pick(DCMarket.hyperscalers, DCMarket.roll(self, "hyper|\(id)"))
-        }
-        return nil
+        let tenant = DCMarket.pick(DCMarket.hyperscalers, DCMarket.roll(self, "hyper|\(id)"))
+        return subleaseSite(id, kw: Economy.siteCapacityKW(site, self), years: years, rateMultiplier: 1.05, tenantOverride: tenant)
     }
 
     /// End a sublease early: three months' rent to the tenant.

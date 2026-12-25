@@ -9,26 +9,48 @@ struct FoundingKitPicker: View {
     let difficulty: Difficulty
     var allowMoney = true
     @State private var category: KitCategory = .research
+    @State private var showAll = false
+
+    private func categoryBlurb(_ c: KitCategory) -> String {
+        switch c {
+        case .research: "Speed, theory breakthroughs and research head starts."
+        case .rl: "RL lab levels, gyms, verifiers and post-training shortcuts."
+        case .compute: "Starter GPUs, cloud credits, colocation and power deals."
+        case .money: "Starting cash, backing terms and financing edges."
+        case .talent: "Key early hires and recruiting advantages."
+        case .data: "Datasets, synthetic pipelines and filtering quality."
+        case .product: "Launch demand, distribution and public-sector channels."
+        case .wildcard: "Unusual advantages and point-refunding drawbacks."
+        }
+    }
 
     var body: some View {
         let budget = FoundingKit.budget(difficulty)
         let spent = FoundingKit.cost(kit)
         let limited = mode == .standard
+        let visibleCategories = KitCategory.allCases.filter { allowMoney || $0 != .money }
+        let totalCards = FoundingKit.all.filter { allowMoney || $0.category != .money }.count
+        let categoriesToShow = showAll ? visibleCategories : [category]
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Founding kit").font(.subheadline.weight(.semibold))
-                Text("Starting advantages. Optional: an empty kit plays the classic game.")
+                Text("Starting advantages across \(Fmt.plural(totalCards, "card")). Optional: an empty kit plays the classic game.")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if limited {
                     Text("\(spent) / \(budget) points")
                         .font(.callout.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(spent > budget ? .red : .green)
+                        .foregroundStyle(spent > budget ? Color.red : Color.green)
                 } else {
-                    Text("\(kit.count) card\(kit.count == 1 ? "" : "s")").font(.callout.weight(.semibold).monospacedDigit())
+                    Text(Fmt.plural(kit.count, "card")).font(.callout.weight(.semibold).monospacedDigit())
                 }
+                Button(showAll ? "One category" : "Show all \(totalCards)") { showAll.toggle() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .help(showAll ? "Focus on a single category tab." : "Display all \(totalCards) founding cards grouped by category.")
                 if !kit.isEmpty {
-                    Button("Clear") { kit = [] }.buttonStyle(.link)
+                    Button("Clear") { kit = [] }.buttonStyle(.link).font(.caption)
+                        .help("Remove all selected founding cards.")
                 }
             }
             HStack(spacing: 12) {
@@ -38,25 +60,55 @@ struct FoundingKitPicker: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(maxWidth: 300)
-                Text(mode.blurb).font(.caption).foregroundStyle(mode == .genius ? .purple : .secondary)
+                Text(mode.blurb).font(.caption).foregroundStyle(mode == .genius ? Color.purple : Color.secondary)
             }
-            Picker("Category", selection: $category) {
-                ForEach(KitCategory.allCases.filter { allowMoney || $0 != .money }) { c in Label(c.title, systemImage: c.symbol).tag(c) }
+            if !showAll {
+                Picker("Category", selection: $category) {
+                    ForEach(visibleCategories) { c in Label(c.title, systemImage: c.symbol).tag(c) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 8)], spacing: 8) {
-                ForEach(FoundingKit.all.filter { $0.category == category }) { card in
-                    let chosen = kit.contains(card.id)
-                    let affordable = !limited || chosen || spent + card.cost <= budget
-                    Button {
-                        if chosen { kit.removeAll { $0 == card.id } } else if affordable { kit.append(card.id) }
-                    } label: {
-                        FoundingCardTile(card: card, chosen: chosen, dimmed: !affordable)
+            ForEach(categoriesToShow) { cat in
+                let cards = FoundingKit.all.filter { $0.category == cat }
+                let pickedInCat = cards.filter { kit.contains($0.id) }.count
+                let drawbacksInCat = cards.filter(\.isDrawback).count
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Label(cat.title, systemImage: cat.symbol)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.primary)
+                        Pill(text: Fmt.plural(cards.count, "card"), color: .secondary)
+                        if pickedInCat > 0 {
+                            Pill(text: "\(pickedInCat) selected", color: .accentColor, symbol: "checkmark")
+                        }
+                        if drawbacksInCat > 0 {
+                            Pill(text: Fmt.plural(drawbacksInCat, "drawback"), color: .green, symbol: "plus.circle.fill")
+                                .help("Drawback cards refund kit points when selected.")
+                        }
+                        Text(categoryBlurb(cat))
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        Spacer()
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!affordable)
-                    .help(card.blurb)
+                    .padding(.top, showAll ? 4 : 0)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 8)], spacing: 8) {
+                        ForEach(cards) { card in
+                            let chosen = kit.contains(card.id)
+                            let affordable = !limited || chosen || spent + card.cost <= budget
+                            let helpText = affordable
+                                ? card.blurb
+                                : "\(card.blurb) Requires \(Fmt.plural(card.cost, "point")) — only \(max(0, budget - spent)) remaining."
+                            Button {
+                                if chosen { kit.removeAll { $0 == card.id } } else if affordable { kit.append(card.id) }
+                            } label: {
+                                FoundingCardTile(card: card, chosen: chosen, dimmed: !affordable)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!affordable)
+                            .help(helpText)
+                            .accessibilityLabel("\(card.name), \(card.isDrawback ? "drawback refunding \(Fmt.plural(-card.cost, "point"))" : "\(Fmt.plural(card.cost, "point"))")\(chosen ? ", selected" : "")\(!affordable ? ", not enough points" : "")")
+                        }
+                    }
                 }
             }
             if !kit.isEmpty {
@@ -93,12 +145,14 @@ struct FoundingCardTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Image(systemName: card.symbol).foregroundStyle(chosen ? Color.accentColor : .secondary)
+                Image(systemName: card.symbol).foregroundStyle(chosen ? Color.accentColor : Color.secondary).accessibilityHidden(true)
                 Text(card.name).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                 Spacer()
-                Text(card.cost >= 0 ? "\(card.cost) pt" : "+\(-card.cost) pt")
-                    .font(.caption.weight(.bold).monospacedDigit())
-                    .foregroundStyle(card.isDrawback ? .orange : .secondary)
+                if card.isDrawback {
+                    Pill(text: "+\(-card.cost) pt", color: .green, symbol: "plus.circle.fill")
+                } else {
+                    Pill(text: "\(card.cost) pt", color: chosen ? Color.accentColor : Color.secondary)
+                }
             }
             ForEach(card.pros, id: \.self) { p in
                 Label(p, systemImage: "plus.circle.fill").font(.caption).foregroundStyle(.green)
@@ -129,7 +183,7 @@ struct FoundingKitCard: View {
         if !cards.isEmpty || mult > 1 {
             Card {
                 CardHeader(title: "Your founding kit", symbol: "shippingbox.fill",
-                           subtitle: s.kitMode == KitMode.genius.rawValue ? "Genius mode" : "\(cards.count) card\(cards.count == 1 ? "" : "s")") {
+                           subtitle: s.kitMode == KitMode.genius.rawValue ? "Genius mode" : Fmt.plural(cards.count, "card")) {
                     if mult > 1 { Pill(text: "Research ×\(Fmt.trim(mult, 1))", color: .purple, symbol: "bolt.fill") }
                 }
                 KitCardList(cards: cards)
@@ -150,9 +204,16 @@ struct KitCardList: View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(cards) { card in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: card.symbol).foregroundStyle(card.isDrawback ? Color.orange : Color.accentColor).frame(width: 18)
+                    Image(systemName: card.symbol).foregroundStyle(card.isDrawback ? Color.green : Color.accentColor).frame(width: 18).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(card.name).font(.callout.weight(.semibold))
+                        HStack(spacing: 6) {
+                            Text(card.name).font(.callout.weight(.semibold))
+                            if card.isDrawback {
+                                Pill(text: "+\(-card.cost) pt", color: .green, symbol: "plus.circle.fill")
+                            } else {
+                                Pill(text: "\(card.cost) pt", color: .secondary)
+                            }
+                        }
                         Text((card.pros + card.cons).joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -178,7 +239,7 @@ struct RLLabCard: View {
                        subtitle: "Environments, reward models and the people who tune them. Sharpens reasoning and agents on every model you train.") {
                 if mult > 1 { Pill(text: "Research ×\(Fmt.trim(mult, 1))", color: .purple, symbol: "bolt.fill") }
                 if s.rlGyms.totalLevels > 0 {
-                    Pill(text: "\(s.rlGyms.builtCount) gym\(s.rlGyms.builtCount == 1 ? "" : "s") · −\(Int(((1 - RLGyms.rewardHackFactor(s)) * 100).rounded()))% reward hacking", color: .teal, symbol: "checkmark.shield.fill")
+                    Pill(text: "\(Fmt.plural(s.rlGyms.builtCount, "gym")) · −\(Int(((1 - RLGyms.rewardHackFactor(s)) * 100).rounded()))% reward hacking", color: .teal, symbol: "checkmark.shield.fill")
                 }
             }
             if level > 0 {
@@ -193,10 +254,14 @@ struct RLLabCard: View {
                 }
                 Spacer()
                 if let cost = FoundingKit.rlLabCost(s) {
+                    if s.cash < cost {
+                        Text("Needs \(Fmt.money(cost)) cash").font(.caption2).foregroundStyle(.tertiary)
+                    }
                     Button(level == 0 ? "Open RL lab (\(Fmt.money(cost)))" : "Upgrade (\(Fmt.money(cost)))") {
                         store.act(level == 0 ? "RL lab opened" : "RL lab upgraded") { $0.upgradeRLLab() }
                     }
                     .disabled(s.cash < cost)
+                    .help(s.cash < cost ? "Needs \(Fmt.money(cost)) cash; you have \(Fmt.money(s.cash))." : (level == 0 ? "Open your RL lab to unlock verifiable RL gyms and stronger post-training." : "Upgrade to RL lab level \(level + 1)."))
                 }
             }
             if level > 0 || s.rlGyms.totalLevels > 0 {
@@ -218,20 +283,22 @@ struct RLLabCard: View {
                         let cost = RLGyms.upgradeCost(kind, s)
                         VStack(alignment: .leading, spacing: 5) {
                             HStack(spacing: 6) {
-                                Image(systemName: kind.symbol).foregroundStyle(lvl > 0 ? Color.teal : .secondary)
+                                Image(systemName: kind.symbol).foregroundStyle(lvl > 0 ? Color.teal : Color.secondary).accessibilityHidden(true)
                                 Text(kind.title).font(.callout.weight(.semibold)).lineLimit(1)
                                 Spacer()
                                 HStack(spacing: 2) {
                                     ForEach(1...RLGyms.maxLevel, id: \.self) { star in
                                         Image(systemName: star <= lvl ? "star.fill" : "star")
                                             .font(.caption2)
-                                            .foregroundStyle(star <= lvl ? Color.teal : .secondary.opacity(0.4))
+                                            .foregroundStyle(star <= lvl ? Color.teal : Color.secondary.opacity(0.4))
                                     }
                                 }
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel("Level \(lvl) of \(RLGyms.maxLevel)")
                             }
                             Text(kind.blurb).font(.caption2).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                             Text((lvl > 0 ? "Active (L\(lvl)): " : "L1: ") + RLGyms.effectLines(kind, level: max(1, lvl)).joined(separator: " · "))
-                                .font(.caption2).foregroundStyle(lvl > 0 ? .green : .secondary).fixedSize(horizontal: false, vertical: true)
+                                .font(.caption2).foregroundStyle(lvl > 0 ? Color.green : Color.secondary).fixedSize(horizontal: false, vertical: true)
                             HStack {
                                 if let cost {
                                     Button(lvl == 0 ? "Build (\(Fmt.money(cost)))" : "Upgrade L\(lvl + 1) (\(Fmt.money(cost)))") {

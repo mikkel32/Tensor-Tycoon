@@ -12,7 +12,7 @@ struct XenoView: View {
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Xenoscience").font(.title.weight(.bold))
-                        Text(n == 0 ? "Nothing found yet." : "\(n) discover\(n == 1 ? "y" : "ies") · moat worth \(Fmt.money(Xeno.moatValue(s))) to investors")
+                        Text(n == 0 ? "Nothing found yet." : "\(Fmt.plural(n, "discovery", "discoveries")) · moat worth \(Fmt.money(Xeno.moatValue(s))) to investors")
                             .font(.callout).opacity(0.9)
                     }
                     Spacer()
@@ -29,8 +29,8 @@ struct XenoView: View {
             if n == 0 {
                 Card {
                     EmptyStateView(symbol: "atom", title: "Nothing alien yet",
-                                   message: "Point an agent swarm at \"Alien architecture search\" (needs Agentic RL and a near-frontier model), or run a self-improvement run on Architecture search. Bigger swarms of smarter agents find it faster. The first discovery is always an architecture; after that you choose what to look for.",
-                                   actionTitle: "Agent Swarms") { store.open(.swarms) }
+                                   message: "Found an \"Alien architecture lab\" in AI Organisations (needs Agentic RL and a near-frontier model), or run a self-improvement run on Architecture search. Bigger teams of smarter agents find it faster. The first discovery unlocks studying, chip production, ventures and all \(XenoCatalog.megaProjects.count) mega-projects.",
+                                   actionTitle: "AI Organisations") { store.open(.swarms) }
                 }
             } else {
                 XenoStudyCard(state: s)
@@ -59,13 +59,18 @@ private struct XenoSearchCard: View {
         Card {
             CardHeader(title: "Alien search", symbol: "scope",
                        subtitle: "Next: \(next.title.lowercased()) — \(next.summary)") {
-                Button("Agent Swarms") { store.open(.swarms) }.buttonStyle(.link)
+                Button("AI Organisations") { store.open(.swarms) }.buttonStyle(.link)
             }
             HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 4) {
                     Meter(value: s.xenoInsight / max(1, needed), tint: .purple, height: 10)
-                    Text("\(Fmt.count(s.xenoInsight)) of \(Fmt.count(needed)) insight for discovery #\(XenoScience.discoveries(s) + 1). Each one needs 2.2× the last.")
+                        .accessibilityLabel("Alien discovery insight progress")
+                    Text("\(Fmt.count(s.xenoInsight)) of \(Fmt.count(needed)) insight for discovery #\(XenoScience.discoveries(s) + 1). Each one needs 2.2× the last.\(XenoScience.megaDone(s, "contact") ? " Contact Protocol halves this." : "")")
                         .font(.caption).foregroundStyle(.secondary)
+                    if s.traits.insight.isFinite, abs(s.traits.insight) > 0.005 {
+                        Text("Lab traits shift alien insight by \(s.traits.insight >= 0 ? "+" : "−")\(Fmt.pct(abs(s.traits.insight), decimals: 0)).")
+                            .font(.caption2).foregroundStyle(s.traits.insight >= 0 ? Color.indigo : Color.orange)
+                    }
                 }
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(rate > 0 ? "\(Fmt.trim(rate, 1))/day" : "Idle").font(.callout.monospacedDigit().weight(.semibold))
@@ -84,7 +89,7 @@ private struct XenoSearchCard: View {
                         Button { store.mutate { $0.setXenoTarget(k) } } label: {
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack {
-                                    Image(systemName: k.symbol).foregroundStyle(s.xenoTargetKind == k ? Color.purple : .secondary)
+                                    Image(systemName: k.symbol).foregroundStyle(s.xenoTargetKind == k ? Color.purple : Color.secondary)
                                     Text(k.title).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                                 }
                                 Text(owned == 0 ? "Not found yet" : "\(owned) found · next is gen \(owned + 1)")
@@ -139,8 +144,9 @@ private struct XenoStudyCard: View {
     private func legibilityRow(_ name: String, symbol: String, value: Double) -> some View {
         HStack(spacing: 8) {
             Image(systemName: symbol).foregroundStyle(.purple).frame(width: 20)
-            Text(name).font(.callout).frame(width: 200, alignment: .leading).lineLimit(1)
+            Text(name).font(.callout).frame(width: 220, alignment: .leading).lineLimit(1).help(name)
             Meter(value: value, tint: value >= 0.75 ? .green : (value >= 0.4 ? .yellow : .red), height: 8)
+                .accessibilityLabel("\(name) legibility \(Int(value * 100)) percent")
             Text("\(Int(value * 100))%").font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
         }
     }
@@ -167,7 +173,7 @@ private struct ArtifactCard: View {
                         if !active, let until = a.quarantinedUntil {
                             Pill(text: "Quarantined until \(until.gameShort)", color: .red, symbol: "lock.fill")
                         }
-                        if a.anomalies > 0 { Pill(text: "\(a.anomalies) anomal\(a.anomalies == 1 ? "y" : "ies")", color: .orange, symbol: "exclamationmark.triangle.fill") }
+                        if a.anomalies > 0 { Pill(text: Fmt.plural(a.anomalies, "anomaly", "anomalies"), color: .orange, symbol: "exclamationmark.triangle.fill") }
                     }
                     Text("Discovered \(a.discovered.gameShort) · \(a.kind.summary)").font(.callout).foregroundStyle(.secondary)
                 }
@@ -232,7 +238,7 @@ private struct ArtifactCard: View {
                     if ready > s.date {
                         Text("Opens \(ready.gameShort)").font(.caption).foregroundStyle(.secondary)
                     } else {
-                        Text("\(Fmt.money(a.ventureMonthly))/month\(a.venture == "license" ? " · \(a.ventureMonthsLeft) months left" : "")").font(.caption).foregroundStyle(.secondary)
+                        Text("\(Fmt.money(a.ventureMonthly))/month\(a.venture == "license" ? " · \(Fmt.plural(a.ventureMonthsLeft, "month")) left" : "")").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Spacer()
@@ -250,35 +256,46 @@ private struct MegaProjectsCard: View {
 
     var body: some View {
         let s = state
+        let doneCount = s.megaProjects.filter(\.done).count
         Card {
-            CardHeader("Mega-projects", symbol: "building.columns.fill", subtitle: "Giant programmes only alien tech makes possible.")
+            CardHeader("Mega-projects", symbol: "building.columns.fill",
+                       subtitle: "\(doneCount) of \(XenoCatalog.megaProjects.count) complete — giant programmes only alien tech makes possible.")
             ForEach(XenoCatalog.megaProjects) { m in
                 let running = s.megaProjects.first { $0.id == m.id }
                 let blocker = XenoScience.megaBlocker(m.id, s)
+                let helpText = blocker.map { $0.hasPrefix("Needs:") ? "Requires: \(m.requirement)." : $0 } ?? "Begin \(m.name)."
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: m.symbol).font(.title3)
-                        .foregroundStyle(running?.done == true ? Color.green : .purple)
+                        .foregroundStyle(running?.done == true ? Color.green : Color.purple)
                         .frame(width: 28)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack {
+                        HStack(spacing: 6) {
                             Text(m.name).font(.callout.weight(.semibold))
-                            if running?.done == true { Pill(text: "Complete", color: .green, symbol: "checkmark.seal.fill") }
+                            if running?.done == true {
+                                Pill(text: "Complete", color: .green, symbol: "checkmark.seal.fill")
+                            } else if running != nil {
+                                Pill(text: "In progress", color: .purple, symbol: "hammer.fill")
+                            } else if blocker == nil {
+                                Pill(text: "Ready", color: .blue, symbol: "checkmark.circle")
+                            }
                         }
                         Text(m.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         Text(m.effect).font(.caption).foregroundStyle(.green).fixedSize(horizontal: false, vertical: true)
                         if let r = running, !r.done {
                             Meter(value: 1 - r.daysLeft / max(1, r.totalDays), tint: .purple, height: 6)
-                            Text("About \(Int(r.daysLeft / 30.4) + 1) months left").font(.caption2).foregroundStyle(.secondary)
+                                .accessibilityLabel("\(m.name) progress")
+                            Text("About \(Fmt.plural(Int(r.daysLeft / 30.4) + 1, "month")) left").font(.caption2).foregroundStyle(.secondary)
                         } else if running == nil {
-                            Text("Needs \(m.requirement.lowercased()) · \(Fmt.money(XenoScience.megaCost(m, s))) · about \(Int(m.days / 30.4)) months")
-                                .font(.caption2).foregroundStyle(.secondary)
+                            Text("Requires: \(m.requirement) · \(Fmt.money(XenoScience.megaCost(m, s))) · about \(Fmt.plural(max(1, Int(m.days / 30.4)), "month"))")
+                                .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Spacer()
                     if running == nil {
                         Button("Begin") { store.act("\(m.name) begins") { $0.startMegaProject(m.id) } }
                             .disabled(blocker != nil)
-                            .help(blocker ?? "Start the project.")
+                            .help(helpText)
                     }
                 }
                 .padding(.vertical, 4)
@@ -333,7 +350,7 @@ private struct AlienArchCard: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Image(systemName: p.symbol).foregroundStyle(a.policy == p ? Color.accentColor : .secondary)
+                                Image(systemName: p.symbol).foregroundStyle(a.policy == p ? Color.accentColor : Color.secondary)
                                 Text(p.rawValue).font(.callout.weight(.semibold))
                             }
                             Text(p.blurb).font(.caption2).foregroundStyle(.secondary).lineLimit(4, reservesSpace: true)
@@ -394,7 +411,7 @@ private struct AlienArchCard: View {
                     .buttonStyle(.link)
             }
         } else {
-            Text("The \(a.name) chip goes into production with the next day\(s.alienFab.exists ? "" : ", and opens your own fab line").")
+            Text("The \(a.name) chip goes into production tomorrow\(s.alienFab.exists ? "" : ", and opens your own fab line").")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
@@ -409,7 +426,7 @@ private struct AlienArchCard: View {
             ForEach(a.offers) { o in
                 HStack {
                     Image(systemName: BigPlayerCatalog.isRival(o.buyerID) ? "flag.2.crossed.fill" : "building.2.fill")
-                        .foregroundStyle(BigPlayerCatalog.isRival(o.buyerID) ? .orange : .teal)
+                        .foregroundStyle(BigPlayerCatalog.isRival(o.buyerID) ? Color.orange : Color.teal)
                         .frame(width: 22)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(o.buyerName).font(.callout.weight(.semibold))
@@ -432,7 +449,7 @@ private struct AlienArchCard: View {
                         Text(l.monthsLeft > 0 ? "\(Fmt.money(l.royaltyMonthly))/mo · \(l.monthsLeft) mo left" : "Royalties ended")
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         Text(l.effective <= s.date ? "In use" : "Integrating until \(l.effective.gameShort)")
-                            .font(.caption).foregroundStyle(l.effective <= s.date ? .orange : .secondary)
+                            .font(.caption).foregroundStyle(l.effective <= s.date ? Color.orange : Color.secondary)
                             .frame(width: 190, alignment: .trailing)
                     }
                 }

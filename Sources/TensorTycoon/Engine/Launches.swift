@@ -37,7 +37,10 @@ enum Launches {
     }
 
     /// An external red team and a full system card.
-    static func redTeamCost(_ s: GameState) -> Double { clamp(s.valuation * 0.0002, 100_000, 20_000_000) }
+    static func redTeamCost(_ s: GameState) -> Double {
+        let v = s.valuation.isFinite ? max(0, s.valuation) : 0
+        return clamp(v * 0.0002, 100_000, 20_000_000)
+    }
 
     static func cost(_ p: LaunchPlan, _ s: GameState) -> Double {
         (p.strategy == .keynote ? GameState.keynoteCost(s) : 0) + (p.safety == .thorough ? redTeamCost(s) : 0)
@@ -49,7 +52,13 @@ enum Launches {
             return "\(p.strategy.title) launches unlock when you become a \(need.title) (Progression)."
         }
         let c = cost(p, s)
-        if c > s.cash { return "This launch costs \(Fmt.money(c)) (\(p.strategy == .keynote ? "keynote" : "red team")); you have \(Fmt.money(s.cash))." }
+        if c > s.cash {
+            let what: String
+            if p.strategy == .keynote && p.safety == .thorough { what = "keynote + red team" }
+            else if p.strategy == .keynote { what = "keynote" }
+            else { what = "red team" }
+            return "This launch costs \(Fmt.money(c)) (\(what)); you have \(Fmt.money(s.cash))."
+        }
         return nil
     }
 
@@ -83,16 +92,23 @@ enum Launches {
             add("Brand", "Half the usual gain.", false)
         case .keynote:
             add("Cost", Fmt.money(GameState.keynoteCost(s)), false)
-            add("Demand", "Day-one spike of +\(Int(60 * spikeQuality(rank)))% that halves every 18 days.", true)
+            add("Demand", "Day-one spike of +\(Int((60 * spikeQuality(rank)).rounded()))% that halves every 18 days.", true)
             add("Brand", "1.6× the usual gain\(top3 ? "; a top-3 model lifts the whole market's hype" : "").", true)
             add("Press", top3 ? "Loud and mostly warm." : "Loud — and harsh if the model disappoints.", top3 ? true : nil)
-            add("Rivals", "~\(Int(strategyOdds * 100))% chance the leading rival answers within weeks.", false)
+            add("Rivals", "~\(Int((strategyOdds * 100).rounded()))% chance the leading rival answers within weeks.", false)
             if top3 { add("Regulators", "Frontier showmanship raises concern and US/EU attention a little.", false) }
         case .openWeights:
             add("Weights", "Published on day one alongside the API.", nil)
-            add("Demand", "Developer adoption: +30% API demand that halves every month.", true)
-            add("Standing", "Developers +1 and researchers +1 on top of the open-weights effect.", true)
-            add("Rivals", "~\(Int(strategyOdds * 100))% chance a rival answers.", false)
+            add("Demand", "Developer adoption: +30% API demand that halves every month, and steady ecosystem growth.", true)
+            var standingText = "Developers +1 and researchers +1 on top of the open-weights effect."
+            if s.traits.openCommunity.isFinite && abs(s.traits.openCommunity) > 0.01 {
+                standingText += " Lab identity shifts open-weights ecosystem growth by \(s.traits.openCommunity > 0 ? "+" : "")\(Fmt.pct(s.traits.openCommunity, decimals: 0))."
+            }
+            add("Standing", standingText, true)
+            if Progression.isSmallLab(s) {
+                add("Small lab", "Open weights build community reach and attract contributors even without a keynote budget.", true)
+            }
+            add("Rivals", "~\(Int((strategyOdds * 100).rounded()))% chance a rival answers.", false)
             if top3 { add("Regulators", "Security hawks in Washington take note.", false) }
         case .enterprise:
             add("Demand", "Public API at 75% for a month while design partners onboard.", false)
@@ -107,9 +123,9 @@ enum Launches {
             add("Brand", "70% of the usual gain.", false)
         case .blitz:
             add("Brand", top3 ? (rank == 1 ? "+8 on top of the usual gain." : "+2 on top of the usual gain.") : "−7: backlash for charts that don't top the board.", top3)
-            add("Demand", top3 ? "A +\(Int(35 * spikeQuality(rank)))% spike from the charts, halving every two weeks." : "A small dip while people pick the evals apart.", top3)
+            add("Demand", top3 ? "A +\(Int((35 * spikeQuality(rank)).rounded()))% spike from the charts, halving every two weeks." : "A small dip while people pick the evals apart.", top3)
             add("Researchers", top3 ? "+1 for publishing everything." : "−1: contamination doubts.", top3)
-            add("Rivals", "~\(Int(strategyOdds * 100))% chance of an answer.", nil)
+            add("Rivals", "~\(Int((strategyOdds * 100).rounded()))% chance of an answer.", nil)
         case .researchPreview:
             add("Price", "A quarter of the going rate (never below serving cost) for \(Int(previewDays)) days.", nil)
             add("Demand", "Rate-limited: API demand capped at 40% for \(Int(previewDays)) days.", false)
@@ -135,7 +151,7 @@ enum Launches {
         case .undercut:
             add("Price", "List −25% under the going rate for 120 days (held by auto-pricing; a hand-set price goes back afterwards), plus a developer rush (+15% demand, fading over six weeks).", true)
             add("Standing", "Developers +2, investors −1.", nil)
-            add("Price war", "The leading rival is ~\(Int(min(0.95, responseOdds(p, rank: rank)) * 100))% likely to cut prices within six weeks.", false)
+            add("Price war", "The leading rival is ~\(Int((responseOdds(p, rank: rank) * 100).rounded()))% likely to cut prices within six weeks.", false)
         }
         switch p.safety {
         case .standard: break
@@ -396,7 +412,10 @@ enum Launches {
         guard held > 0.02, let from = biggest else { return 0 }
         let n = min(room, held > 0.3 ? 3 : (held > 0.12 ? 2 : 1))
         let size = Macro.marketSize(s.year) * Macro.segmentSplit(s.year, chatMoment: s.chatMoment != nil).enterprise
-        let titles = dealTitles(s.year).sorted { Capabilities.dealFitPoints(m, title: $0, s) > Capabilities.dealFitPoints(m, title: $1, s) }
+        let titles = dealTitles(s.year).sorted {
+            let a = Capabilities.dealFitPoints(m, title: $0, s), b = Capabilities.dealFitPoints(m, title: $1, s)
+            return a != b ? a > b : $0 < $1
+        }
         let price = max(0.05, Macro.referencePrice(c: Macro.frontier(s.year) - 0.3, y: s.year) * s.market.apiPricePressure)
         let rival = CompetitorCatalog.def(from.lab).name
         for k in 0..<n {
@@ -443,11 +462,14 @@ enum Launches {
     /// it; it grows a tenth of the way to that each month and fades only 3% of the way when you stop feeding it.
     static func ecosystem(_ s: inout GameState) {
         let frontier = Macro.frontier(s.year)
-        let open = s.models.filter { $0.released && !$0.retired && $0.openWeights }.map(\.c).max().map { 40 * clamp(1 + $0 - frontier, 0, 1) } ?? 0
+        let openBase = s.models.filter { $0.released && !$0.retired && $0.openWeights }.map(\.c).max().map { 40 * clamp(1 + $0 - frontier, 0, 1) } ?? 0
+        let openTrait = s.traits.openCommunity.isFinite ? s.traits.openCommunity : 0
+        let open = openBase * clamp(1 + openTrait, 0.5, 2.0)
         let devs = s.world.ready ? s.world.developers : 50
-        let target = clamp(open + 150 * s.apiShareNow + 0.4 * (devs - 50) + OpenSource.ecosystemLift(s), 0, 100)   // 3.9: open-source tools
+        let target = clamp(open + 150 * s.apiShareNow + 0.4 * (devs - 50) + OpenSource.ecosystemLift(s), 0, 100)   // 3.9: open-source tools + openCommunity trait
         let e = s.marketMoves.devEcosystem
-        s.marketMoves.devEcosystem = e + (target - e) * (target > e ? 0.1 : 0.03)
+        let growRate = 0.1 * clamp(1 + 0.5 * openTrait, 0.75, 1.5)
+        s.marketMoves.devEcosystem = e + (target - e) * (target > e ? growRate : 0.03)
     }
 
     /// Investors read rank: momentum jumps when your lab climbs or falls and fades by 15% a month.
@@ -573,7 +595,11 @@ enum Launches {
     /// The strongest rival with a model on the market: the one with most to lose.
     static func leadingRival(_ s: GameState) -> Int? {
         s.competitors.indices.filter { s.competitors[$0].alive && !s.competitors[$0].models.isEmpty }
-            .max { (s.competitors[$0].models.map(\.index).max() ?? 0) < (s.competitors[$1].models.map(\.index).max() ?? 0) }
+            .max {
+                let a = s.competitors[$0].models.map(\.index).max() ?? 0
+                let b = s.competitors[$1].models.map(\.index).max() ?? 0
+                return a != b ? a < b : s.competitors[$0].id > s.competitors[$1].id
+            }
     }
 
     static func queueResponses(_ s: GameState, _ m: AIModel, _ p: LaunchPlan, rank: Int) -> [LaunchResponse] {
@@ -649,10 +675,10 @@ enum Launches {
         }
         let others = s.models.filter { $0.released && !$0.retired && $0.id != id }
         if Double(age) < testingDays {
-            if s.chatModelID == id, let alt = others.filter(\.design.instruct).max(by: { $0.index < $1.index }) { s.chatModelID = alt.id }
-            if s.agentModelID == id, let alt = others.filter(\.design.toolUse).max(by: { $0.index < $1.index }) { s.agentModelID = alt.id }
+            if s.chatModelID == id, let alt = others.filter(\.design.instruct).max(by: { ($0.index, $0.id.uuidString) < ($1.index, $1.id.uuidString) }) { s.chatModelID = alt.id }
+            if s.agentModelID == id, let alt = others.filter(\.design.toolUse).max(by: { ($0.index, $0.id.uuidString) < ($1.index, $1.id.uuidString) }) { s.agentModelID = alt.id }
             for d in s.deals.indices where s.deals[d].active && s.deals[d].modelID == id {
-                if let alt = others.filter({ $0.index + 0.01 >= s.deals[d].minIndex }).max(by: { $0.index < $1.index }) { s.deals[d].modelID = alt.id }
+                if let alt = others.filter({ $0.index + 0.01 >= s.deals[d].minIndex }).max(by: { ($0.index, $0.id.uuidString) < ($1.index, $1.id.uuidString) }) { s.deals[d].modelID = alt.id }
             }
             return
         }
@@ -693,9 +719,10 @@ enum Launches {
             let before = max(0, s.competitors[ci].priceCut)
             s.competitors[ci].priceCut = min(0.45, before + 0.06)
             let cut = s.competitors[ci].priceCut
-            s.launches[k].responses[j].note = "\(name) cut API prices to \(Int(cut * 100))% below list."
+            let cutPct = Int((cut * 100).rounded())
+            s.launches[k].responses[j].note = "\(name) cut API prices to \(cutPct)% below list."
             Voices.priceWar(&s, ci, title: "\(name) cuts prices after \(r.modelName)",
-                            body: "Your undercut on \(r.modelName) drew an answer: \(name) lowered its API prices to \(Int(cut * 100))% below list.",
+                            body: "Your undercut on \(r.modelName) drew an answer: \(name) lowered its API prices to \(cutPct)% below list.",
                             monthly: false, cut: cut)
         } else {
             s.competitors[ci].brand = min(100, s.competitors[ci].brand + 2)
@@ -733,7 +760,7 @@ enum Launches {
         let tone = clamp(pressTone(r.plan, rank: r.rank, frontier: frontier) + Hype.pressShift(s, r.modelID), -1, 1)   // 3.9: hype and the show
         let tokens = m?.demandTokensDay ?? 0
         let served = m.map { $0.demandTokensDay > 0 ? min(1, $0.servedTokensDay / $0.demandTokensDay) : 1 } ?? 1
-        let apiTokens = m.map { $0.apiPrice > 0 ? $0.revenueDay / $0.apiPrice * 1e6 : 0 } ?? 0
+        let apiTokens = m.map { $0.apiPrice > 0 && $0.revenueDay.isFinite ? max(0, $0.revenueDay / $0.apiPrice * 1e6) : 0 } ?? 0
         let leads = max(0, s.deals.count - r.leadsBefore)
         var rep = LaunchReport(date: s.date, signUps: s.consumerUsers - r.usersBefore, chatUsers: s.consumerUsers, apiTokensDay: apiTokens,
                                tokensDay: tokens, tokensBefore: r.tokensBefore, servedShare: served, revenueDay: m?.revenueDay ?? 0,
@@ -765,7 +792,8 @@ enum Launches {
         Sim.news(&s, "\(reportTitle)\(r.modelName) — \(head)", v.text, .company, good: v.key == "below" ? false : (v.key == "beat" ? true : nil))
         Alerts.raise(&s, .milestone, key: "launchreport|\(r.id.uuidString)", title: "\(reportTitle)\(r.modelName)",
                      body: "A week in: \(head). \(v.text)", screen: .progression, cooldown: 0)
-        if v.key == "below" && !r.plan.isDefault && r.plan.strategy != .stealth && r.plan.strategy != .staged && r.by.isEmpty,
+        if v.key == "below" && !r.plan.isDefault && r.plan.strategy != .stealth && r.plan.strategy != .staged
+            && r.plan.strategy != .researchPreview && r.plan.strategy != .limitedAccess && r.by.isEmpty,
            !s.decisions.contains(where: { $0.kind == decisionKind }) {
             let cost = GameState.keynoteCost(s) * 0.5
             Events.addDecision(&s, kind: decisionKind, title: "\(r.modelName)'s launch is underperforming",
@@ -825,6 +853,9 @@ enum Launches {
         var parts = [d.isMoE ? "\(Fmt.params(d.paramsB)) MoE (\(Fmt.params(d.activeParamsB)) active)" : "\(Fmt.params(d.paramsB)) dense"]
         parts.append(d.contextK >= 1000 ? "1M context" : "\(d.contextK)K context")
         if m.reasoning { parts.append("reasoning (\(m.effort.label.lowercased()) effort)") }
+        if d.mode == .finetune { parts.append("fine-tune") }
+        else if d.mode == .distill { parts.append("distilled") }
+        if m.openWeights { parts.append("open weights") }
         if d.vision { parts.append("vision") }
         if d.audio { parts.append("voice") }
         if d.toolUse { parts.append("tool use") }
@@ -846,7 +877,14 @@ enum Launches {
     static func benchmarkLines(_ s: GameState, _ r: LaunchRecord, _ m: AIModel?, rank: Int) -> [String] {
         var out = ["#\(rank) on the leaderboard with an Intelligence Index of \(Fmt.score(m?.index ?? r.index))"
                    + (rank != r.rank ? " (launched at #\(r.rank))." : ".")]
-        if let p = r.previousBest, let m { out.append(m.index >= p ? "\(Fmt.score(m.index - p)) points above your previous best." : "Below your previous best by \(Fmt.score(p - m.index)) — a cheaper option, not a new flagship.") }
+        if let p = r.previousBest, let m {
+            let delta = m.index - p
+            if delta > 0.05 { out.append("\(Fmt.score(delta)) points above your previous best.") }
+            else if delta >= -0.05 { out.append("Matches your previous best.") }
+            else if m.design.mode == .finetune { out.append("Below your previous best by \(Fmt.score(-delta)) — a focused fine-tune, not a new flagship.") }
+            else if m.openWeights { out.append("Below your previous best by \(Fmt.score(-delta)) — an open-weights release aimed at developer reach.") }
+            else { out.append("Below your previous best by \(Fmt.score(-delta)) — a cheaper option, not a new flagship.") }
+        }
         if let m, let mine = s.domainScores[m.id.uuidString] {
             var leads: [String] = []
             var worst: (CapDomain, String, Double)? = nil
@@ -877,7 +915,7 @@ enum Launches {
                 out.append(resp.note.isEmpty ? (h ? "\(name) answered." : "\(name) held fire.") : resp.note)
             } else {
                 let what = resp.kind == "price" ? "cut its API prices" : "answer with its own launch event"
-                out.append("Expected: \(name) may \(what) — about \(Int(resp.odds * 100))% likely, around \(resp.due.gameShort).")
+                out.append("Expected: \(name) may \(what) — about \(Int((resp.odds * 100).rounded()))% likely, around \(resp.due.gameShort).")
             }
         }
         if out.isEmpty { out.append(r.plan.isDefault ? "No rival has reacted yet; their next releases are on Rival Watch." : "No rival answer expected.") }
@@ -905,7 +943,10 @@ enum Launches {
         let ratio = rep.tokensBefore > 1 ? rep.tokensDay / rep.tokensBefore : (rep.tokensDay > 0 ? g.traffic : 0)
         var score = 0
         var notes: [String] = []
-        if ratio >= g.traffic {
+        if r.plan.strategy == .limitedAccess {
+            score += 1
+            notes.append("in trusted-tester phase (no public API sales yet)")
+        } else if ratio >= g.traffic {
             score += 1
             notes.append(rep.tokensBefore > 1 ? "traffic is \(Fmt.trim(ratio, 1))× what your models drew the day before" : "traffic is flowing")
         } else if ratio < g.traffic * 0.6 {
@@ -919,10 +960,18 @@ enum Launches {
             if rep.leads > 0 { score += 1; notes.append("\(rep.leads) new enterprise lead\(rep.leads == 1 ? "" : "s")") } else { notes.append("no enterprise leads yet") }
         case .blitz:
             if rep.rank <= 3 { score += 1 } else { score -= 1; notes.append("the charts didn't top the board") }
-        case .staged, .government, .stealth, .researchPreview, .limitedAccess:
+        case .staged, .government, .stealth, .researchPreview:
             score += 1
+        case .limitedAccess:
+            break
         case .openWeights:
-            if r.rank <= 5 { score += 1 }
+            if r.rank <= 5 {
+                score += 1
+                notes.append("top-5 open release")
+            } else if ratio >= 1.0 && rep.tokensDay > 0 {
+                score += 1
+                notes.append("strong early developer uptake")
+            }
         case .keynote, .standard:
             break
         }

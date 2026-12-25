@@ -47,6 +47,7 @@ struct D<T: Codable & DefaultValue>: Codable {
 
 extension D: Equatable where T: Equatable {}
 extension D: Hashable where T: Hashable {}
+extension D: Sendable where T: Sendable {}
 
 extension KeyedDecodingContainer {
     func decode<T>(_ type: D<T>.Type, forKey key: Key) throws -> D<T> {
@@ -61,14 +62,24 @@ extension KeyedDecodingContainer {
 
 /// Parts of a save that couldn't be read and were reset to their defaults during the last decode.
 enum SaveRepairs {
+    /// Guarded by `lock`.
     nonisolated(unsafe) private static var paths: [String] = []
     private static let lock = NSLock()
 
     static func note(_ path: [CodingKey], _ error: Error) {
-        let name = path.map { $0.intValue.map { "[\($0)]" } ?? $0.stringValue }.joined(separator: ".")
+        var name = ""
+        for key in path {
+            if let i = key.intValue {
+                name += "[\(i)]"
+            } else {
+                if !name.isEmpty { name += "." }
+                name += key.stringValue
+            }
+        }
+        let entry = name.isEmpty ? "(root)" : name
         lock.lock()
         defer { lock.unlock() }
-        if paths.count < 50 { paths.append(name.isEmpty ? "(root)" : name) }
+        if paths.count < 50 && !paths.contains(entry) { paths.append(entry) }
     }
 
     /// Starts a fresh record (call before decoding a save).
@@ -82,7 +93,11 @@ enum SaveRepairs {
     static func taken() -> [String] {
         lock.lock()
         defer { lock.unlock() }
-        return paths.sorted { $0.count < $1.count }
+        return paths.sorted { a, b in
+            let da = a.reduce(0) { $0 + ($1 == "." ? 1 : 0) }
+            let db = b.reduce(0) { $0 + ($1 == "." ? 1 : 0) }
+            return da != db ? da < db : a.count < b.count
+        }
     }
 }
 

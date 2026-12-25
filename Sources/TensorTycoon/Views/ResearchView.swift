@@ -24,71 +24,116 @@ struct ResearchView: View {
             SectionTabs(selection: $store.researchTab, options: ResearchTab.allCases)
             switch store.researchTab {
             case .tree:
-                HStack(spacing: 8) {
-                    if let sig = s.signature {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if let sig = s.signature {
+                            Button { store.researchTab = .signatureRL } label: {
+                                Pill(text: "Project \(sig.codename) · L\(s.signatureLevel)", color: .purple, symbol: "crown.fill")
+                            }
+                            .buttonStyle(.plain)
+                            .help("Open your signature secret programme")
+                        }
                         Button { store.researchTab = .signatureRL } label: {
-                            Pill(text: "Project \(sig.codename) · L\(s.signatureLevel)", color: .purple, symbol: "crown.fill")
+                            Pill(text: gymsCount > 0 ? "RL Gyms: \(gymsCount)" : "RL Lab", color: .indigo, symbol: "square.grid.3x2.fill")
                         }
                         .buttonStyle(.plain)
+                        .help("Open your RL Lab and verifiable gyms")
+                        Button { store.researchTab = .breakthroughs } label: {
+                            Pill(text: "Breakthroughs: \(exoticDone)/\(exoticOwned)", color: .teal, symbol: "atom")
+                        }
+                        .buttonStyle(.plain)
+                        .help("Open unique breakthroughs and frontier programmes")
+                        Pill(text: "\(Fmt.trim(rate, 1)) RP/day", color: .blue, symbol: "bolt.fill")
+                            .help("Total lab research output per day before queue share splits")
                     }
-                    Button { store.researchTab = .signatureRL } label: {
-                        Pill(text: gymsCount > 0 ? "RL Gyms: \(gymsCount)" : "RL Lab", color: .indigo, symbol: "square.grid.3x2.fill")
-                    }
-                    .buttonStyle(.plain)
-                    Button { store.researchTab = .breakthroughs } label: {
-                        Pill(text: "Breakthroughs: \(exoticDone)/\(exoticOwned)", color: .teal, symbol: "atom")
-                    }
-                    .buttonStyle(.plain)
-                    Pill(text: "\(Fmt.trim(rate, 1)) RP/day", color: .blue, symbol: "bolt.fill")
-                    Spacer()
                 }
                 HStack(alignment: .top, spacing: Theme.gap) {
                     QueueCard(state: s, rate: rate)
+                        .frame(maxWidth: .infinity)
                     CapacityCard(state: s, rate: rate)
-                        .frame(width: 400)
+                        .frame(minWidth: 320, idealWidth: 380, maxWidth: 400)
                 }
                 CategoryMasteryStrip(state: s)
 
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Research tree").font(.title2.weight(.bold))
-                        Text("\(doneCount) of \(core.count) techniques researched").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Research tree").font(.title2.weight(.bold))
+                            Text("\(doneCount) of \(core.count) techniques researched").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Picker("View", selection: $treeMode) {
+                            Label("Graph", systemImage: "point.3.connected.trianglepath.dotted").tag("graph")
+                            Label("Grid", systemImage: "square.grid.2x2").tag("grid")
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 170)
+                        .help("Show the research tree as a dependency graph or as cards by category.")
                     }
-                    Spacer()
                     if treeMode == "grid" {
-                        TextField("Search techniques", text: $query)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 220)
-                        Picker("Category", selection: $filter) {
-                            Text("All categories").tag(ResearchCategory?.none)
-                            Divider()
-                            ForEach(ResearchCategory.allCases.filter { $0 != .exotic }) { c in
-                                Label(c.rawValue, systemImage: c.symbol).tag(Optional(c))
+                        let gridFiltering = filter != nil || !q.isEmpty || hideDone
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                TextField("Search techniques", text: $query)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(width: 220)
+                                Picker("Category", selection: $filter) {
+                                    Text("All categories").tag(ResearchCategory?.none)
+                                    Divider()
+                                    ForEach(ResearchCategory.allCases.filter { $0 != .exotic }) { c in
+                                        Label(c.rawValue, systemImage: c.symbol).tag(Optional(c))
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 220)
+                                Toggle("Hide completed", isOn: $hideDone).toggleStyle(.switch).controlSize(.small)
+                                if gridFiltering {
+                                    Button("Clear filters") {
+                                        filter = nil
+                                        query = ""
+                                        hideDone = false
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .help("Reset search, category filter, and show completed techniques")
+                                }
                             }
                         }
-                        .labelsHidden()
-                        .frame(width: 250)
-                        Toggle("Hide completed", isOn: $hideDone).toggleStyle(.switch)
                     }
-                    Picker("View", selection: $treeMode) {
-                        Label("Graph", systemImage: "point.3.connected.trianglepath.dotted").tag("graph")
-                        Label("Grid", systemImage: "square.grid.2x2").tag("grid")
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 170)
-                    .help("Show the research tree as a dependency graph or as cards by category.")
                 }
 
                 if treeMode != "grid" {
                     TechTreeView(state: s)
                 } else {
-                    ForEach(ResearchCategory.allCases.filter { $0 != .exotic && (filter == nil || filter == $0) }) { cat in
-                        let items = core.filter { item in
+                    let matchingCats = ResearchCategory.allCases.filter { cat in
+                        cat != .exotic && (filter == nil || filter == cat) && core.contains { item in
                             item.category == cat && (!hideDone || !s.researched.contains(item.id))
                                 && (q.isEmpty || item.name.lowercased().contains(q) || item.blurb.lowercased().contains(q))
-                        }.sorted { $0.year < $1.year }
-                        if !items.isEmpty {
+                        }
+                    }
+                    if matchingCats.isEmpty {
+                        Card {
+                            EmptyStateView(
+                                symbol: "magnifyingglass",
+                                title: "No matching techniques",
+                                message: "Your current search or filters hide every technique in the grid view.",
+                                actionTitle: "Clear filters",
+                                action: {
+                                    filter = nil
+                                    query = ""
+                                    hideDone = false
+                                },
+                                compact: true
+                            )
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                        }
+                    } else {
+                        ForEach(matchingCats) { cat in
+                            let items = core.filter { item in
+                                item.category == cat && (!hideDone || !s.researched.contains(item.id))
+                                    && (q.isEmpty || item.name.lowercased().contains(q) || item.blurb.lowercased().contains(q))
+                            }.sorted { $0.year < $1.year }
                             VStack(alignment: .leading, spacing: 10) {
                                 Label(cat.rawValue, systemImage: cat.symbol).font(.title3.weight(.semibold))
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 290), spacing: 12, alignment: .top)], spacing: 12) {
@@ -153,7 +198,7 @@ private struct SignatureCard: View {
                         HStack(spacing: 3) {
                             ForEach(1...SignatureSecret.maxLevel, id: \.self) { l in
                                 Image(systemName: l <= level ? "star.fill" : "star")
-                                    .foregroundStyle(l <= level ? Color.yellow : .secondary)
+                                    .foregroundStyle(l <= level ? Color.yellow : Color.secondary)
                             }
                         }
                         Text(maxed ? "Mastered" : "Level \(level) of \(SignatureSecret.maxLevel)").font(.callout.weight(.semibold))
@@ -218,7 +263,7 @@ private struct SignatureCard: View {
     private func capstone(_ n: Int, _ text: String, unlocked: Bool) -> some View {
         Label("Level \(n): \(text)", systemImage: unlocked ? "checkmark.seal.fill" : "lock.fill")
             .font(.caption)
-            .foregroundStyle(unlocked ? Color.purple : .secondary)
+            .foregroundStyle(unlocked ? Color.purple : Color.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -236,7 +281,7 @@ private struct SignatureChooser: View {
                 ForEach(SignatureSecret.allCases) { sig in
                     Button { pick = sig } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: sig.symbol).foregroundStyle(pick == sig ? Color.purple : .secondary).frame(width: 22)
+                            Image(systemName: sig.symbol).foregroundStyle(pick == sig ? Color.purple : Color.secondary).frame(width: 22)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(sig.title).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                                 Text(sig.codename).font(.caption2.monospaced()).foregroundStyle(.secondary)
@@ -349,7 +394,7 @@ private struct QueueCard: View {
                         HStack(spacing: 8) {
                             Image(systemName: rec.category?.symbol ?? "sparkles")
                                 .font(.caption)
-                                .foregroundStyle(rec.isFocusMatch ? Color.accentColor : .secondary)
+                                .foregroundStyle(rec.isFocusMatch ? Color.accentColor : Color.secondary)
                                 .frame(width: 14)
                             Text(rec.name).font(.caption.weight(.medium)).lineLimit(1)
                             Pill(text: rec.reason, color: rec.isFocusMatch ? .accentColor : .secondary)
@@ -390,7 +435,7 @@ private struct QueueCard: View {
                     case "assign_chips":
                         var n = 0
                         store.mutate { n = $0.assignResearchChipsForCap() }
-                        store.show(n == 0 ? "No idle chips left to assign" : "Assigned \(Fmt.int(n)) idle chip\(n == 1 ? "" : "s") to research")
+                        store.show(n == 0 ? "No idle chips left to assign" : "Assigned \(Fmt.plural(n, "idle chip")) to research")
                     case "hire_researcher":
                         store.open(.team)
                     case "paper_sprint":
@@ -438,11 +483,12 @@ private struct QueueCard: View {
                 .tint(.indigo)
                 .controlSize(.small)
                 .disabled(sprintErr != nil)
-                .help(sprintErr ?? "Spend \(Fmt.money(sprintCost)) to inject \(Fmt.count(sprintRP)) RP (~15 days of output) straight into #1 in the queue. \(ResearchLab.paperSprintCooldownDays)-day cooldown.")
+                .accessibilityLabel(sprintCooldownLeft.map { "Paper Sprint on cooldown, \(Fmt.plural($0, "day")) left" } ?? "Paper Sprint, spend \(Fmt.money(sprintCost)) for \(Fmt.count(sprintRP)) RP")
+                .help(sprintErr ?? "Spend \(Fmt.money(sprintCost)) (scales with AI market size, $50K–$5M) to inject \(Fmt.count(sprintRP)) RP (~15 days of output, min 120 RP) straight into #1 in the queue. \(ResearchLab.paperSprintCooldownDays)-day cooldown.")
                 Button("Queue all published") {
                     var n = 0
                     store.mutate { n = $0.queueAllPublished() }
-                    store.show(n == 0 ? "Nothing published left to queue" : "Queued \(n) published techniques")
+                    store.show(n == 0 ? "Nothing published left to queue" : "Queued \(Fmt.plural(n, "published technique"))")
                 }
                 .controlSize(.small)
                 .help("Queue every published technique you can start now, cheapest first.")
@@ -452,7 +498,9 @@ private struct QueueCard: View {
                         store.show("Cleared your queued picks")
                     }
                     .controlSize(.small)
-                    .help("Remove all techniques you manually queued (keeps progress for later).")
+                    .help(s.autoResearch
+                          ? "Remove techniques you manually queued (keeps partial RP progress; the research director stays on)."
+                          : "Remove all techniques you manually queued (keeps partial RP progress for later).")
                 }
                 if hasAuto && !s.autoResearch {
                     Button("Clear auto") {
@@ -460,11 +508,12 @@ private struct QueueCard: View {
                         store.show("Cleared auto-selected picks")
                     }
                     .controlSize(.small)
-                    .help("Remove remaining picks left over from the research director.")
+                    .help("Remove remaining picks left over from the research director (keeps your manual picks and partial RP progress).")
                 }
                 Spacer()
                 if s.eurekas > 0 {
-                    Label("\(s.eurekas) eureka moment\(s.eurekas == 1 ? "" : "s")", systemImage: "sparkles").font(.caption).foregroundStyle(.secondary)
+                    Label("\(Fmt.plural(s.eurekas, "eureka moment"))", systemImage: "sparkles").font(.caption).foregroundStyle(.secondary)
+                        .help("Sudden breakthroughs that boosted research progress or unlocked new insights.")
                 }
             }
         }
@@ -483,7 +532,7 @@ private struct QueueCard: View {
         switch hint {
         case "assign_chips": "Click to assign idle chips to research experiments up to the compute boost cap."
         case "hire_researcher": "Click to open the Team screen and hire a researcher."
-        case "paper_sprint": "Click to fund a Paper Sprint right now."
+        case "paper_sprint": "Click to fund a Paper Sprint right now (30-day cooldown)."
         default: "Highest-impact lever to boost research output."
         }
     }
@@ -509,8 +558,9 @@ private struct QueueRow: View {
             HStack(spacing: 6) {
                 Text(index == 0 ? "Now" : "\(index + 1).")
                     .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(index == 0 ? Color.accentColor : .secondary)
+                    .foregroundStyle(index == 0 ? Color.accentColor : Color.secondary)
                     .frame(width: 30, alignment: .leading)
+                    .help(index == 0 ? "Active project receiving all queue RP first" : "Queue position #\(index + 1) — starts after earlier items finish")
                 Button {
                     if ResearchCatalog.byID[entry] != nil {
                         store.focusTechID = entry
@@ -542,17 +592,17 @@ private struct QueueRow: View {
                 Button { store.mutate { $0.moveResearch(entry, by: -1) } } label: { Image(systemName: "chevron.up") }
                     .buttonStyle(.borderless)
                     .disabled(upBlock != nil)
-                    .accessibilityLabel("Move up")
-                    .help(upBlock ?? "Move up in queue")
+                    .accessibilityLabel("Move \(ResearchLab.entryName(entry)) up")
+                    .help(upBlock ?? "Move up in queue (blocked automatically if a prerequisite sits right above it).")
                 Button { store.mutate { $0.moveResearch(entry, by: 1) } } label: { Image(systemName: "chevron.down") }
                     .buttonStyle(.borderless)
                     .disabled(downBlock != nil)
-                    .accessibilityLabel("Move down")
-                    .help(downBlock ?? "Move down in queue")
+                    .accessibilityLabel("Move \(ResearchLab.entryName(entry)) down")
+                    .help(downBlock ?? "Move down in queue (blocked automatically if a dependent sits right below it).")
                 Button { store.act(s.autoResearch ? "Removed. The director won't pick it again until you change focus" : "Removed from the queue") { $0.removeResearch(entry) } } label: { Image(systemName: "xmark") }
                     .buttonStyle(.borderless)
-                    .accessibilityLabel("Remove from queue")
-                    .help(s.autoResearch ? "Remove it. The research director won't queue it again until you change focus." : "Remove it from the queue.")
+                    .accessibilityLabel("Remove \(ResearchLab.entryName(entry)) from queue")
+                    .help(s.autoResearch ? "Remove it (keeps partial progress). The research director won't queue it again until you change focus." : "Remove from the queue (keeps partial progress).")
             }
             if index == 0 || done > 0 {
                 Meter(value: done / max(1, cost), tint: exotic ? .purple : .pink, height: index == 0 ? 8 : 4)
@@ -572,9 +622,10 @@ private struct CapacityCard: View {
         let bd = Sim.researchBreakdown(s, bonuses)
         Card {
             CardHeader(title: "Research capacity", symbol: "brain") {
+                HelpButton(term: .smallLabAgility)
                 if bd.agility > 1.001 {
                     Pill(text: "Agility ×\(Fmt.trim(bd.agility, 2))", color: .teal, symbol: "hare.fill")
-                        .help("Small-lab agility: lean teams move faster, tapering smoothly from ×1.35 at ≤4 staff down to ×1.0 at 30 staff.")
+                        .help("Small-lab agility: ×1.35 at ≤4 staff, tapering smoothly to ~×1.18 at 12 staff and ×1.0 at 30 staff.")
                 }
             }
             let researchers = s.staff(.researcher)
@@ -591,35 +642,47 @@ private struct CapacityCard: View {
                         Text("Lean team bonus").font(.caption2).foregroundStyle(.teal)
                     }
                 }
-                breakdownRow("Founder", "+\(Fmt.trim(bd.founder, 2))")
-                breakdownRow("Researchers", "+\(Fmt.trim(bd.people, 2))")
-                breakdownRow("Compute (\(Fmt.trim(bd.computePF, 0)) PF)", "×\(Fmt.trim(bd.computeMult, 2)) +\(Fmt.trim(bd.computeFlat, 1))")
+                breakdownRow("Founder", "+\(Fmt.trim(bd.founder, 2))",
+                             help: "Your own daily research contribution before compute and lab multipliers (boosted by background and founding kit).")
+                breakdownRow("Researchers", "+\(Fmt.trim(bd.people, 2))",
+                             help: "Sum of all hired research scientists weighted by skill, traits, and morale.")
+                breakdownRow("Compute (\(Fmt.trim(bd.computePF, 0)) PF)", "×\(Fmt.trim(bd.computeMult, 2)) +\(Fmt.trim(bd.computeFlat, 1))",
+                             help: "Scales researchers linearly up to 4× at the soft knee (~\(Int(Sim.researchComputeCapPF.rounded())) PF bf16), then continues growing logarithmically on larger clusters plus a small flat boost.")
                 if bd.agility > 1.001 {
-                    breakdownRow("Small-lab agility", "×\(Fmt.trim(bd.agility, 2))", color: .teal)
+                    breakdownRow("Small-lab agility", "×\(Fmt.trim(bd.agility, 2))", color: .teal,
+                                 help: "Lean-team edge: ×1.35 at ≤4 staff, tapering smoothly to ~×1.18 at 12 staff and ×1.0 once headcount reaches 30 (currently \(Fmt.plural(s.employees.count, "person", "people"))).")
                 }
                 if abs(bd.openCommunity - 1.0) > 0.001 {
-                    breakdownRow("Open community", "×\(Fmt.trim(bd.openCommunity, 2))", color: bd.openCommunity >= 1 ? .green : .orange)
+                    breakdownRow("Open community", "×\(Fmt.trim(bd.openCommunity, 2))", color: bd.openCommunity >= 1 ? Color.green : Color.orange,
+                                 help: "Bonus from publishing openly, boosted by open-ecosystem doctrines, backgrounds, and culture perks.")
                 }
                 if abs(bd.bonusRP) > 0.001 {
-                    breakdownRow("Tech bonuses", signedPct(bd.bonusRP), color: bd.bonusRP > 0 ? .green : .orange)
+                    breakdownRow("Tech bonuses", signedPct(bd.bonusRP), color: bd.bonusRP > 0 ? Color.green : Color.orange,
+                                 help: "Cumulative research speed modifiers from completed technologies.")
                 }
                 if bd.masteryRP > 0.001 {
-                    breakdownRow("Category mastery", "+\(Fmt.pct(bd.masteryRP, decimals: 1))", color: .purple)
+                    breakdownRow("Category mastery", "+\(Fmt.pct(bd.masteryRP, decimals: 1))", color: .purple,
+                                 help: "Global RP bonus earned from reaching mastery tiers (25% / 50% / 75% / 100%) across research categories.")
                 }
                 if abs(bd.traitRP) > 0.001 {
-                    breakdownRow("Lab traits", signedPct(bd.traitRP), color: bd.traitRP > 0 ? .green : .orange)
+                    breakdownRow("Lab traits", signedPct(bd.traitRP), color: bd.traitRP > 0 ? Color.green : Color.orange,
+                                 help: "Combined research speed modifier from doctrine, background, culture perks, and drawbacks.")
                 }
                 if bd.friction > 0.001 {
-                    breakdownRow("Security friction", "−\(Fmt.pct(bd.friction, decimals: 1))", color: .orange)
+                    breakdownRow("Security friction", "−\(Fmt.pct(bd.friction, decimals: 1))", color: .orange,
+                                 help: "Overhead from high security posture slowing day-to-day research throughput.")
                 }
                 if abs(bd.foundingKitMult - 1.0) > 0.001 {
-                    breakdownRow("Founding kit", "×\(Fmt.trim(bd.foundingKitMult, 2))", color: .indigo)
+                    breakdownRow("Founding kit", "×\(Fmt.trim(bd.foundingKitMult, 2))", color: .indigo,
+                                 help: "Multiplier from founding kit research cards and Genius mode (capped at ×\(Int(FoundingKit.researchCap))).")
                 }
                 if bd.swarmRP > 0.01 {
-                    breakdownRow("Agent swarm", "+\(Fmt.trim(bd.swarmRP, 1))/d", color: .cyan)
+                    breakdownRow("Agent swarm", "+\(Fmt.trim(bd.swarmRP, 1))/d", color: .cyan,
+                                 help: "Extra daily research points produced directly by your deployed research agent swarm.")
                 }
                 if bd.rsiRP > 0.01 {
-                    breakdownRow("Self-improvement (RSI)", "+\(Fmt.trim(bd.rsiRP, 1))/d", color: .pink)
+                    breakdownRow("Self-improvement (RSI)", "+\(Fmt.trim(bd.rsiRP, 1))/d", color: .pink,
+                                 help: "Extra daily research points contributed by recursive self-improvement loops.")
                 }
                 Divider().padding(.vertical, 2)
                 HStack {
@@ -651,18 +714,18 @@ private struct CapacityCard: View {
                 Button("Use enough for the full boost") {
                     var n = 0
                     store.mutate { n = $0.assignResearchChipsForCap() }
-                    store.show(n == 0 ? "Nothing more to add: the boost is full or no chips are free" : "Put \(Fmt.int(n)) idle chips on experiments")
+                    store.show(n == 0 ? "Nothing more to add: the soft knee is reached or no chips are free" : "Put \(Fmt.plural(n, "idle chip")) on experiments")
                 }
                 .disabled(havePF >= capPF)
                 .font(.caption)
-                .help("Puts idle chips on experiments, best first, until the boost is full. It lifts any limits you set below.")
-                Text(havePF >= capPF ? "Full boost reached" : "\(Fmt.trim(havePF, 0)) of \(Fmt.trim(capPF, 0)) PF (bf16) for the full boost")
+                .help("Assigns idle chips, fastest first, up to the ~\(Int(capPF.rounded())) PF soft knee (4× boost). Lifts any limits you set below.")
+                Text(havePF >= capPF ? "Soft knee reached (~\(Int(capPF.rounded())) PF · log tail active)" : "\(Fmt.trim(havePF, 0)) of ~\(Fmt.trim(capPF, 0)) PF (bf16) to soft knee")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             Toggle("Director uses idle chips", isOn: Binding(get: { !s.directorChipsOff }, set: { v in store.mutate { $0.directorChipsOff = !v } }))
                 .toggleStyle(.switch).controlSize(.small).font(.caption)
-                .help("While the research director is on, it puts idle chips on experiments each day until the boost is full. It never takes chips that are in use, and training or serving can take them back.")
-            Text("Compute multiplies your researchers' output, up to 4× at the full boost, with only a little on top after that. Better researchers and more experiment compute also make results land above the paper's promise.")
+                .help("While the research director is on, it puts idle chips on experiments each day up to the soft knee. It never takes chips that are in use, and training or serving can take them back.")
+            Text("Compute multiplies researchers linearly up to 4× at the soft knee (~\(Int(capPF.rounded())) PF), then keeps rewarding mega-clusters on a softer log curve. Better researchers and more experiment compute also raise your odds of beating the paper.")
                 .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider().padding(.vertical, 2)
             Text("Publication policy").font(.caption.weight(.semibold))
@@ -676,12 +739,13 @@ private struct CapacityCard: View {
         }
     }
 
-    private func breakdownRow(_ label: String, _ value: String, color: Color = .primary) -> some View {
+    private func breakdownRow(_ label: String, _ value: String, color: Color = .primary, help: String? = nil) -> some View {
         HStack(spacing: 6) {
             Text(label).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             Spacer(minLength: 4)
             Text(value).font(.caption2.monospacedDigit().weight(.medium)).foregroundStyle(color)
         }
+        .help(help ?? "")
     }
 
     private func signedPct(_ v: Double) -> String {
@@ -700,11 +764,13 @@ private struct CategoryMasteryStrip: View {
             HStack(spacing: 8) {
                 Label("Category mastery", systemImage: "rosette")
                     .font(.callout.weight(.semibold))
+                HelpButton(term: .categoryMastery)
                 if globalBonus > 0.001 {
                     Pill(text: "+\(Fmt.pct(globalBonus, decimals: 1)) global RP", color: .purple, symbol: "arrow.up.right")
+                        .help("Combined global RP bonus across all mastered category tiers.")
                 }
                 if runsRewarded > 0 {
-                    Pill(text: "\(Fmt.int(runsRewarded)) run\(runsRewarded == 1 ? "" : "s") fed RP", color: .teal, symbol: "bolt.circle.fill")
+                    Pill(text: "\(Fmt.plural(runsRewarded, "run")) fed RP", color: .teal, symbol: "bolt.circle.fill")
                         .help("Completed training runs that generated empirical RP insights for your research queue.")
                 } else {
                     Text("Complete training runs for +RP insights")
@@ -713,49 +779,68 @@ private struct CategoryMasteryStrip: View {
                 Spacer()
                 Text("25% · 50% · 75% · 100% unlock speed & RP tiers")
                     .font(.caption2).foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 8, alignment: .top)], spacing: 8) {
-                ForEach(masteries) { m in
-                    let tint = masteryColor(m.tier)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 5) {
-                            Image(systemName: m.category.symbol)
-                                .font(.caption2)
-                                .foregroundStyle(m.tier > 0 ? tint : .secondary)
-                                .accessibilityHidden(true)
-                            Text(m.category.rawValue)
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                            Spacer(minLength: 2)
-                            Pill(text: "T\(m.tier)", color: m.tier > 0 ? tint : .secondary)
-                        }
-                        Meter(value: m.fraction, tint: m.tier > 0 ? tint : .secondary.opacity(0.6), height: 5)
-                        HStack(spacing: 4) {
-                            Text("\(m.done)/\(m.total)")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                            Spacer(minLength: 2)
+            if masteries.isEmpty {
+                Text("Research techniques in any category to unlock speed and global RP mastery tiers.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 185), spacing: 8, alignment: .top)], spacing: 8) {
+                    ForEach(masteries) { m in
+                        let tint = masteryColor(m.tier)
+                        let mastered = m.nextThreshold == nil
+                        let tooltip: String = {
+                            if mastered {
+                                return "\(m.category.rawValue) — T4 Mastered! +\(Int((m.speedBonus * 100).rounded()))% category speed, +\(Fmt.pct(m.rpBonus, decimals: 1)) global RP."
+                            }
+                            let nextPct = Int(((m.nextThreshold ?? 0.25) * 100).rounded())
                             if m.tier > 0 {
-                                Text("+\(Int((m.speedBonus * 100).rounded()))% spd")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(tint)
-                                    .help("Mastery perks: +\(Int((m.speedBonus * 100).rounded()))% speed in \(m.category.rawValue), +\(Fmt.pct(m.rpBonus, decimals: 1)) global RP")
+                                return "\(m.category.rawValue) — Tier \(m.tier): +\(Int((m.speedBonus * 100).rounded()))% category speed, +\(Fmt.pct(m.rpBonus, decimals: 1)) global RP. Next tier at \(nextPct)%."
                             }
-                            if let next = m.nextThreshold {
-                                Text("→\(Int((next * 100).rounded()))%")
+                            return "\(m.category.rawValue) — \(Int((m.fraction * 100).rounded()))% complete. Reach \(nextPct)% for Tier 1 (+6% category speed, +0.5% global RP)."
+                        }()
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 5) {
+                                Image(systemName: mastered ? "checkmark.seal.fill" : m.category.symbol)
+                                    .font(.caption2)
+                                    .foregroundStyle(m.tier > 0 ? tint : Color.secondary)
+                                    .accessibilityHidden(true)
+                                Text(m.category.rawValue)
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                Spacer(minLength: 2)
+                                Pill(text: mastered ? "T4" : "T\(m.tier)", color: m.tier > 0 ? tint : .secondary)
+                            }
+                            Meter(value: m.fraction, tint: m.tier > 0 ? tint : .secondary.opacity(0.6), height: 5)
+                            HStack(spacing: 4) {
+                                Text("\(m.done)/\(m.total)")
                                     .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.tertiary)
-                            } else {
-                                Text("Max")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(.secondary)
+                                Spacer(minLength: 2)
+                                if m.tier > 0 {
+                                    Text("+\(Int((m.speedBonus * 100).rounded()))% spd")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(tint)
+                                }
+                                if let next = m.nextThreshold {
+                                    Text("→\(Int((next * 100).rounded()))%")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.tertiary)
+                                } else {
+                                    Text("T4 Mastered!")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.orange)
+                                }
                             }
                         }
+                        .padding(8)
+                        .background(mastered ? tint.opacity(0.08) : Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.control))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control)
+                            .strokeBorder(m.tier > 0 ? tint.opacity(mastered ? 0.5 : 0.35) : Theme.hairline, lineWidth: m.tier > 0 ? 0.75 : 0.5))
+                        .help(tooltip)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(tooltip)
                     }
-                    .padding(8)
-                    .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.control))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control)
-                        .strokeBorder(m.tier > 0 ? tint.opacity(0.35) : Theme.hairline, lineWidth: m.tier > 0 ? 0.75 : 0.5))
                 }
             }
         }
@@ -799,7 +884,7 @@ private struct ResearchChipRow: View {
                     .disabled(value == assigned)
                     .font(.caption)
             }
-            Text("\(Fmt.trim(rpWith(value), 1)) RP/day with \(Fmt.int(value)) · full boost at \(Fmt.int(cap)) of these\(top < cap ? " (you have \(Fmt.int(top)) free or assigned)" : "")")
+            Text("\(Fmt.trim(rpWith(value), 1)) RP/day with \(Fmt.int(value)) · soft knee at \(Fmt.int(cap)) of these\(top < cap ? " (you have \(Fmt.int(top)) free or assigned)" : "")")
                 .font(.caption2).foregroundStyle(.secondary)
             if let limit {
                 Text("Your limit: \(Fmt.int(limit)). The director and idle-chip leasing won't add more; set a higher number to lift it.")
@@ -864,7 +949,9 @@ private struct UniqueTechSection: View {
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if items.isEmpty {
-                Text("No unique research yet.").font(.callout).foregroundStyle(.tertiary)
+                EmptyStateView(symbol: "atom", title: "No unique breakthroughs yet",
+                               message: "Keep skilled researchers pushing the frontier — original breakthroughs appear here as your team invents techniques no rival has.", compact: true)
+                    .frame(maxWidth: .infinity)
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12, alignment: .top)], spacing: 12) {
                     ForEach(items) { item in UniqueCard(item: item, state: s) }
@@ -924,7 +1011,7 @@ private struct UniqueCard: View {
             ForEach(item.shownEffects.map { (ResearchCatalog.describe($0, r: $0.isDownside ? down : up), $0.isDownside) }, id: \.0) { line in
                 Label(line.0, systemImage: line.1 ? "arrow.down.right" : "arrow.up.right")
                     .font(.caption2)
-                    .foregroundStyle(line.1 ? .orange : .green)
+                    .foregroundStyle(line.1 ? Color.orange : Color.green)
             }
             if let t = item.tradeoff {
                 Label(t, systemImage: "exclamationmark.triangle.fill")
@@ -937,7 +1024,7 @@ private struct UniqueCard: View {
                 Label(active ? "Fusion active: \(f.name)" : "Pairs with \(partnerName)\(s.exoticOwned.contains(p) ? "" : " (not yours yet)") → \(f.name)",
                       systemImage: active ? "link.circle.fill" : "link")
                     .font(.caption2)
-                    .foregroundStyle(active ? Color.purple : .secondary)
+                    .foregroundStyle(active ? Color.purple : Color.secondary)
             }
             if done {
                 HStack {
@@ -996,7 +1083,7 @@ private struct FusionCard: View {
         let active = s.researched.contains(fusion.a) && s.researched.contains(fusion.b)
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Image(systemName: active ? "link.circle.fill" : "link").foregroundStyle(active ? Color.purple : .secondary)
+                Image(systemName: active ? "link.circle.fill" : "link").foregroundStyle(active ? Color.purple : Color.secondary)
                 Text(fusion.name).font(.headline)
                 Spacer()
                 Pill(text: active ? "Active" : "Incomplete", color: active ? .purple : .secondary)
@@ -1007,10 +1094,10 @@ private struct FusionCard: View {
                 Label("\(ResearchCatalog.byID[id]?.name ?? id)\(have ? "" : " — not yours yet")",
                       systemImage: done ? "checkmark.circle.fill" : (have ? "circle" : "questionmark.circle"))
                     .font(.caption)
-                    .foregroundStyle(done ? Color.green : .secondary)
+                    .foregroundStyle(done ? Color.green : Color.secondary)
             }
             Text(fusion.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text(fusion.effects.map { ResearchCatalog.describe($0) }.joined(separator: " · ")).font(.caption2).foregroundStyle(active ? Color.green : .secondary)
+            Text(fusion.effects.map { ResearchCatalog.describe($0) }.joined(separator: " · ")).font(.caption2).foregroundStyle(active ? Color.green : Color.secondary)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -1031,7 +1118,7 @@ private struct FrontierProgramsSection: View {
             HStack(alignment: .firstTextBaseline) {
                 Label("Frontier programmes", systemImage: "sparkles").font(.title2.weight(.bold))
                 Spacer()
-                Text("\(s.programLevelsTotal) levels completed").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                Text("\(Fmt.plural(s.programLevelsTotal, "level")) completed").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
             Text("Open-ended research for when the tree runs dry. Every level costs more than the last and adds a little less, but never nothing. The research director queues them by itself once nothing better is left.")
                 .font(.callout).foregroundStyle(.secondary)
@@ -1074,7 +1161,7 @@ private struct ProgramCard: View {
             ForEach(p.effects.map { ResearchCatalog.describe($0, r: FrontierProgram.strength(max(1, level))) }, id: \.self) { line in
                 Label(line, systemImage: "arrow.up.right")
                     .font(.caption2)
-                    .foregroundStyle(level > 0 ? Color.green : .secondary)
+                    .foregroundStyle(level > 0 ? Color.green : Color.secondary)
             }
             if p.isOpen(s) {
                 HStack {
@@ -1367,7 +1454,7 @@ struct ResearchCard: View, Equatable {
             ForEach(item.shownEffects.map { (ResearchCatalog.describe($0, r: r), $0.isDownside) }, id: \.0) { line in
                 Label(line.0, systemImage: line.1 ? "arrow.down.right" : "arrow.up.right")
                     .font(.caption2)
-                    .foregroundStyle(line.1 ? .orange : .green)
+                    .foregroundStyle(line.1 ? Color.orange : Color.green)
             }
             if let t = item.tradeoff {
                 Label(t, systemImage: "exclamationmark.triangle.fill")

@@ -25,6 +25,7 @@ struct LabProfileView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         LabBusinessCard(comp: c, state: s)
                         LabRelationsCard(comp: c, state: s)
+                        YourLabEdgeCard(state: s, rivalName: c.def.name)
                         LabNextCard(comp: c, row: store.derived.watch.first { $0.id == labID }, open: open)
                     }
                     .frame(width: 440)
@@ -130,9 +131,9 @@ private struct LabModelsCard: View {
 
     var body: some View {
         let models = comp.models.sorted { $0.date > $1.date }
-        let extra = comp.openModels.isEmpty ? "" : " and \(comp.openModels.count) open-weights side release\(comp.openModels.count == 1 ? "" : "s")"
+        let extra = comp.openModels.isEmpty ? "" : " and \(Fmt.plural(comp.openModels.count, "open-weights side release"))"
         Card {
-            CardHeader("Flagship & models", symbol: "shippingbox.fill", subtitle: "\(models.count) release\(models.count == 1 ? "" : "s")\(extra)")
+            CardHeader("Flagship & models", symbol: "shippingbox.fill", subtitle: "\(Fmt.plural(models.count, "release"))\(extra)")
             flagship
             if comp.models.count > 1 {
                 LabIndexChart(comp: comp, mine: state.releasedModels.map(\.index).max() ?? 0)
@@ -148,7 +149,7 @@ private struct LabModelsCard: View {
                 }
             }
             if models.count > 8 {
-                Text("…and \(models.count - 8) earlier").font(.caption).foregroundStyle(.tertiary)
+                Text("…and \(Fmt.int(models.count - 8)) earlier").font(.caption).foregroundStyle(.tertiary)
             }
         }
     }
@@ -241,7 +242,7 @@ private struct LabStrategyCard: View {
             VStack(alignment: .leading, spacing: 3) {
                 Label("\(play.title)\(comp.playSince.map { " since \($0.gameMonth)" } ?? "")", systemImage: play.symbol)
                     .font(.callout.weight(.semibold))
-                    .foregroundStyle(play.threat >= 2 ? .red : (play.threat == 1 ? .orange : .primary))
+                    .foregroundStyle(play.threat >= 2 ? Color.red : (play.threat == 1 ? Color.orange : Color.primary))
                 Text("Why: \(comp.playReason)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Text("Effect: \(play.effect)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -266,7 +267,7 @@ private struct LabTechList: View {
                 ForEach(techs) { item in
                     let live = item.year <= s.year + 0.3
                     HStack(spacing: 6) {
-                        Image(systemName: "atom").foregroundStyle(live ? .purple : .secondary)
+                        Image(systemName: "atom").foregroundStyle(live ? Color.purple : Color.secondary)
                         Text(item.name).font(.caption)
                         Pill(text: live ? "Deployed" : "In development", color: live ? .purple : .secondary)
                         if s.exoticOwned.contains(item.id) { Pill(text: "You know it too", color: .indigo) }
@@ -482,12 +483,15 @@ private struct LabRelationsCard: View {
                 Button("Headhunt…") { confirmHeadhunt = true }
                     .controlSize(.small)
                     .disabled(s.headhuntReadyOn != nil || s.cash < s.headhuntFee)
+                    .help(s.headhuntReadyOn.map { "Next headhunt available \($0.gameShort)" }
+                        ?? (s.cash < s.headhuntFee ? "Needs \(Fmt.money(s.headhuntFee)) cash" : "Make an offer to recruit someone who knows \(tech.name)"))
             }
             .confirmationDialog("Headhunt from \(comp.def.name)?", isPresented: $confirmHeadhunt) {
                 Button("Make the offer (\(Fmt.money(s.headhuntFee)))") {
                     let id = comp.id
                     store.act("Offer made") { $0.headhunt(id) }
                 }
+                Button("Cancel", role: .cancel) {}
             }
         }
     }
@@ -508,11 +512,12 @@ private struct LabStakeRow: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("You own \(Fmt.pct(f)) worth \(Fmt.money(value))").font(.callout.weight(.semibold))
                     Text("Cost \(Fmt.money(cost)) · \(value >= cost ? "+" : "−")\(Int(abs(value / max(1, cost) - 1) * 100))%")
-                        .font(.caption).foregroundStyle(value >= cost ? Color.green : .red)
+                        .font(.caption).foregroundStyle(value >= cost ? Color.green : Color.red)
                 }
                 Spacer()
                 Button(comp.isPublic ? "Sell" : "Sell (−15%)") { store.act("Stake sold") { $0.sellRivalStake(id) } }
                     .controlSize(.small)
+                    .help(comp.isPublic ? "Sell your stake at current market value" : "Private stake sale carries a 15% liquidity discount")
             }
         } else {
             Text(s.valuation >= 1e9 ? "No stake. When it raises money, you may be offered a slice of the round." : "No stake. Labs offer slices of their rounds to players worth $1B or more.")
@@ -528,9 +533,9 @@ private struct LabDealsList: View {
 
     static func dealText(_ d: ComputeCommitment) -> String {
         if d.h100e > 0 {
-            return "Rents \(Fmt.count(d.h100e)) H100e of your leased chips in full · \(Fmt.money(d.monthly))/month · \(d.monthsLeft) months left"
+            return "Rents \(Fmt.count(d.h100e)) H100e of your leased chips in full · \(Fmt.money(d.monthly))/month · \(Fmt.plural(d.monthsLeft, "month")) left"
         }
-        return "Buys \(Fmt.money(d.monthly))/month of your compute · \(d.monthsLeft) months left"
+        return "Buys \(Fmt.money(d.monthly))/month of your compute · \(Fmt.plural(d.monthsLeft, "month")) left"
     }
 
     var body: some View {
@@ -552,6 +557,61 @@ private struct LabDealsList: View {
         if armed > 0.005 {
             Label("Your chips and licences add +\(Fmt.trim(armed, 2)) to its models", systemImage: "exclamationmark.triangle.fill")
                 .font(.caption).foregroundStyle(.orange)
+        }
+    }
+}
+
+// MARK: - Your lab's edge
+
+/// Your active build synergies, mastered culture branches, Indie wins and rewarded research runs compared alongside this rival.
+private struct YourLabEdgeCard: View {
+    let state: GameState
+    let rivalName: String
+
+    var body: some View {
+        let s = state
+        let synergies = TraitSynergies.active(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit)
+        let mastered = CultureCatalog.masteredBranches(s.perks)
+        Card {
+            CardHeader(title: "Your edge vs \(rivalName)", symbol: "bolt.shield.fill",
+                       subtitle: "Your active build synergies, mastered culture branches and lean momentum.") {
+                HelpButton(term: .indieEfficiencyTrack)
+            }
+            SpecRow(label: "Indie & Efficiency wins", value: Fmt.plural(s.indieContestWins, "win"),
+                    tone: s.indieContestWins > 0 ? .good : nil)
+                .help("Wins in the Indie & Efficiency Track side bracket across public challenges.")
+            SpecRow(label: "Research runs rewarded", value: Fmt.plural(s.researchRunsRewarded, "run"),
+                    tone: s.researchRunsRewarded > 0 ? .info : nil)
+                .help("Completed training runs that injected empirical RP insights into your research queue.")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Active synergies (\(synergies.count))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                if synergies.isEmpty {
+                    Text("No trait synergies unlocked yet. Pair matching doctrine, background, perks and kit cards on Strategy & Traits.")
+                        .font(.caption2).foregroundStyle(.tertiary)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 6)], alignment: .leading, spacing: 6) {
+                        ForEach(synergies) { syn in
+                            Pill(text: syn.name, color: .green, symbol: syn.symbol)
+                                .help("\(syn.summary)\n\(syn.requirements)")
+                        }
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Mastered culture branches (\(mastered.count)/\(CultureBranch.allCases.count))")
+                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                if mastered.isEmpty {
+                    Text("No branches mastered yet. Owning all 5 tiers in a branch unlocks a free capstone.")
+                        .font(.caption2).foregroundStyle(.tertiary)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 6)], alignment: .leading, spacing: 6) {
+                        ForEach(mastered) { branch in
+                            Pill(text: branch.rawValue, color: .teal, symbol: branch.symbol)
+                                .help("All 5 tiers owned — \(branch.capstoneLabel)")
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -611,8 +671,14 @@ private struct LabHistoryCard: View {
         Card {
             CardHeader(title: "History", symbol: "clock.arrow.circlepath", subtitle: "Releases, rounds, strategies, takeovers and raids, newest first") {
                 if items.count > 10 {
-                    Button(showAll ? "Show less" : "Show all \(items.count)") { showAll.toggle() }.buttonStyle(.link)
+                    Button(showAll ? "Show fewer" : "Show all \(Fmt.int(items.count))") { showAll.toggle() }.buttonStyle(.link)
                 }
+            }
+            if shown.isEmpty {
+                EmptyStateView(symbol: "clock",
+                               title: "No recorded history yet",
+                               message: "Releases, rounds, strategies and deals will appear here as this lab moves.",
+                               compact: true)
             }
             ForEach(shown) { item in
                 RivalFeedRow(item: item, open: item.labID == comp.id ? nil : Optional(open))

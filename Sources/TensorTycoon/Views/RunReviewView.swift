@@ -43,8 +43,10 @@ struct RunReviewSheet: View {
                 Divider()
                 footer(r)
             } else {
-                Text("Pick hardware to review this run.").padding(40)
-                Button("Close") { dismiss() }.padding(.bottom, 20)
+                EmptyStateView(symbol: "cpu", title: "Pick hardware to review",
+                               message: "Choose an available accelerator in the Model Lab before reviewing this run.",
+                               actionTitle: "Back to Model Lab") { dismiss() }
+                    .padding(32)
             }
         }
         .frame(width: 1040, height: 780)
@@ -89,13 +91,19 @@ struct RunReviewSheet: View {
 
     private func dataCard(_ r: TrainingExperience.Review, _ s: GameState) -> some View {
         let unique = Physics.uniqueTokensT(design, state: s)
-        let epochs = design.tokensT / max(unique, 1e-9)
+        let epochs = unique > 0 ? design.tokensT / unique : .infinity
+        let epochText: String = {
+            guard epochs.isFinite else { return "No unique data" }
+            let t = Fmt.trim(epochs, epochs < 10 ? 2 : 0)
+            return t == "1" ? "1 epoch" : "\(t) epochs"
+        }()
+        let tpp = design.tokensT * 1000 / max(design.activeParamsB, 0.001)
         return Card {
             CardHeader("Data", symbol: "externaldrive")
             SpecRow(label: "Training tokens", value: Fmt.tokens(design.tokensT))
             SpecRow(label: "Unique data available", value: Fmt.tokens(unique))
-            SpecRow(label: "Passes over the data", value: design.mode == .scratch ? "\(Fmt.trim(epochs, epochs < 10 ? 2 : 0)) epochs" : "—")
-            SpecRow(label: "Tokens per active parameter", value: Fmt.int(Int(design.tokensT * 1000 / max(design.activeParamsB, 0.001))))
+            SpecRow(label: "Passes over the data", value: design.mode == .scratch ? epochText : "—")
+            SpecRow(label: "Tokens per active parameter", value: tpp.isFinite ? Fmt.int(Int(tpp.rounded())) : "—")
             SpecRow(label: "Mixture", value: design.dataMix.rawValue + (design.mixShift == .keep ? "" : " → \(design.mixShift.rawValue.lowercased())"))
             if design.syntheticShare > 0 { SpecRow(label: "Synthetic share", value: Fmt.pct(design.syntheticShare, decimals: 0)) }
         }
@@ -118,21 +126,21 @@ struct RunReviewSheet: View {
                         .monospacedDigit().foregroundStyle(e.memory.ok ? Color.primary : Color.red)
                 }
                 .font(.callout)
-                if !r.accel.weightStreaming { Meter(value: memShare, tint: memShare > 1 ? .red : (memShare > 0.85 ? .orange : .green), height: 6) }
+                if !r.accel.weightStreaming { Meter(value: memShare.isFinite ? memShare : 0, tint: memShare > 1 ? .red : (memShare > 0.85 ? .orange : .green), height: 6) }
                 Text(e.memory.note).font(.caption2).foregroundStyle(.secondary)
             }
-            SpecRow(label: "Interconnect", value: "\(r.accel.interconnect) · \(Fmt.int(r.scaleUpDomains)) domain\(r.scaleUpDomains == 1 ? "" : "s") of \(r.accel.scaleUp)")
+            SpecRow(label: "Interconnect", value: "\(r.accel.interconnect) · \(Fmt.plural(r.scaleUpDomains, "domain")) of \(r.accel.scaleUp)")
             if r.scaleOutLoss > 0.005 {
-                Text("Scale-out across domains costs \(Fmt.pct(r.scaleOutLoss, decimals: 0)) of MFU.").font(.caption).foregroundStyle(r.scaleOutLoss > 0.15 ? .orange : .secondary)
+                Text("Scale-out across domains costs \(Fmt.pct(r.scaleOutLoss, decimals: 0)) of MFU.").font(.caption).foregroundStyle(r.scaleOutLoss > 0.15 ? Color.orange : Color.secondary)
             }
             SpecRow(label: "Expected MFU · goodput", value: "\(Fmt.pct(e.mfu, decimals: 0)) · \(Fmt.pct(e.goodput, decimals: 0))")
             // 3.4: what the design itself costs in throughput and memory.
-            SpecRow(label: "Training memory per parameter", value: "\(Fmt.trim(Physics.stateBytesPerParam(design), 1)) + \(Fmt.trim(Physics.activationBytesPerParam(design, bonuses: store.derived.bonuses), 1)) bytes · \(design.memoryPlan.rawValue.lowercased())")
+            SpecRow(label: "Training memory per parameter", value: "\(Fmt.trim(Physics.stateBytesPerParam(design, bonuses: store.derived.bonuses), 1)) + \(Fmt.trim(Physics.activationBytesPerParam(design, bonuses: store.derived.bonuses), 1)) bytes · \(design.memoryPlan.rawValue.lowercased())")
             if design.isMoE {
                 SpecRow(label: "Expert routing", value: "\(TrainingExperience.layout(design).label) · keeps \(Fmt.pct(Physics.moeEfficiency(design, accel: r.accel, bonuses: store.derived.bonuses), decimals: 0)) of throughput")
             }
             if design.spares > 0 {
-                SpecRow(label: "Hot spares", value: "\(Fmt.int(Int(Double(design.chips) * design.spares))) chips · \(Fmt.pct(1 - Physics.spareRecovery(design.spares), decimals: 0)) less time lost per failure")
+                SpecRow(label: "Hot spares", value: "\(Fmt.plural(Int(Double(design.chips) * design.spares), "chip")) · \(Fmt.pct(1 - Physics.spareRecovery(design.spares), decimals: 0)) less time lost per failure")
             }
             SpecRow(label: "Ops-agent coverage", value: Fmt.pct(e.coverage, decimals: 0))
             SpecRow(label: "Useful compute per day", value: "\(Fmt.flops(Physics.flopsPerDay(design, state: store.game, lr: lr, interval: interval))) FLOPs")
@@ -177,16 +185,26 @@ struct RunReviewSheet: View {
             }
             if !r.known {
                 // Without scaling laws nobody can say in advance how good a run will be: the first checkpoint evals will.
-                Label("Your lab can't predict this model's quality yet. Research Neural Scaling Laws for real forecasts; until then you'll find out at the first eval checkpoints.",
-                      systemImage: "questionmark.circle")
-                    .font(.callout).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Your lab can't predict this model's quality yet. Research Neural Scaling Laws for real forecasts; until then you'll find out at the first eval checkpoints.",
+                          systemImage: "questionmark.circle")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Button("Open Research for Scaling Laws") {
+                        dismiss()
+                        store.researchTab = .tree
+                        store.open(.research)
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                }
             } else {
+            let sigmaMult = pow(10, sigma)
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(Fmt.score(r.mean)).font(TypeRamp.display)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Intelligence Index · \(Fmt.score(r.low))–\(Fmt.score(r.high))").foregroundStyle(.secondary)
                     Text("Comparable to \(r.comparable)").font(.caption.weight(.semibold))
-                    Text("±\(Fmt.trim(sigma, 2)) (×\(Fmt.trim(pow(10, sigma), 2)) effective compute)").font(.caption).foregroundStyle(.secondary)
+                    Text("±\(Fmt.trim(sigma, 2)) (\(sigmaMult.isFinite ? "×\(Fmt.trim(sigmaMult, 2))" : "—") effective compute)").font(.caption).foregroundStyle(.secondary)
                 }
             }
             BandStrip(low: r.low, mean: r.mean, high: r.high, top: top, mine: mine).frame(height: 34)
@@ -201,13 +219,13 @@ struct RunReviewSheet: View {
             CardHeader("Competitive position", symbol: "flag.checkered")
             HStack(spacing: 18) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(r.known ? "#\(r.rankNow)" : "?").font(.title2.weight(.bold).monospacedDigit()).foregroundStyle(r.known && r.rankNow == 1 ? .yellow : .primary)
+                    Text(r.known ? "#\(r.rankNow)" : "?").font(.title2.weight(.bold).monospacedDigit()).foregroundStyle(r.known && r.rankNow == 1 ? Color.yellow : Color.primary)
                     Text("if it shipped today").font(.caption2).foregroundStyle(.secondary)
                 }
                 Image(systemName: "arrow.right").foregroundStyle(.tertiary)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(r.finish == nil ? "—" : (r.known ? "#\(r.rankAtFinish)" : "?")).font(.title2.weight(.bold).monospacedDigit())
-                        .foregroundStyle(r.rankAtFinish == 1 ? .yellow : (r.rankAtFinish > r.rankNow ? .orange : .primary))
+                        .foregroundStyle(r.known && r.rankAtFinish == 1 ? Color.yellow : (r.known && r.rankAtFinish > r.rankNow ? Color.orange : Color.primary))
                     Text("when it finishes (Rival Watch)").font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -284,6 +302,7 @@ struct RunReviewSheet: View {
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
             .disabled(blocked)
+            .help(blocked ? "Resolve the blocking issues above before launching \(design.name)." : "Commit chips and start training \(design.name)")
         }
         .padding(14)
     }
@@ -322,11 +341,13 @@ func scaleColor(_ s: TrainingExperience.RunScale) -> Color {
 
 /// Facility power: kW below a megawatt.
 func powerText(_ mw: Double) -> String {
-    mw >= 1 ? "\(Fmt.trim(mw, mw < 10 ? 1 : 0)) MW" : "\(Fmt.trim(mw * 1000, mw * 1000 < 10 ? 1 : 0)) kW"
+    guard mw.isFinite else { return "—" }
+    return mw >= 1 ? "\(Fmt.trim(mw, mw < 10 ? 1 : 0)) MW" : "\(Fmt.trim(mw * 1000, mw * 1000 < 10 ? 1 : 0)) kW"
 }
 
 /// Energy in the largest sensible unit.
 func energyText(_ mwh: Double) -> String {
+    guard mwh.isFinite else { return "—" }
     if mwh >= 1_000_000 { return "\(Fmt.trim(mwh / 1_000_000, 2)) TWh" }
     if mwh >= 1_000 { return "\(Fmt.trim(mwh / 1_000, 1)) GWh" }
     if mwh >= 1 { return "\(Fmt.trim(mwh, mwh < 10 ? 1 : 0)) MWh" }
@@ -409,7 +430,7 @@ struct ComputeBar: View, Equatable {
     }
 
     var body: some View {
-        let shown = slices.filter { $0.share > 0.0005 }
+        let shown = slices.filter { $0.share.isFinite && $0.share > 0.0005 }
         let total = max(shown.reduce(0) { $0 + $1.share }, 1e-9)
         VStack(alignment: .leading, spacing: 6) {
             Canvas { ctx, size in
@@ -585,8 +606,8 @@ struct ExpertGrid: View {
     let active: Int
 
     var body: some View {
-        let cells = min(experts, 128)
-        let lit = max(1, Int((Double(active) / Double(experts) * Double(cells)).rounded(.up)))
+        let cells = min(max(experts, 1), 128)
+        let lit = max(1, Int((Double(active) / Double(max(experts, 1)) * Double(cells)).rounded(.up)))
         Canvas { g, size in
             let rows = cells > 64 ? 4 : (cells > 16 ? 2 : 1)
             let cols = Int((Double(cells) / Double(rows)).rounded(.up))

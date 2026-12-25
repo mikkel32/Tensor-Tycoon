@@ -19,7 +19,7 @@ enum Competitors {
         case "prometheus": LabTrait(signature: "Deliberative RL at scale & consumer polish", reasoning: 0.05, chat: 0.08)
         case "deepgrove": LabTrait(signature: "TPU co-design & native multimodality", lang: 0.15, longctx: 0.15, vis: 0.15)
         case "halcyon": LabTrait(signature: "Constitutional training & agentic coding", agent: 0.12, chat: 0.05, safety: 15)
-        case "xenon": LabTrait(signature: "100K-GPU synchronous clusters, built in months", chat: -0.05, safety: -18, audio: true)
+        case "xenon": LabTrait(signature: "Multi-100K GPU clusters, built in months", chat: -0.05, safety: -18, audio: true)
         case "openweights": LabTrait(signature: "Open weights at frontier scale", lang: 0.1, safety: -5)
         case "dragonlake": LabTrait(signature: "MLA + FP8 + fine-grained MoE efficiency stack", reasoning: 0.05, lang: 0.1, safety: -15, audio: false)
         case "sirocco": LabTrait(signature: "Compact multilingual models", lang: 0.25, safety: -5, audio: false)
@@ -172,12 +172,15 @@ enum Competitors {
         let seen = min(leadNow, leadSeen(s, before: date, days: 91, now: leadNow))
         let openLead = min(seen, max(0, (released.filter(\.openWeights).map(\.c).max() ?? -10) - Macro.frontier(y)))
         let held = min(leadNow + 0.2, leadAgo(s, before: date) ?? leadNow)
-        let k = s.difficulty.rivalResponse * (0.75 + 0.25 * min(1.2, comp.funding))
-        let copied = 0.3 * max(0, seen - held) * (1 - 0.6 * min(1, s.bonuses.distillGuard)) * Launches.previewExposure(s, before: date)   // 3.8: research previews
+        let funding = comp.funding.isFinite ? max(0, comp.funding) : 1
+        let k = s.difficulty.rivalResponse * (0.75 + 0.25 * min(1.2, funding))
+        // Negative distillGuard (e.g. .commons signature) intentionally raises rival distillation catch-up, capped cleanly.
+        let distillGuard = clamp(s.bonuses.distillGuard.isFinite ? s.bonuses.distillGuard : 0, -1, 1)
+        let copied = 0.3 * max(0, seen - held) * (1 - 0.6 * distillGuard) * Launches.previewExposure(s, before: date)   // 3.8: research previews
         let race = max(k * held + copied, 0.7 * openLead)
         var c = Macro.frontier(y) + def.offset(y) + s.difficulty.competitorBoost + race + boost(s, def.id, at: y).c
         // Money buys compute: well-funded labs train bigger, starved ones fall behind.
-        c += 0.2 * log10(max(0.3, comp.funding))
+        c += 0.2 * log10(max(0.3, funding))
         // Whatever you sold or licensed them — or they stole.
         c += Xeno.rivalC(s, def.id, at: date)
         c += DataEconomy.rivalC(s, def.id)   // 3.6: your exclusive datasets, and rare data they won
@@ -250,16 +253,19 @@ enum Competitors {
         let y = date.decimalYear
         let boost = boost(s, def.id, at: y)
         var c = plannedC(s, compIndex: i, date: date) + s.rng.gaussian() * 0.05
-        if let stolen = s.stolenC[def.id] { c = max(c, stolen + s.rng.gaussian() * 0.03) }
+        if !c.isFinite { c = Macro.frontier(y) }
+        if let stolen = s.stolenC[def.id], stolen.isFinite { c = max(c, stolen + s.rng.gaussian() * 0.03) }
         let reasoning = y >= reasoningStart(def.id)
         let name = modelName(def, count: s.competitors[i].releaseCount)
-        let price = Macro.referencePrice(c: c, y: y) * def.priceMult * s.market.apiPricePressure * boost.price
-        let tps = def.tps * s.rng.range(0.85, 1.15) * (1 + max(0, y - 2023) * 0.06) * boost.tps
+        let rawPrice = Macro.referencePrice(c: c, y: y) * def.priceMult * s.market.apiPricePressure * boost.price
+        let price = rawPrice.isFinite ? max(0.001, (rawPrice * 1000).rounded() / 1000) : 0.01
+        let rawTps = def.tps * s.rng.range(0.85, 1.15) * (1 + max(0, y - 2023) * 0.06) * boost.tps
+        let tps = rawTps.isFinite ? max(1, rawTps) : max(1, def.tps)
         var params = displayParams(c: c)
         if def.openWeights { params *= 0.45 }
-        params = max(0.1, params)
+        params = params.isFinite ? max(0.1, params) : 10
         return CompetitorModel(name: name, date: date, c: c, reasoning: reasoning, scores: [:],
-                               index: 0, price: (price * 1000).rounded() / 1000,
+                               index: 0, price: price,
                                open: def.openWeights, tps: tps, paramsB: params)
     }
 

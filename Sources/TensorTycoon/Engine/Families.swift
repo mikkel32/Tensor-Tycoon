@@ -22,12 +22,18 @@ enum Families {
     static func members(_ f: ModelFamily, _ s: GameState, includeRetired: Bool = false) -> [(member: FamilyMember, model: AIModel)] {
         f.members.compactMap { mem in model(mem.modelID, s).map { (mem, $0) } }
             .filter { includeRetired || !$0.model.retired }
-            .sorted { ($0.member.tier.rank, $1.model.created) < ($1.member.tier.rank, $0.model.created) }
+            .sorted {
+                if $0.member.tier.rank != $1.member.tier.rank { return $0.member.tier.rank < $1.member.tier.rank }
+                if $0.model.created != $1.model.created { return $0.model.created > $1.model.created }
+                return $0.model.id.uuidString < $1.model.id.uuidString
+            }
     }
 
     /// The family's current flagship: its best live flagship-tier model.
     static func flagship(_ f: ModelFamily, _ s: GameState) -> AIModel? {
-        members(f, s).filter { $0.member.tier == .flagship }.map(\.model).max { $0.index < $1.index }
+        members(f, s).filter { $0.member.tier == .flagship }.map(\.model).max {
+            ($0.index, $0.created, $0.id.uuidString) < ($1.index, $1.created, $1.id.uuidString)
+        }
     }
 
     // MARK: Versions
@@ -127,7 +133,10 @@ enum Families {
     static func defaultCompute(_ s: GameState, for m: AIModel) -> (accelID: String, chips: Int)? {
         let pools = Economy.pools(s).filter { $0.free > 0 }
         if let p = pools.first(where: { $0.accel.id == m.design.accelID }) { return (p.accel.id, min(p.free, max(1, m.design.chips))) }
-        guard let p = pools.max(by: { Double($0.free) * $0.accel.best < Double($1.free) * $1.accel.best }) else { return nil }
+        guard let p = pools.max(by: {
+            let a = Double($0.free) * $0.accel.best, b = Double($1.free) * $1.accel.best
+            return a != b ? a < b : $0.accel.id > $1.accel.id
+        }) else { return nil }
         return (p.accel.id, p.free)
     }
 
@@ -185,7 +194,7 @@ enum Families {
         var blocker: String? = nil
         if t.retired { blocker = "\(t.name) is retired." }
         else if t.preview { blocker = "Preview checkpoints can't teach: finish the run first." }
-        else if activeB < 0.02 { blocker = "\(t.name) is too small to distil a \(tier.label) tier from." }
+        else if !paramsB.isFinite || !activeB.isFinite || activeB < 0.02 { blocker = "\(t.name) is too small to distil a \(tier.label) tier from." }
         else if let e = chipBlocker(s, accelID: accelID, chips: chips, days: days) { blocker = e }
         else if s.families.jobs.contains(where: { $0.kind == .distill && $0.modelID == t.id && $0.tier == tier.rawValue }) { blocker = "A \(tier.label) distillation of \(t.name) is already running." }
         else if tier.isSpecialist || tier == .flagship { blocker = "Distil a size tier (Core, Spark or Mote); specialists are forked with a specialisation pass." }
@@ -250,7 +259,8 @@ enum Families {
 
     /// A family name for a model: its design's family, else its name up to the first dash or digit run.
     static func suggestedName(_ m: AIModel) -> String {
-        if !m.design.family.isEmpty { return m.design.family }
+        let trimmed = m.design.family.trimmingCharacters(in: .whitespaces)
+        if !trimmed.isEmpty { return trimmed }
         let base = baseName(m.name)
         let cut = base.split(whereSeparator: { $0 == "-" || $0 == " " }).first.map(String.init) ?? base
         return cut.isEmpty ? base : cut
@@ -561,8 +571,8 @@ enum Families {
     /// toward what the lineup earns: released tiers and how close the flagship is to the frontier.
     static func tidy(_ s: inout GameState) {
         let frontier = Macro.frontier(s.year)
+        let ids = Set(s.models.map(\.id))
         for fi in s.families.families.indices {
-            let ids = Set(s.models.map(\.id))
             s.families.families[fi].members.removeAll { !ids.contains($0.modelID) }
             if let free = s.families.families[fi].freeTierID, model(free, s).map({ $0.retired || !$0.released }) ?? true {
                 s.families.families[fi].freeTierID = nil
@@ -570,7 +580,9 @@ enum Families {
             let f = s.families.families[fi]
             let live = members(f, s).filter { $0.model.released }
             let tiers = Set(live.map(\.member.tier)).count
-            let lead = flagship(f, s).map { clamp(($0.c - frontier + 0.5) / 0.5, 0, 1) } ?? 0
+            // If all flagship-tier models were retired, fall back to the strongest remaining released member.
+            let leadModel = flagship(f, s) ?? live.map(\.model).max { ($0.c, $0.index, $0.id.uuidString) < ($1.c, $1.index, $1.id.uuidString) }
+            let lead = leadModel.map { clamp(($0.c - frontier + 0.5) / 0.5, 0, 1) } ?? 0
             // 3.8: a name that has shipped several generations carries more weight.
             let target = live.isEmpty ? 10 : 20 + 12 * Double(tiers) + 20 * lead + 4 * Double(min(3, max(0, f.generation - 1)))
             s.families.families[fi].brand += (min(100, target) - f.brand) * 0.02
@@ -613,9 +625,9 @@ enum Families {
         s.families.families[fi].members.append(FamilyMember(modelID: m.id, tier: j.tierValue, joined: s.date))
         s.families.distilled += 1
         let famName = s.families.families[fi].name
-        let cheaper = plan.studentCostPerM > 0 ? plan.teacherCostPerM / plan.studentCostPerM : 0
-        var body = "Distilled from \(t.name): Intelligence Index \(Fmt.score(m.index)) against the teacher's \(Fmt.score(t.index)), "
-            + "about \(Fmt.trim(cheaper, 0))× cheaper to serve per token."
+        let cheaper = plan.studentCostPerM > 0 && plan.teacherCostPerM.isFinite ? plan.teacherCostPerM / plan.studentCostPerM : 0
+        var body = "Distilled from \(t.name): Intelligence Index \(Fmt.score(m.index)) against the teacher's \(Fmt.score(t.index))"
+            + (cheaper > 1.05 ? ", about \(Fmt.trim(cheaper, cheaper < 3 ? 1 : 0))× cheaper to serve per token." : ", sized for lower serving cost.")
         if j.autoLaunch, s.release(m.id, api: true, openWeights: false, plan: LaunchPlan(), by: "family") == nil {
             // Servers for about a third of the teacher's traffic, on the job's chips (they're free again now).
             var chips = 0
@@ -719,8 +731,9 @@ enum Families {
 
     /// A finished training run whose design names an existing family joins it as its new flagship generation.
     static func adopt(_ s: inout GameState, _ m: AIModel) {
-        guard !s.families.families.isEmpty, !m.design.family.isEmpty,
-              let fi = s.families.families.firstIndex(where: { $0.name.caseInsensitiveCompare(m.design.family) == .orderedSame }),
+        let fam = m.design.family.trimmingCharacters(in: .whitespaces)
+        guard !s.families.families.isEmpty, !fam.isEmpty,
+              let fi = s.families.families.firstIndex(where: { $0.name.caseInsensitiveCompare(fam) == .orderedSame }),
               !s.families.families[fi].has(m.id) else { return }
         s.families.families[fi].members.append(FamilyMember(modelID: m.id, tier: .flagship, joined: s.date))
         s.families.families[fi].generation += 1
@@ -737,10 +750,17 @@ enum Families {
 
     // MARK: Serving and the market
 
-    /// API demand multiplier for a model in a family of two or more: the family's name carries (up to +15%).
+    /// API demand multiplier for a model in a family of two or more live members: the family's name carries (up to +15%).
     static func brandMult(_ s: GameState, _ id: UUID) -> Double {
         guard !s.families.families.isEmpty, let f = family(of: id, s), f.members.count >= 2 else { return 1 }
-        return 1 + 0.15 * clamp(f.brand, 0, 100) / 100
+        var liveCount = 0
+        for mem in f.members {
+            if let m = model(mem.modelID, s), !m.retired {
+                liveCount += 1
+                if liveCount >= 2 { return 1 + 0.15 * clamp(f.brand, 0, 100) / 100 }
+            }
+        }
+        return 1
     }
 
     /// The model that serves the chat app's free users, if the chat model's family routes them to a cheaper tier.
@@ -799,8 +819,10 @@ enum Families {
         m.created = date
         m.released = false
         m.releaseDate = nil
+        m.retired = false
         m.api = false
         m.openWeights = false
+        m.evalDue = nil
         m.deployments = []
         m.demandTokensDay = 0
         m.servedTokensDay = 0
@@ -853,7 +875,7 @@ enum Families {
         s.families.passes += 1
         rescore(&s, mi)
         let fresh = s.models[mi]
-        s.models[mi].apiPrice = max(Treasury.minPrice(fresh, s), Treasury.targetPrice(fresh, s))
+        s.models[mi].apiPrice = max(0.001, max(Treasury.minPrice(fresh, s), Treasury.targetPrice(fresh, s)))
         let famName = s.families.families[fi].name
         var body = "Forked from \(parent.name) and specialised: \(gains.joined(separator: ", "))."
             + (costs.isEmpty ? "" : " Trade-offs: \(costs.joined(separator: ", ")).") + " \(parent.name) itself is unchanged."
@@ -907,7 +929,7 @@ enum Families {
 
     /// For each API-selling member: how much of its traffic it took from its own siblings (the market without it).
     static func cannibalisation(_ s: GameState, _ f: ModelFamily) -> [UUID: Cannibal] {
-        let live = members(f, s).map(\.model).filter { $0.released && $0.api && $0.capacityTokensDay > 0 }
+        let live = members(f, s).map(\.model).filter { $0.released && $0.api && ($0.capacityTokensDay > 0 || Families.servesToday(s, $0)) }
         guard live.count >= 2 else { return [:] }
         let snap = Market.snapshot(s)
         func tokens(_ snap: MarketSnapshot, _ id: UUID) -> Double {
@@ -1018,6 +1040,7 @@ extension GameState {
     @discardableResult
     mutating func setReasoningEffort(_ modelID: UUID, _ effort: ReasoningEffort) -> String? {
         guard let i = models.firstIndex(where: { $0.id == modelID }) else { return "Not found." }
+        if models[i].retired { return "\(models[i].name) is retired." }
         guard models[i].reasoning else { return "\(models[i].name) isn't a reasoning model." }
         guard models[i].effort != effort else { return nil }
         Capabilities.ensureKnowHow(&self, i)
@@ -1030,6 +1053,8 @@ extension GameState {
     @discardableResult
     mutating func startMerge(_ modelID: UUID, accelID: String, chips: Int) -> String? {
         guard let m = models.first(where: { $0.id == modelID }) else { return "Not found." }
+        if m.retired { return "\(m.name) is retired." }
+        if m.preview { return "Preview checkpoints can't be merged: finish the run first." }
         guard Families.canMerge(m) else { return "Merging needs at least two post-training passes since the last release." }
         if jobs(for: modelID) { return "\(m.name) is already being post-trained." }
         let runs = Families.perDay(self, accelID: accelID, chips: max(1, chips), bonuses: bonuses) > 0

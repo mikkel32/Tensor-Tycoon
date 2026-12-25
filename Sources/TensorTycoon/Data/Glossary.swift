@@ -4,21 +4,21 @@ import Foundation
 /// Numbers quoted here are the ones the simulation uses; change them together with the engine.
 enum GlossaryTerm: String, CaseIterable, Identifiable, Sendable {
     // The race
-    case intelligenceIndex, capability, effectiveCompute, saturation, rank, taskHorizon, arenaElo, domains, milestones
+    case intelligenceIndex, capability, effectiveCompute, saturation, rank, taskHorizon, arenaElo, domains, milestones, indieEfficiencyTrack
     // Training
-    case forecast, scalingLadder, mfu, goodput, opsCoverage, checkpoint, lossSpike, postTraining, moe, distillation, precision, optimizers, rlGyms
+    case forecast, scalingLadder, mfu, goodput, opsCoverage, checkpoint, lossSpike, postTraining, moe, distillation, precision, optimizers, muon2NorMuon, scion, asyncGRPO, boutiqueLoRA, rlGyms
     // Compute and serving
-    case h100e, chipsPerReplica, servingCapacity, reservedCloud, spotCompute, kvQuant, prefixCaching, speculativeDecoding, disaggregatedServing, leasing, cloudCredits
+    case h100e, chipsPerReplica, servingCapacity, reservedCloud, spotCompute, kvQuant, prefixCaching, radixAttention, snapKV, speculativeDecoding, disaggregatedServing, coPackagedOptics, glassSubstrate, hbm16Hi, waferScaleEngine, leasing, cloudCredits
     // Money
     case runRate, burn, runway, valuation, termSheet, dilution, netWorth
     // Products and customers
     case sla, brand, openWeights, priceWar, productLines
     // Running the company
-    case chiefOfStaff, inbox, standingAnswers, delegates, cloudBudget, alerts, briefing, rewind, board, researchPoints, signatureSecret
+    case chiefOfStaff, inbox, standingAnswers, delegates, cloudBudget, alerts, briefing, rewind, board, researchPoints, signatureSecret, smallLabAgility, categoryMastery, paperSprint, buildSynergies
     // Rivals
     case forecastBand, leapfrog, codeRed, marketCorrection, pulse
     // Safety and the frontier
-    case safetyThresholds, securityLevels, politicalCapital, rsi, swarms, alignmentDrift, alienTech
+    case safetyThresholds, securityLevels, politicalCapital, rsi, swarms, alignmentDrift, deceptionProbes, c2paProvenance, alienTech
     // The world
     case stakeholders, publicMood, regulation, consequences
 
@@ -170,15 +170,35 @@ extension GlossaryTerm {
                           screen: .models, aliases: ["BF16", "FP8", "FP4", "quantization", "INT8"])
         case .optimizers:
             GlossaryEntry(title: "Optimizers (AdamW, Shampoo, Muon, Muon²)", category: .training,
-                          definition: "The update rule that turns gradients into weight updates during training. Better optimizers extract far more intelligence from the same FLOPs and memory.",
-                          detail: "AdamW is the classic baseline (12 B/param of optimizer state). Shampoo/SOAP adds second-order curvature; Muon orthogonalises 2D weight updates with Newton-Schulz iterations (cutting optimizer state and boosting sample efficiency, though plain Muon can skew first-layer MoE routers without NorMuon or First-Layer MoE Router Balancing). Muon² combines orthogonalisation with adaptive second-moment preconditioning for an even bigger effective-compute gain, higher MFU and fewer loss spikes — and Factorised Muon²-F trims optimizer memory further.",
-                          screen: .lab, aliases: ["optimizer", "adamw", "shampoo", "soap", "muon", "muon2", "muon²", "muon2-f", "normuon", "newton-schulz"])
+                          definition: "The update rule that converts gradients into weight changes. Better optimizers squeeze far more intelligence out of the same FLOPs and memory.",
+                          detail: "AdamW is the reliable baseline (16 B/param mixed-precision state). Shampoo/SOAP adds second-order curvature (+4 B/param state, −2 pts MFU). Muon orthogonalises 2D updates via Newton–Schulz iterations (~2× sample efficiency, −4 B/param state, needs MuonClip at scale). Muon² layers adaptive second-moment preconditioning on top for fewer iterations, +3.5 pts MFU and calmer loss curves.",
+                          screen: .lab, aliases: ["optimizer", "adamw", "shampoo", "soap", "muon", "muon2", "muon²", "newton-schulz"])
+        case .muon2NorMuon:
+            GlossaryEntry(title: "Muon² & NorMuon", category: .training,
+                          definition: "Post-AdamW orthogonalised optimizers built for 2026 frontier and sparse MoE runs. Muon² adds adaptive second-moment preconditioning before Newton–Schulz; NorMuon normalises updates per neuron.",
+                          detail: "Muon² cuts Newton–Schulz steps by 40% (+3.5 pts MFU), saves up to 25% wall-clock time and lowers spike risk — at +2 B/param state over plain Muon until Muon²-F factors it back down to 12.5 B/param. NorMuon keeps dominant rows from skewing early MoE layers, adding efficiency, stability and +1 pt MFU.",
+                          screen: .lab, aliases: ["muon2", "muon²", "muon2-f", "normuon", "neuron-wise", "orthogonalized"])
+        case .scion:
+            GlossaryEntry(title: "Scion optimizer", category: .training,
+                          definition: "An operator-norm optimizer (Jun 2026) that assigns spectral, sign or row-normalised update rules per layer type.",
+                          detail: "Unifying embeddings, attention and MLPs under matching operator norms improves hyperparameter transfer across scales: extra Muon efficiency, broader algorithmic gain and tighter scaling-law forecasts.",
+                          screen: .research, aliases: ["scion", "operator norm", "spectral norm"])
+        case .asyncGRPO:
+            GlossaryEntry(title: "Async GRPO / Dr. GRPO", category: .training,
+                          definition: "Off-policy group-relative RL that decouples rollout generators from the learner cluster and removes length bias (Dr. GRPO, GSPO, CISPO).",
+                          detail: "Standard RL stalls whenever generators wait on policy updates and rewards bloat output length. Importance-weight stabilisation keeps stale-rollout workers saturated without entropy collapse — boosting reasoning RL strength, cutting RL compute by 15% and reducing instability.",
+                          screen: .research, aliases: ["dr. grpo", "dr grpo", "async grpo", "gspo", "cispo", "off-policy rl", "grpo"])
+        case .boutiqueLoRA:
+            GlossaryEntry(title: "LoRA & boutique fine-tune", category: .training,
+                          definition: "Low-rank adapter training (LoRA / QLoRA) that modifies a tiny slice of an open-weights model instead of retraining every parameter.",
+                          detail: "LoRA slashes trainable parameters (~10,000× fewer) and training memory (3× less). The Model Lab's Boutique LoRA recipe targets one specialist domain on at most 16 GPUs — turning an open base into a sharp niche product without frontier pre-training cost.",
+                          screen: .lab, aliases: ["lora", "qlora", "boutique", "fine-tune", "adapter", "multi-lora"])
 
         // MARK: Compute and serving
         case .h100e:
             GlossaryEntry(title: "H100-equivalents (H100e)", category: .compute,
-                          definition: "Compute counted in H100s: each chip counts as its dense BF16 speed divided by an H100's.",
-                          detail: "It lets you compare fleets of mixed hardware, yours and the rivals' clusters in Rival Watch.",
+                          definition: "A single ruler for mixed fleets: every chip counts as its dense BF16 peak speed divided by an NVIDIA H100's.",
+                          detail: "It lets you compare older A100s, custom ASICs, wafer-scale racks and rival clusters side by side in Compute Fleet and Rival Watch. Watch memory bandwidth too — H100e measures raw FLOPs, not KV capacity.",
                           screen: .compute, aliases: ["H100e", "equivalents", "fleet size"])
         case .chipsPerReplica:
             GlossaryEntry(title: "Chips per replica", category: .compute,
@@ -202,20 +222,20 @@ extension GlossaryTerm {
                           screen: .chipSales, aliases: ["lease", "neocloud"])
         case .cloudCredits:
             GlossaryEntry(title: "Cloud credits", category: .compute,
-                          definition: "Prepaid cloud spend that strategic investors and partners pay in place of cash. Rentals are paid from credits first, then from cash.",
-                          detail: "Credits only pay for cloud rentals; they don't count as cash for anything else.",
+                          definition: "Prepaid compute vouchers that hyperscalers and strategic investors hand you instead of cash.",
+                          detail: "Cloud rentals draw from credits before touching cash, which stretches runway on paper — though credits can't pay salaries, buy hardware or fund construction.",
                           screen: .finance, aliases: ["credits"])
 
         // MARK: Money
         case .runRate:
             GlossaryEntry(title: "Run-rate", category: .money,
-                          definition: "Revenue at its current pace for a whole year.",
-                          detail: "In the first nine days of a month it's last month × 12; after that it blends in this month's pace. Investors value you on it.",
+                          definition: "Your revenue pace annualised over twelve months — the headline number investors quote when valuing a fast-growing lab.",
+                          detail: "During days 1–9 of each month it equals last month × 12; after that it blends in the current month's pace. A sudden outage or price war moves it fast.",
                           screen: .finance, aliases: ["annual revenue", "ARR", "revenue"])
         case .burn:
             GlossaryEntry(title: "Burn", category: .money,
-                          definition: "How much cash you lose in a month: costs minus revenue.",
-                          detail: "The last three months' burn, hardware purchases included, sets your runway. Compute rent, payroll, power and new hardware are usually the big lines.",
+                          definition: "Net cash leaving the building each month: total costs (including hardware and builds) minus revenue.",
+                          detail: "Your trailing three-month burn sets runway. Compute leases, payroll, power and capex usually dominate; rising ARR only helps if serving margins keep up.",
                           screen: .finance, aliases: ["burn rate", "loss", "spending"])
         case .runway:
             GlossaryEntry(title: "Runway", category: .money,
@@ -261,8 +281,8 @@ extension GlossaryTerm {
                           screen: .models, aliases: ["open source", "open-weights"])
         case .priceWar:
             GlossaryEntry(title: "Price war", category: .business,
-                          definition: "A rival cutting API prices to win share. It drags the going rate down for everyone.",
-                          detail: "Auto-pricing follows the market for you; the other answer is a clearly better model.",
+                          definition: "A rival slashing API token prices to buy share — dragging the whole industry's clearing rate down with it.",
+                          detail: "Auto-pricing tracks the market so traffic doesn't evaporate, though thin margins hurt fast. The other escape is shipping a model worth paying a premium for.",
                           screen: .rivals, aliases: ["price cut", "auto-pricing"])
 
         // MARK: Running the company
@@ -298,29 +318,49 @@ extension GlossaryTerm {
                           screen: .operations, aliases: ["banner", "pause", "notifications"])
         case .briefing:
             GlossaryEntry(title: "Monthly briefing", category: .company,
-                          definition: "A report on the 1st of each month: what moved revenue and why, what rivals did, the risks ahead and what to do.",
-                          detail: "The latest is on the dashboard under Since last month; the last twelve are kept.",
+                          definition: "Your executive digest delivered on the 1st of every month: revenue movers, rival launches, emerging risks and recommended actions.",
+                          detail: "The newest issue sits under Since last month on the dashboard; the archive keeps the last twelve.",
                           screen: .dashboard, aliases: ["report", "summary", "since last month"])
         case .rewind:
             GlossaryEntry(title: "Rewind", category: .company,
-                          definition: "Going back to an autosave. One is made at the start of every quarter and the last eight are kept.",
-                          detail: "Rewinding replaces the game in progress: everything since that autosave is lost.",
+                          definition: "Rolling the clock back to a quarterly autosave — the last eight snapshots stay on disk.",
+                          detail: "Rewinding overwrites the live timeline: every model, deal and disaster since that quarter boundary is undone.",
                           screen: .operations, aliases: ["autosave", "undo", "load"])
         case .board:
             GlossaryEntry(title: "Board confidence", category: .company,
-                          definition: "How much the board believes in you. It follows revenue growth, how your best model sits against the frontier, and your runway. The board sets no goals.",
-                          detail: "Confidence moves how investors price your rounds. If it collapses while investors control the board, they can replace you as CEO.",
+                          definition: "How much trust directors keep in your leadership. It tracks revenue growth, distance from the frontier and runway; the board sets no fixed goals.",
+                          detail: "Confidence shapes round valuations. Let it collapse after dilution pushes you below 50% ownership and investors can vote you out.",
                           screen: .strategy, aliases: ["board", "goals", "objectives", "confidence", "culture points"])
         case .researchPoints:
             GlossaryEntry(title: "Research points (RP)", category: .company,
-                          definition: "What research costs. Researchers produce RP every day and compute multiplies their output.",
-                          detail: "Leftover points roll into the next project and idle research feeds your signature programme, so none are wasted. The research director keeps the queue full under the focus you pick.",
+                          definition: "The currency that unlocks techniques. Researchers generate RP daily, multiplied by assigned compute, small-lab agility and category mastery.",
+                          detail: "Surplus RP rolls cleanly into the next queued item, and an empty queue feeds your signature secret instead of leaking output. The research director auto-fills the queue under your chosen focus.",
                           screen: .research, aliases: ["RP", "research", "director"])
         case .signatureSecret:
             GlossaryEntry(title: "Signature secret", category: .company,
-                          definition: "A research programme only your lab has, live from the first day.",
-                          detail: "Pour research into it to climb five levels; levels 3 and 5 unlock capstone abilities.",
+                          definition: "Your lab's proprietary research programme, unlocked from day one and hidden from rivals.",
+                          detail: "Invest RP across five tiers; tiers 3 and 5 grant permanent capstone abilities tailored to your lab's identity.",
                           screen: .research, aliases: ["signature", "secret"])
+        case .smallLabAgility:
+            GlossaryEntry(title: "Small-lab agility", category: .company,
+                          definition: "The speed bonus lean teams earn for having fewer committees and shorter Slack threads.",
+                          detail: "Labs with 4 or fewer staff generate ×1.35 research points. The multiplier tapers smoothly to ~×1.18 at 12 staff and flattens to ×1.0 once you hit 30 people — rewarding tight early teams before hyperscale hiring.",
+                          screen: .research, aliases: ["agility", "lean team", "small lab", "rp multiplier"])
+        case .categoryMastery:
+            GlossaryEntry(title: "Category mastery", category: .company,
+                          definition: "Compounding expertise inside each research category as you finish more of its techniques.",
+                          detail: "Crossing 25%, 50%, 75% and 100% completion raises mastery tiers 1–4, granting +6%/+14%/+24%/+35% research speed inside that category plus +0.5%/+1.2%/+2.0%/+3.5% global RP across the whole lab per mastered category.",
+                          screen: .research, aliases: ["mastery", "category tier", "research mastery"])
+        case .paperSprint:
+            GlossaryEntry(title: "Paper sprint", category: .company,
+                          definition: "A 30-day-cooldown cash burst that buys extra experiments and compute to accelerate your #1 queued research project.",
+                          detail: "Costs scale with AI market size ($50K–$5M) and immediately inject roughly 15 days of lab RP (minimum 120 RP) into the top item in your queue. Ideal for crossing a milestone just ahead of a rival launch.",
+                          screen: .research, aliases: ["sprint", "rp burst", "rush research"])
+        case .buildSynergies:
+            GlossaryEntry(title: "Build synergies", category: .company,
+                          definition: "Eight hidden-in-plain-sight bonuses unlocked when your lab doctrine, founder background, culture perks and founding kit cards align.",
+                          detail: "Combinations such as Open Standard, Full-Stack Foundry, Small & Mighty, Verifiable Ascent, Constitutional Fortress, AI for Humanity, Velocity Engine and Frontier Architects layer multiplicative bonuses with zero extra upkeep. Strategy & Traits highlights near-misses one pick away.",
+                          screen: .strategy, aliases: ["synergy", "synergies", "trait synergy", "combo", "doctrine combo"])
 
         // MARK: Rivals
         case .forecastBand:
@@ -340,8 +380,8 @@ extension GlossaryTerm {
                           screen: .rivalWatch, aliases: ["rush", "hold back"])
         case .marketCorrection:
             GlossaryEntry(title: "Market correction", category: .rivals,
-                          definition: "A downturn after the AI market overheats: valuations fall, but GPUs and cloud capacity get cheaper.",
-                          detail: "Weak labs can run out of money in one, and their researchers and compute come up for sale.",
+                          definition: "A valuation hangover after AI hype overheats: multiples compress sharply, yet GPUs and cloud rentals finally get affordable.",
+                          detail: "Over-leveraged rivals often run out of cash during a correction, putting star researchers, long-term leases and acquisition targets on the table.",
                           screen: .industry, aliases: ["bubble", "downturn", "crash"])
 
         // MARK: Safety and the frontier
@@ -360,6 +400,11 @@ extension GlossaryTerm {
                           definition: "A model's ability in eleven areas — knowledge, reasoning, mathematics, science, coding, agents, long memory, vision, voice, social and robotics — each on the Capability yardstick (100 is the frontier of early 2023; +10 is ten times the effective compute).",
                           detail: "Your scores come from the model's training and skills, its design (vision, audio, video) and research that targets a domain. Rivals get their lab's specialities and most of what the field has published. Domains decide milestones and which product lines open.",
                           screen: .models, aliases: ["domains", "skills", "radar", "areas"])
+        case .indieEfficiencyTrack:
+            GlossaryEntry(title: "Indie & Efficiency Track", category: .race,
+                          definition: "A compute-conscious side bracket at annual contests where lean teams compete on recipes and craft instead of cluster budgets.",
+                          detail: "Purses scale by era between $75K and $250K. Winning counts toward lean progression gates (1 win covers traction proof; 2 wins satisfy specialist edge) so small labs can climb stages without burning billions.",
+                          screen: .events, aliases: ["indie track", "efficiency track", "contest", "small lab contest"])
         case .milestones:
             GlossaryEntry(title: "AI milestones", category: .race,
                           definition: "45 firsts, from beating people at reading comprehension to household robots and Nobel-calibre discoveries. The first released model of any lab to clear one gets the credit, the headlines and a little brand.",
@@ -415,10 +460,20 @@ extension GlossaryTerm {
                           definition: "Swarms and self-improvement runs slowly slide out of alignment (0–100), faster with more autonomy, less oversight, bigger swarms and alien architectures.",
                           detail: "What you see is a measured estimate; a deep audit gives a near-exact reading. Safety staff, safety research and alignment swarms slow it. Below about 30, collusion and escapes become likely.",
                           screen: .swarms, aliases: ["alignment", "audit", "oversight"])
+        case .deceptionProbes:
+            GlossaryEntry(title: "Deception probes", category: .frontier,
+                          definition: "Linear and sparse-feature activation monitors trained to catch sandbagging, strategic deception and evaluation awareness before deployment.",
+                          detail: "Unlocked via Research (Feb 2026), deception probes inspect hidden states during both evals and live runs — adding +7 safety, slowing agent-swarm alignment drift by 12% and cutting silent-bug risk by 8%.",
+                          screen: .research, aliases: ["deception", "scheming probes", "sandbagging", "eval awareness", "probes"])
+        case .c2paProvenance:
+            GlossaryEntry(title: "C2PA provenance", category: .frontier,
+                          definition: "Cryptographically signed Content Credentials manifests stamped onto generated images, audio and video so downstream platforms can verify origin.",
+                          detail: "Standardised across major media pipelines by late 2025. Researching it adds +3 safety, lifts enterprise demand by 4% and nudges consumer trust (+2% demand) without dragging down generation quality.",
+                          screen: .research, aliases: ["c2pa", "content credentials", "provenance", "watermarking", "signed media"])
         case .alienTech:
             GlossaryEntry(title: "Alien tech", category: .frontier,
-                          definition: "Designs your agents find where no human would look: architectures, chips, optimizers and more, which people only partly understand.",
-                          detail: "Study them to make them legible, then keep them exclusive, sell the chips or license the blueprint.",
+                          definition: "Architectures, chips, optimizers and physics shortcuts your agent swarms discover outside human design space — powerful, weird and only partly legible.",
+                          detail: "Invest study time to raise legibility and calm alignment risk, then hoard the edge, fabricate the chips or license the blueprint for cash.",
                           screen: .xeno, aliases: ["xeno", "alien architecture"])
         case .kvQuant:
             GlossaryEntry(title: "KV-cache quantisation", category: .compute,
@@ -430,6 +485,16 @@ extension GlossaryTerm {
                           definition: "Pinning shared system prompts, repository snapshots and tool schemas in HBM so repeated requests skip redundant prefill.",
                           detail: "Boosts effective serving throughput by +22% across coding, agent and enterprise workloads at a +12% KV memory overhead. Unlocked by Prompt Caching research.",
                           screen: .models, aliases: ["prompt caching", "kv reuse", "cache"])
+        case .radixAttention:
+            GlossaryEntry(title: "RadixAttention", category: .compute,
+                          definition: "Storing KV caches inside a shared radix prefix tree so multi-turn chats, tool loops and tree searches reuse matching prefixes automatically.",
+                          detail: "Pioneered in SGLang (Jan 2024). Researching it delivers +18% serving throughput, −10% KV memory pressure and +5% API demand across agentic traffic.",
+                          screen: .research, aliases: ["radix", "prefix tree", "sglang", "kv sharing"])
+        case .snapKV:
+            GlossaryEntry(title: "SnapKV & PyramidKV", category: .compute,
+                          definition: "Attention-aware KV eviction that spots the salient prompt heads and trims low-importance tokens layer by layer (PyramidKV).",
+                          detail: "Shrinks long-context KV memory by 15% and lifts tokens/sec by +8% with near-identical recall, letting big-context models serve far denser batches on existing HBM.",
+                          screen: .research, aliases: ["snapkv", "pyramidkv", "kv eviction", "kv compression"])
         case .speculativeDecoding:
             GlossaryEntry(title: "Speculative draft serving", category: .compute,
                           definition: "Pairing a smaller, faster draft model with a flagship model so the flagship verifies multiple candidate tokens in parallel.",
@@ -440,6 +505,26 @@ extension GlossaryTerm {
                           definition: "Splitting compute-bound prompt prefill and bandwidth-bound token decode across two distinct accelerator pools.",
                           detail: "Deploy a model onto at least two chip types (such as high-FLOP GPUs for prefill and high-bandwidth or wafer-scale chips for decode) after researching Prefill/Decode Disaggregation to lift both throughput and tokens/sec.",
                           screen: .models, aliases: ["disaggregation", "prefill", "decode", "wafer"])
+        case .coPackagedOptics:
+            GlossaryEntry(title: "Co-packaged optics (CPO)", category: .compute,
+                          definition: "Mounting silicon-photonic laser engines straight beside switch ASICs or compute chiplets instead of pushing signals over power-hungry copper cables.",
+                          detail: "Cuts interconnect power and copper loss so trillion-parameter MoEs can run fast all-to-all traffic across whole halls. Unlocks in Semiconductors (glass-substrate CPO package from 2028) and Research (CPO rack fabrics: +14% scale-out, −12% failure cost, +8% throughput).",
+                          screen: .semiconductors, aliases: ["cpo", "photonics", "silicon photonics", "optical interconnect", "optical switch"])
+        case .glassSubstrate:
+            GlossaryEntry(title: "Glass substrate", category: .compute,
+                          definition: "A flat, low-warpage glass-core interposer replacing organic substrates so giant multi-chiplet packages stay aligned under heavy heat.",
+                          detail: "In Semiconductors, Glass-substrate CPO bonds 4 × 650 mm² chiplets (available 2028) with half the die-to-die link overhead of quad organic packages (6% vs 12%) — trading 3.0 packaging slots and higher assembly cost for huge scale-up reach.",
+                          screen: .semiconductors, aliases: ["glass core", "glass interposer", "glass cpo", "substrate"])
+        case .hbm16Hi:
+            GlossaryEntry(title: "16-Hi HBM", category: .compute,
+                          definition: "Sixteen vertically stacked DRAM dies bonded into one High Bandwidth Memory cube (HBM4 / HBM4e era), maximising memory capacity and TB/s per package.",
+                          detail: "In Semiconductors, HBM stack count climbs up to 16-Hi. Flagship accelerators with 288–1,024 GB of HBM4/4e slash chips per replica for giant MoEs and long KV caches — though 16-Hi warpage and thermal voids make memory fabs the tightest bottleneck.",
+                          screen: .semiconductors, aliases: ["16-hi", "hbm4", "hbm4e", "hbm stack", "stacked dram", "high bandwidth memory"])
+        case .waferScaleEngine:
+            GlossaryEntry(title: "Wafer-scale engine", category: .compute,
+                          definition: "An entire silicon wafer stitched across reticle boundaries into one monster compute package packed with on-wafer SRAM and staggering internal bandwidth.",
+                          detail: "Unmatched for bandwidth-bound token decode in disaggregated serving pools. In Semiconductors, the Wafer-scale die option (16 × 650 mm², 8.0 packaging slots, 14% overhead, from 2030) trades brutal power delivery and packaging scarcity for enormous throughput.",
+                          screen: .semiconductors, aliases: ["wafer scale", "cerebras", "on-wafer sram", "reticle stitched"])
         case .spotCompute:
             GlossaryEntry(title: "Spot cloud compute", category: .compute,
                           definition: "Interruptible cloud accelerators priced ~55% below on-demand with no long-term lock-in or break fee.",

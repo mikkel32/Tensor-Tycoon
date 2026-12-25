@@ -27,14 +27,14 @@ struct HardwareStoreView: View {
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Compute is the new oil").font(.title.weight(.bold))
-                        Text("\(forSale) chips for sale · \(rentable) rentable · market lead time ~\(Int(s.market.leadTimeDays)) days (each chip below quotes its own) · prices \(s.market.hardwarePrice >= 1 ? "+" : "")\(Int((s.market.hardwarePrice - 1) * 100))% vs list")
+                        Text("\(Fmt.plural(forSale, "chip")) for sale · \(Fmt.int(rentable)) rentable · market lead time ~\(Fmt.plural(Int(s.market.leadTimeDays), "day")) (each chip below quotes its own) · prices \(s.market.hardwarePrice >= 1 ? "+" : "")\(Int((s.market.hardwarePrice - 1) * 100))% vs list")
                             .font(.callout).opacity(0.9)
                     }
                     Spacer()
                     Button {
                         showDeals.toggle()
                     } label: {
-                        Label(s.supplyDeals.isEmpty ? "Supply agreements" : "\(s.supplyDeals.count) supply agreement\(s.supplyDeals.count == 1 ? "" : "s")", systemImage: "signature")
+                        Label(s.supplyDeals.isEmpty ? "Supply agreements" : Fmt.plural(s.supplyDeals.count, "supply agreement"), systemImage: "signature")
                             .font(.callout.weight(.semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 12)
@@ -44,12 +44,27 @@ struct HardwareStoreView: View {
                             .contentShape(.capsule)
                     }
                     .buttonStyle(.plain)
+                    .help("Show or hide take-or-pay vendor agreements for discounts, 4× allocation and faster delivery.")
+                    .accessibilityLabel(showDeals ? "Hide supply agreements" : "Show supply agreements")
                 }
             }
             if showDeals { SupplyDealsCard(state: s) }
 
             HStack(spacing: 10) {
-                TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(width: 180)
+                HStack(spacing: 4) {
+                    TextField("Search", text: $search)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Search accelerators by name or architecture")
+                    if !search.isEmpty {
+                        Button { search = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Clear search")
+                        .accessibilityLabel("Clear search")
+                    }
+                }
+                .frame(width: 200)
                 Picker("Vendor", selection: $vendor) {
                     Text("All vendors").tag(Vendor?.none)
                     ForEach(Vendor.allCases.filter { $0 != .custom || !s.customChips.isEmpty }) { v in Text(v.rawValue).tag(Vendor?.some(v)) }
@@ -105,11 +120,24 @@ struct HardwareStoreView: View {
                             .equatable()
                     }
                     .buttonStyle(.plain)
+                    .accessibilityHint("Opens specifications, HBM and precision details, and buy or rent options.")
                     .overlay(alignment: .topLeading) { compareToggle(a).padding(.top, 40).padding(.leading, 10) }
                 }
             }
             if items.isEmpty {
-                Card { EmptyStateView(symbol: "magnifyingglass", title: "Nothing matches", message: "Try a different filter.") }
+                let hasFilters = vendor != nil || cls != nil || !search.isEmpty || availability != 2
+                Card {
+                    EmptyStateView(symbol: "magnifyingglass",
+                                   title: "Nothing matches",
+                                   message: "Try a different search, vendor, type, or availability window.",
+                                   actionTitle: hasFilters ? "Reset filters" : nil,
+                                   action: hasFilters ? {
+                                       vendor = nil
+                                       cls = nil
+                                       search = ""
+                                       availability = 2
+                                   } : nil)
+                }
             }
         }
         .sheet(item: $selected) { a in
@@ -263,10 +291,14 @@ struct AcceleratorCard: View, Equatable {
                     }
                     Spacer()
                     if let pflopDayCost, pflopDayCost.isFinite {
+                        let source = rent != nil ? "rental rate" : "4-year amortised buy price"
                         VStack(alignment: .center, spacing: 0) {
                             Text(Fmt.money(pflopDayCost)).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(.teal)
-                            Text("$/PF-day").font(.system(size: 9)).foregroundStyle(.secondary)
+                            Text("\(a.bestPrecisionLabel) $/PF-d").font(.system(size: 9)).foregroundStyle(.secondary)
                         }
+                        .help("Peak dense \(a.bestPrecisionLabel) cost per PFLOP-day from \(source)\(a.isEstimated(a.bestPrecisionLabel.lowercased()) ? " (est. spec)" : ""). Lower is better.")
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(Fmt.money(pflopDayCost)) per \(a.bestPrecisionLabel) petaflop-day from \(source)")
                     }
                     Spacer()
                     if let rent {
@@ -386,7 +418,8 @@ struct AcceleratorDetail: View {
                 SpecRow(label: "Process", value: a.process, estimated: a.isEstimated("process"))
                 SpecRow(label: "Announced / available", value: "\(a.announced.label) / \(a.available.label)")
                 if let t = a.transistorsB { SpecRow(label: "Transistors", value: "\(Fmt.trim(t, 1))B") }
-                SpecRow(label: "Memory", value: "\(Fmt.memory(a.memoryGB)) \(a.memoryType)", estimated: a.isEstimated("mem"))
+                SpecRow(label: "Memory", value: "\(Fmt.memory(a.memoryGB)) \(a.memoryType)", estimated: a.isEstimated("mem"),
+                        help: a.memoryType.localizedCaseInsensitiveContains("HBM4") ? .hbm16Hi : nil)
                 SpecRow(label: "Memory bandwidth", value: "\(Fmt.trim(a.bandwidthTBs, 2)) TB/s", estimated: a.isEstimated("bw"))
             }
             Divider()
@@ -394,14 +427,17 @@ struct AcceleratorDetail: View {
                 SpecRow(label: "BF16 / FP16 dense", value: Fmt.tflops(a.bf16), estimated: a.isEstimated("bf16"))
                 SpecRow(label: "FP8 dense", value: a.fp8 > 0 ? Fmt.tflops(a.fp8) : "—", estimated: a.isEstimated("fp8"))
                 SpecRow(label: "FP4 dense", value: a.fp4 > 0 ? Fmt.tflops(a.fp4) : "—", estimated: a.isEstimated("fp4"))
-                SpecRow(label: "INT8 dense", value: a.int8 > 0 ? "\(Fmt.trim(a.int8, 0)) TOPS" : "—")
+                SpecRow(label: "INT8 dense", value: a.int8 > 0 ? "\(Fmt.trim(a.int8, 0)) TOPS" : "—", estimated: a.isEstimated("int8"))
+                Text("Dense (non-sparse) tensor figures; vendor headlines are often 2× sparse. Fields marked est. are game projections where vendors haven't published official numbers.")
+                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 SpecRow(label: "TDP", value: Fmt.watts(a.tdpW), estimated: a.isEstimated("tdp"))
                 SpecRow(label: "Cooling", value: a.liquid ? "Liquid required" : "Air OK")
             }
             Divider()
             Group {
-                SpecRow(label: "Interconnect", value: "\(a.interconnect) · \(Fmt.trim(a.interconnectGBs, 0)) GB/s", estimated: a.isEstimated("ic"))
-                SpecRow(label: "Scale-up domain", value: "\(Fmt.int(a.scaleUp)) chips")
+                SpecRow(label: "Interconnect", value: "\(a.interconnect) · \(Fmt.trim(a.interconnectGBs, 0)) GB/s", estimated: a.isEstimated("ic"),
+                        help: (a.interconnect.localizedCaseInsensitiveContains("optical") || a.interconnect.localizedCaseInsensitiveContains("CPO")) ? .coPackagedOptics : nil)
+                SpecRow(label: "Scale-up domain", value: Fmt.plural(a.scaleUp, "chip"))
                 SpecRow(label: "Launch price", value: a.price.map { Fmt.money($0) } ?? "Not sold", estimated: a.isEstimated("price"))
                 SpecRow(label: "Launch rental", value: a.rent.map { "\(Fmt.price($0))/chip-hr on \(a.cloudProvider)" } ?? "—", estimated: a.isEstimated("rent"))
             }
@@ -412,7 +448,7 @@ struct AcceleratorDetail: View {
         let h = HardwareCatalog.h100
         let rows: [(String, Double)] = [
             ("BF16", a.bf16 / h.bf16),
-            ("Best low-precision", a.best / h.best),
+            ("\(a.bestPrecisionLabel) (peak)", a.best / h.best),
             ("Memory", a.memoryGB / h.memoryGB),
             ("Bandwidth", a.bandwidthTBs / h.bandwidthTBs),
             ("Power", a.tdpW / h.tdpW),
@@ -444,17 +480,22 @@ struct AcceleratorDetail: View {
             }
             if let buy {
                 let sites = s.sites.filter { $0.isReady(s.date) || $0.kind == .datacenter || $0.kind == .colo }
+                let pickedSite = buySite(a, s)
                 VStack(alignment: .leading, spacing: 6) {
+                    if sites.isEmpty {
+                        Label("No sites available yet. Lease a colocation cage or build a datacenter on Sites & Power.", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
                     Picker("Install at", selection: Binding(get: { siteID ?? Campus.defaultSite(for: a, count: qty, s)?.id }, set: { siteID = $0 })) {
                         Text("Choose a site…").tag(UUID?.none)
                         ForEach(sites) { site in
-                            let free = site.capacityKW - Economy.siteLoadKW(s, site.id)
+                            let free = Economy.siteCapacityKW(site, s) - Economy.siteLoadKW(s, site.id)
                             let fits = a.tdpW <= site.maxChipTDP && (!a.liquid || site.cooling.supportsLiquidChips)
                             Text("\(site.name) — \(fits ? "\(Fmt.watts(max(0, free) * 1000)) free" : (a.liquid && !site.cooling.supportsLiquidChips ? "air-cooled, can't take these" : "can't power these"))\(site.isReady(s.date) ? "" : " (under construction)")").tag(UUID?.some(site.id))
                         }
                     }
-                    if let siteID = siteID ?? Campus.defaultSite(for: a, count: qty, s)?.id, let site = s.sites.first(where: { $0.id == siteID }) {
-                        let best = Campus.maxOrder(a, site: site, s)
+                    if let site = pickedSite {
+                        let best = siteMaxOrder(a, site: site, s)
                         HStack {
                             Text("Most you can order for \(site.name): \(Fmt.int(best)) (allocation, cash and power)")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -462,6 +503,7 @@ struct AcceleratorDetail: View {
                             Button("Use max") { qty = max(1, best) }
                                 .buttonStyle(.borderless).font(.caption)
                                 .disabled(best < 1)
+                                .help(best < 1 ? "Nothing fits at \(site.name) right now: \(buyBlock(a, site: site, s))." : "Set quantity to \(Fmt.int(best)).")
                         }
                         if qty > best {
                             Label(best < 1 ? "Nothing can be ordered for \(site.name) right now: \(buyBlock(a, site: site, s))."
@@ -480,15 +522,15 @@ struct AcceleratorDetail: View {
                     let total = buy * Double(qty)
                     let isSemi = Semis.isSemiChip(a.id)
                     let multi = isSemi ? s.totalFitsAcrossSites(for: a) : (total: 0, readyTotal: 0, breakdown: [])
-                    let singleFits = buySite(a, s).map { Campus.maxOrder(a, site: $0, s) } ?? 0
+                    let singleFits = pickedSite.map { siteMaxOrder(a, site: $0, s) } ?? 0
                     HStack {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("\(Fmt.money(total)) total").font(.headline.monospacedDigit())
                             Text(AlienFab.isAlienChip(a.id)
-                                 ? "\(Fmt.watts(Economy.chipKW(a) * Double(qty) * 1000)) incl. servers · from your alien fab line (\(Fmt.count(s.alienFab.capacityMonth))/month): first chips in ~\(AlienFab.shipDays) days, all in ~\(AlienFab.leadDays(s, count: qty)) days · up to \(Fmt.int(min(AlienFab.maxOrder(s), AlienFab.backlogRoom(s)))) per order (\(Fmt.int(AlienFab.openBacklog(s))) already queued)"
-                                 : isSemi ? "\(Fmt.watts(Economy.chipKW(a) * Double(qty) * 1000)) incl. servers · ships in ~\(Semis.shipDays) days · \(Fmt.int(multi.total)) total fit across \(multi.breakdown.count) site\(multi.breakdown.count == 1 ? "" : "s")"
-                                 : a.vendor == .custom ? "\(Fmt.watts(Economy.chipKW(a) * Double(qty) * 1000)) incl. servers · ships in ~\(Economy.leadTimeDays(a, s)) days · your own chip: no allocation limit"
-                                 : "\(Fmt.watts(Economy.chipKW(a) * Double(qty) * 1000)) incl. servers · ships in ~\(Economy.leadTimeDays(a, s)) days · \(Fmt.int(Economy.allocationLimit(a, s))) available to you this quarter of \(Fmt.count(Economy.quarterlyProduction(a, s))) made")
+                                 ? "\(Fmt.watts(Economy.chipKW(a) * Double(qty) * 1000)) incl. servers · from your alien fab line (\(Fmt.count(s.alienFab.capacityMonth))/month): first chips in ~\(Fmt.plural(AlienFab.shipDays, "day")), all in ~\(Fmt.plural(AlienFab.leadDays(s, count: qty), "day")) · up to \(Fmt.int(min(AlienFab.maxOrder(s), AlienFab.backlogRoom(s)))) per order (\(Fmt.int(AlienFab.openBacklog(s))) already queued)"
+                                 : isSemi ? "\(Fmt.watts(Economy.chipKW(a) * Double(qty) * 1000)) incl. servers · ships in ~\(Fmt.plural(Semis.shipDays, "day")) · \(Fmt.int(multi.total)) total fit across \(Fmt.plural(multi.breakdown.count, "site"))"
+                                 : a.vendor == .custom ? "\(Fmt.watts(Economy.chipKW(a) * Double(qty) * 1000)) incl. servers · ships in ~\(Fmt.plural(Economy.leadTimeDays(a, s), "day")) · your own chip: no allocation limit"
+                                 : "\(Fmt.watts(Economy.chipKW(a) * Double(qty) * 1000)) incl. servers · ships in ~\(Fmt.plural(Economy.leadTimeDays(a, s), "day")) · \(Fmt.int(Economy.allocationLimit(a, s))) available to you this quarter of \(Fmt.count(Economy.quarterlyProduction(a, s))) made")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -498,13 +540,17 @@ struct AcceleratorDetail: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(.indigo)
+                            .help("Split \(Fmt.plural(qty, "chip")) across \(Fmt.plural(multi.breakdown.count, "compatible site")).")
                         }
+                        let over = buyOver(a, s)
                         Button("Buy") {
                             guard let siteID = siteID ?? Campus.defaultSite(for: a, count: qty, s)?.id else { store.show("None of your sites can take these", error: true); return }
                             if store.act("Order placed", { $0.buyHardware(a.id, count: qty, siteID: siteID) }) { dismiss() }
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(buyOver(a, s))
+                        .disabled(over)
+                        .help(over ? (pickedSite.map { "Quantity exceeds the limit at \($0.name): \(buyBlock(a, site: $0, s))." } ?? "Quantity exceeds site limit.")
+                                   : (pickedSite.map { "Place order for \(Fmt.plural(qty, "chip")) at \($0.name) (\(Fmt.money(total)))." } ?? "Pick a compatible site to order."))
                     }
                     if a.liquid { Label("Needs a liquid-cooled colocation cage or datacenter.", systemImage: "drop.fill").font(.caption).foregroundStyle(.blue) }
                 }
@@ -541,6 +587,8 @@ struct AcceleratorDetail: View {
                         .buttonStyle(.borderedProminent)
                         .tint(.teal)
                         .disabled(qty > room)
+                        .help(qty > room ? "Quantity exceeds your rental limit: \(rentBlock(a, s))."
+                                         : "Rent \(Fmt.plural(qty, "chip")) on \(a.cloudProvider) for \(Fmt.money(monthly))/month.")
                     }
                     if qty > room {
                         HStack {
@@ -550,7 +598,11 @@ struct AcceleratorDetail: View {
                                 .font(.caption).foregroundStyle(.orange)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer()
-                            if room > 0 { Button("Rent max") { qty = room }.buttonStyle(.borderless).font(.caption) }
+                            if room > 0 {
+                                Button("Rent max") { qty = room }
+                                    .buttonStyle(.borderless).font(.caption)
+                                    .help("Set quantity to \(Fmt.int(room)).")
+                            }
                         }
                     }
                 }
@@ -570,10 +622,21 @@ struct AcceleratorDetail: View {
         return s.sites.first { $0.id == id }
     }
 
+    /// Effective max chips orderable for `site`, using `Economy.siteCapacityKW` so garage 4 → 16 kW upgrades apply immediately.
+    private func siteMaxOrder(_ a: Accelerator, site: Site, _ s: GameState) -> Int {
+        guard let unit = Economy.price(a, s), unit > 0 else { return 0 }
+        let freeKW = max(0, Economy.siteCapacityKW(site, s) - Economy.siteLoadKW(s, site.id))
+        var n = min(Double(Economy.allocationLimit(a, s)), max(0, s.cash) / unit, freeKW / max(0.001, Economy.chipKW(a)))
+        if AlienFab.isAlienChip(a.id) { n = min(n, Double(min(AlienFab.maxOrder(s), AlienFab.backlogRoom(s)))) }
+        n = max(0, n.rounded(.down))
+        let step = max(1, a.minOrder)
+        return Int(n) / step * step
+    }
+
     /// 3.9: Buy is off when the quantity is over what you can order for that site (the line above it says why).
     private func buyOver(_ a: Accelerator, _ s: GameState) -> Bool {
         guard let site = buySite(a, s) else { return false }
-        return qty > Campus.maxOrder(a, site: site, s)
+        return qty > siteMaxOrder(a, site: site, s)
     }
 
     /// Which limit stops a bigger order, in plain words.
@@ -581,7 +644,7 @@ struct AcceleratorDetail: View {
         guard let unit = Economy.price(a, s), unit > 0 else { return "not for sale" }
         if a.tdpW > site.maxChipTDP { return "\(site.name) can't power \(Int(a.tdpW)) W parts" }
         if a.liquid && !site.cooling.supportsLiquidChips { return "\(site.name) is air-cooled" }
-        let power = Int(max(0, site.capacityKW - Economy.siteLoadKW(s, site.id)) / max(0.001, Economy.chipKW(a)))
+        let power = Int(max(0, Economy.siteCapacityKW(site, s) - Economy.siteLoadKW(s, site.id)) / max(0.001, Economy.chipKW(a)))
         let cash = Int(max(0, s.cash) / unit)
         let alloc = Economy.allocationLimit(a, s)
         var reasons: [(Int, String)] = [(power, "power free at \(site.name)"), (cash, "your cash"), (alloc, a.vendor == .custom ? "chips available" : "\(a.vendor.rawValue)'s allocation to you")]

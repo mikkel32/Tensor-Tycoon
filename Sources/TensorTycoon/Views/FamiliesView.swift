@@ -40,11 +40,33 @@ struct FamiliesView: View {
             if !s.families.jobs.isEmpty { JobsCard(state: s) }
             if s.families.families.isEmpty {
                 Card {
-                    EmptyStateView(symbol: "square.stack.3d.down.right", title: "No families yet",
-                                   message: "Distil a smaller tier from one of your models and a family forms around it: the flagship for hard problems and enterprise, cheaper tiers for the free chat tier and price-sensitive API buyers.",
-                                   actionTitle: loose.first.map { "Distil a tier from \($0.name)" } ?? "Open Model Lab") {
-                        if let m = loose.first { sheet = .distill(m.id) } else { store.open(.lab) }
+                    if !s.families.jobs.isEmpty {
+                        EmptyStateView(symbol: "hourglass",
+                                       title: "First family in training",
+                                       message: "Your first distilled tier or specialist fork is running above. Once it finishes, the full family lineup and routing controls appear here.",
+                                       compact: true)
+                    } else if let m = loose.first {
+                        EmptyStateView(symbol: "square.stack.3d.down.right",
+                                       title: "No families yet",
+                                       message: "Build a lineup around \(m.name): distil smaller tiers (Core 30%, Spark 8%, Mote 1.5%) for cheaper serving and your free chat tier, fork same-size specialists (Code, Science, Med, Think, Omni, Robotics), and route 2+ API tiers through one endpoint (+12% demand after Model Routing).",
+                                       actionTitle: "Distil a tier from \(m.name)") {
+                            sheet = .distill(m.id)
+                        }
+                    } else {
+                        EmptyStateView(symbol: "square.stack.3d.down.right",
+                                       title: "No families yet",
+                                       message: "Train your first model in the Model Lab. Once you have a flagship, return here to distil smaller Core, Spark, or Mote tiers, fork domain specialists, and unify API serving behind a single router.",
+                                       actionTitle: "Open Model Lab") {
+                            store.open(.lab)
+                        }
                     }
+                    HStack(spacing: 10) {
+                        Pill(text: "Distilled · smaller & cheaper", color: .teal, symbol: "arrow.down.right.and.arrow.up.left")
+                        Pill(text: "Fork · same-size specialist", color: .indigo, symbol: "arrow.triangle.branch")
+                        Pill(text: "Router · +12% API demand", color: .green, symbol: "point.3.connected.trianglepath.dotted")
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, Theme.Space.s)
                 }
             }
             ForEach(s.families.families) { f in
@@ -86,19 +108,42 @@ private struct JobsCard: View {
             ForEach(s.families.jobs) { j in
                 let day = Families.perDay(s, accelID: j.accelID, chips: j.chips, bonuses: store.derived.bonuses)
                 let left = day > 0 ? max(0, (j.flops - j.done) / day) : .infinity
+                let icon: String = {
+                    switch j.kind {
+                    case .distill: "arrow.down.right.and.arrow.up.left"
+                    case .fork: "arrow.triangle.branch"
+                    case .merge: "arrow.triangle.merge"
+                    case .postTrain: j.passValue?.symbol ?? "wand.and.stars"
+                    }
+                }()
+                let badge: (String, Color) = {
+                    switch j.kind {
+                    case .distill: ("Distil · \(j.tierValue.label)", .teal)
+                    case .fork: ("Fork · \(j.tierValue.label)", .indigo)
+                    case .merge: ("Merge", .purple)
+                    case .postTrain: ("Pass", .blue)
+                    }
+                }()
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Image(systemName: j.kind == .distill ? "arrow.down.right.and.arrow.up.left" : (j.kind == .merge ? "arrow.triangle.merge" : (j.passValue?.symbol ?? "wand.and.stars")))
-                            .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Image(systemName: icon)
+                            .foregroundStyle(badge.1)
+                            .accessibilityHidden(true)
                         Text(j.name).font(.callout.weight(.semibold))
+                        Pill(text: badge.0, color: badge.1)
                         if j.paused { Pill("Paused", tone: .warning) }
                         Spacer()
-                        Text("\(Fmt.int(j.chips))× \(HardwareCatalog.get(j.accelID)?.name ?? j.accelID) · \(j.paused ? "paused" : left.isFinite ? "\(Int(left.rounded(.up))) days left" : "stalled") · \(Fmt.money(j.cost)) so far")
+                        Text("\(Fmt.int(j.chips))× \(HardwareCatalog.get(j.accelID)?.name ?? j.accelID) · \(j.paused ? "paused" : left.isFinite ? "\(Fmt.days(left)) left" : "stalled") · \(Fmt.money(j.cost)) so far")
                             .font(.caption).foregroundStyle(.secondary)
                         if j.paused {
-                            Button("Resume") { store.act("Resumed") { $0.resumeModelJob(j.id) } }.controlSize(.small)
+                            Button("Resume") { store.act("Resumed") { $0.resumeModelJob(j.id) } }
+                                .controlSize(.small)
+                                .help("Resume this job using free chips from your pool.")
                         }
-                        Button("Cancel…", role: .destructive) { cancelling = j }.buttonStyle(.link).font(.caption)
+                        Button("Cancel…", role: .destructive) { cancelling = j }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                            .help("Cancel this job and return its chips to your pool.")
                     }
                     Meter(value: j.progress, tint: j.paused ? .orange : .indigo)
                 }
@@ -133,9 +178,14 @@ struct FamilyCard: View {
         let cannibal = Families.cannibalisation(s, f)
         let flagship = Families.flagship(f, s)
         let lift = flagship.map { Families.generationLift(s, $0) } ?? 1   // 3.8
+        let routedAPI = store.derived.bonuses.has(.modelRouting) && rows.map(\.model).filter({ $0.released && $0.api }).count >= 2
         Card {
             CardHeader(title: f.name, symbol: "square.stack.3d.down.right.fill",
                        subtitle: Self.subtitle(f, models: rows.count, lift: lift)) {
+                if routedAPI {
+                    Pill(text: "Router +12%", color: .green, symbol: "point.3.connected.trianglepath.dotted")
+                        .help("Model Routing active: API requests route automatically to the best-suited member of this family (+12% demand in every segment).")
+                }
                 if let flagship {
                     Button("Distil a tier…") { sheet = .distill(flagship.id) }
                     Button("Post-train…") { sheet = .postTrain(flagship.id) }
@@ -149,29 +199,53 @@ struct FamilyCard: View {
                 ForEach(rows, id: \.model.id) { row in
                     let m = row.model
                     let cost = Families.servingCost(s, m)
+                    let segs = Families.segments(s, m).joined(separator: " · ")
+                    let parentName = m.teacherID.flatMap { Families.model($0, s)?.name }
+                    let isFork = row.member.tier.isSpecialist
+                    let isDistilled = !isFork && (m.design.mode == .distill || m.teacherID != nil)
                     GridRow {
                         Label(row.member.tier.label, systemImage: row.member.tier.symbol).font(.callout.weight(.semibold))
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(m.name).font(.callout)
-                            Text("\(Fmt.params(m.design.paramsB)) · \(m.released ? (m.api ? "on sale" : "released") : "unreleased")\(m.passes.isEmpty ? "" : " · \(m.passes.count) pass\(m.passes.count == 1 ? "" : "es")")")
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text(m.name).font(.callout)
+                                if isFork {
+                                    Pill(text: "Fork", color: .indigo, symbol: "arrow.triangle.branch")
+                                        .help(parentName.map { "Specialist fork from \($0) (same size, dedicated servers)." } ?? "Specialist fork (same size, dedicated servers).")
+                                } else if isDistilled {
+                                    Pill(text: "Distilled", color: .teal, symbol: "arrow.down.right.and.arrow.up.left")
+                                        .help(parentName.map { "Distilled from \($0) (\(Fmt.pct(row.member.tier.sizeFraction, decimals: row.member.tier.sizeFraction < 0.05 ? 1 : 0)) size)." } ?? "Distilled smaller tier.")
+                                } else if row.member.tier == .flagship {
+                                    Pill(text: "Flagship", color: .orange, symbol: "crown.fill")
+                                        .help("Primary flagship generation of the \(f.name) family.")
+                                }
+                                if routedAPI && m.released && m.api {
+                                    Pill(text: "Routed", color: .green, symbol: "point.3.connected.trianglepath.dotted")
+                                        .help("Served through the family's unified router endpoint.")
+                                }
+                            }
+                            Text("\(Fmt.params(m.design.paramsB))\(parentName.map { " · from \($0)" } ?? "") · \(m.released ? (m.api ? "on sale" : "released") : "unreleased")\(m.passes.isEmpty ? "" : " · \(Fmt.plural(m.passes.count, "pass", "passes"))")")
                                 .font(.caption2).foregroundStyle(.secondary)
                         }
                         Text(Fmt.score(m.index)).font(.callout.monospacedDigit())
                         Text(m.api && m.released ? Fmt.price(m.apiPrice) : "—").font(.callout.monospacedDigit())
                         Text(cost > 0 ? Fmt.price(cost) : "—").font(.callout.monospacedDigit())
                             .foregroundStyle(m.api && cost > m.apiPrice ? Color.red : Color.primary)
+                            .help(m.api && cost > m.apiPrice ? "Serving cost exceeds API price — losing money per token." : "Estimated serving cost per 1M tokens.")
                         VStack(alignment: .leading, spacing: 2) {
                             Text(shares[m.id].map { Fmt.pct($0, decimals: 0) } ?? "—").font(.callout.monospacedDigit())
                             Meter(value: shares[m.id] ?? 0, tint: .indigo, height: 5).frame(width: 70)
                         }
-                        Text(Families.segments(s, m).joined(separator: " · ").isEmpty ? "Nothing yet" : Families.segments(s, m).joined(separator: " · "))
+                        Text(segs.isEmpty ? "Nothing yet" : segs)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         HStack(spacing: 6) {
                             if !m.released {
                                 Button("Launch") { store.act("\(m.name) launched") { $0.launch(m.id) } }.controlSize(.small)
                             }
                             Button("Post-train") { sheet = .postTrain(m.id) }.controlSize(.small)
-                            Button("Open") { store.focusModelID = m.id; store.open(.models) }.buttonStyle(.link).font(.caption)
+                            Button("Open") { store.focusModelID = m.id; store.open(.models) }
+                                .buttonStyle(.link)
+                                .font(.caption)
+                                .help("Open \(m.name) on Models & Serving")
                         }
                     }
                 }
@@ -186,10 +260,9 @@ struct FamilyCard: View {
 
     /// The card's subtitle (built here: long interpolated strings are slow to type-check inside views).
     static func subtitle(_ f: ModelFamily, models: Int, lift: Double) -> String {
-        var t = "Generation \(f.generation) · \(models) model"
-        if models != 1 { t += "s" }
+        var t = "Generation \(f.generation) · \(Fmt.plural(models, "model"))"
         t += " · family brand \(Int(f.brand.rounded()))/100 (up to +\(Int((0.15 * f.brand).rounded()))% API demand for every tier)"
-        if f.generation >= 2 { t += "; a new flagship launches on the family name (+\(Int((lift - 1) * 100))% brand gain)" }
+        if f.generation >= 2 { t += "; a new flagship launches on the family name (+\(Int(((lift - 1) * 100).rounded()))% brand gain)" }
         return t
     }
 
@@ -204,9 +277,18 @@ struct FamilyCard: View {
         let selling = rows.map(\.model).filter { $0.released && $0.api }
         if selling.count >= 2 {
             let routed = store.derived.bonuses.has(.modelRouting)
-            let symbol = routed ? "arrow.triangle.branch" : "arrow.triangle.swap"
-            Label(Self.routingText(routed), systemImage: symbol)
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .center, spacing: 8) {
+                Pill(text: routed ? "Unified Router · +12%" : "Separate Endpoints",
+                     color: routed ? .green : .secondary,
+                     symbol: routed ? "point.3.connected.trianglepath.dotted" : "arrow.triangle.swap")
+                Text(Self.routingText(routed))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background((routed ? Color.green : Color.primary).opacity(0.06), in: .rect(cornerRadius: Theme.Radius.control))
         }
     }
 
@@ -238,7 +320,7 @@ struct FamilyCard: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Enterprise").font(.callout.weight(.semibold))
-                    Text("\(deals.count) contract\(deals.count == 1 ? "" : "s") on this family, \(Fmt.count(deals.reduce(0) { $0 + $1.tokensPerDay })) tokens/day. Each client only needs its minimum index: a cheaper tier that clears it serves the same contract for less.")
+                    Text("\(Fmt.plural(deals.count, "contract")) on this family, \(Fmt.count(deals.reduce(0) { $0 + $1.tokensPerDay })) tokens/day. Each client only needs its minimum index: a cheaper tier that clears it serves the same contract for less.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
@@ -256,7 +338,9 @@ struct FamilyCard: View {
                     HStack(spacing: 8) {
                         Text(m.name).font(.caption.weight(.semibold)).frame(width: 150, alignment: .leading)
                         Text("sells \(Fmt.count(x.tokens)) tokens/day (\(Fmt.money(x.revenue))/day): \(Fmt.pct(share, decimals: 0)) of it would otherwise have gone to its siblings, who'd earn \(Fmt.money(x.revenueFromSiblings))/day more without it. \(Fmt.count(x.newTokens)) tokens/day are new to the family.")
-                            .font(.caption).foregroundStyle(share > 0.5 ? Color.orange : Color.secondary)
+                            .font(.caption)
+                            .foregroundStyle(share > 0.5 ? Color.orange : Color.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -277,13 +361,22 @@ private struct DomainsByTier: View {
             Grid(alignment: .trailing, horizontalSpacing: 8, verticalSpacing: 4) {
                 GridRow {
                     Text("Domains").gridColumnAlignment(.leading)
-                    ForEach(CapDomain.allCases) { d in Image(systemName: d.symbol).help(d.label) }
+                    ForEach(CapDomain.allCases) { d in
+                        Image(systemName: d.symbol)
+                            .help("\(d.label): \(d.about)")
+                            .accessibilityLabel(d.label)
+                    }
                 }
                 .font(.caption2).foregroundStyle(.secondary)
                 ForEach(scored, id: \.1.id) { tier, m, v in
                     GridRow {
                         Text("\(tier.label) · \(m.name)").font(.caption).lineLimit(1).gridColumnAlignment(.leading)
-                        ForEach(CapDomain.allCases) { d in Text("\(Int(v[d].rounded()))").font(.caption.monospacedDigit()) }
+                        ForEach(CapDomain.allCases) { d in
+                            Text("\(Int(v[d].rounded()))")
+                                .font(.caption.monospacedDigit())
+                                .help("\(d.label): \(Int(v[d].rounded()))")
+                                .accessibilityLabel("\(d.label) \(Int(v[d].rounded()))")
+                        }
                     }
                 }
             }
@@ -316,7 +409,8 @@ private struct JobCompute: View {
                 QuantityPicker(value: $chips, range: 1...max(1, usable(accelID)), presets: [8, 64, 512, 4_096, 32_768, 262_144])
             }
             if chips > store.derived.free(accelID) {
-                Text("Starting recalls \(Fmt.int(chips - store.derived.free(accelID))) leased-out chips: their lease income stops.")
+                let recalled = chips - store.derived.free(accelID)
+                Text("Starting recalls \(Fmt.plural(recalled, "leased-out chip")): \(recalled == 1 ? "its" : "their") lease income stops.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -405,12 +499,13 @@ struct DistillSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Cost and payoff").font(.headline)
                 SpecRow(label: "Compute", value: "\(Fmt.flops(p.flops)) FLOPs")
-                SpecRow(label: "Time", value: p.days.isFinite ? "\(Int(p.days.rounded(.up))) days" : "—")
+                SpecRow(label: "Time", value: p.days.isFinite ? Fmt.days(p.days) : "—")
                 SpecRow(label: "Chip cost", value: p.cost.isFinite ? Fmt.money(p.cost) : "—")
                 SpecRow(label: "Serving / 1M: teacher", value: p.teacherCostPerM > 0 ? Fmt.price(p.teacherCostPerM) : "—")
                 SpecRow(label: "Serving / 1M: student", value: p.studentCostPerM > 0 ? Fmt.price(p.studentCostPerM) : "—")
-                if p.studentCostPerM > 0 {
-                    Text("About \(Fmt.trim(p.teacherCostPerM / p.studentCostPerM, 0))× cheaper per token; it would list near \(Fmt.price(student.apiPrice)) against \(Fmt.price(t.apiPrice)).")
+                if p.studentCostPerM > 0 && p.teacherCostPerM > 0 {
+                    let ratio = p.teacherCostPerM / p.studentCostPerM
+                    Text("About \(Fmt.trim(ratio, ratio < 10 ? 1 : 0))× cheaper per token; it would list near \(Fmt.price(student.apiPrice)) against \(Fmt.price(t.apiPrice)).")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Toggle("Release it with an API as soon as it's done", isOn: $autoLaunch)
@@ -427,6 +522,7 @@ struct DistillSheet: View {
             ForEach(CapDomain.allCases) { d in
                 GridRow {
                     Label(d.short, systemImage: d.symbol).font(.caption).gridColumnAlignment(.leading)
+                        .help("\(d.label): \(d.about)")
                     Text("\(Int(tv[d].rounded()))").font(.caption.monospacedDigit())
                     Text("\(Int(sv[d].rounded()))").font(.caption.monospacedDigit())
                     // Scores are logarithmic (10 points = 10× effective compute): show the point change and what share of the
@@ -542,21 +638,24 @@ struct PostTrainSheet: View {
                 SpecRow(label: "Safety", value: "\(Int(m.safety.rounded())) → \(Int(p.after.safety.rounded()))")
                 SpecRow(label: "Serving / 1M", value: "\(Fmt.price(costBefore)) → \(Fmt.price(costAfter))")
                 SpecRow(label: "Compute", value: "\(Fmt.flops(p.flops)) FLOPs")
-                SpecRow(label: "Time", value: p.days.isFinite ? "\(Int(p.days.rounded(.up))) days" : "—")
+                SpecRow(label: "Time", value: p.days.isFinite ? Fmt.days(p.days) : "—")
                 SpecRow(label: "Chip cost", value: p.cost.isFinite ? Fmt.money(p.cost) : "—")
                 if Families.previewFactor(s, m) < 1 { Text("Research-preview feedback: this pass costs 30% less.").font(.caption).foregroundStyle(.secondary) }
                 if pass.forks { Text("The specialist needs its own servers once it's on sale.").font(.caption).foregroundStyle(.secondary) }
             }
             .frame(width: 330, alignment: .leading)
         }
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             ForEach(CapDomain.allCases) { d in
                 let delta = after[d] - before[d]
                 VStack(spacing: 1) {
-                    Image(systemName: d.symbol).font(.caption2).foregroundStyle(.secondary)
+                    Image(systemName: d.symbol).font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
                     Text(CapStyle.delta(delta)).font(.caption.monospacedDigit()).foregroundStyle(CapStyle.deltaColor(delta))
                 }
+                .frame(maxWidth: .infinity)
                 .help("\(d.label): \(Int(before[d].rounded())) → \(Int(after[d].rounded()))")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(d.label) \(CapStyle.delta(delta))")
             }
         }
         if let b = p.blocker { Label(b, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.orange) }
@@ -565,7 +664,7 @@ struct PostTrainSheet: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Merge into a point release").font(.headline)
-                    Text("\(m.passesSinceMerge) passes since the last release. Weight-merging their checkpoints wins back half of the trade-offs and ships \(Families.versionLabel(m.version % 10 < 5 ? m.version / 10 * 10 + 5 : (m.version / 10 + 1) * 10)).")
+                    Text("\(Fmt.plural(m.passesSinceMerge, "pass", "passes")) since the last release. Weight-merging their checkpoints wins back half of the trade-offs and ships \(Families.versionLabel(m.version % 10 < 5 ? m.version / 10 * 10 + 5 : (m.version / 10 + 1) * 10)).")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -624,22 +723,31 @@ struct ModelFamiliesCard: View {
                 Button("Model Families") { store.open(.families) }.buttonStyle(.link)
             }
             if s.families.families.isEmpty {
-                Text("One flagship serves everything. Distil cheaper tiers to serve the free chat tier and price-sensitive API buyers for a fraction of the cost.")
+                Text(s.families.jobs.isEmpty
+                     ? "One flagship serves everything. Distil smaller tiers or fork specialists to cut serving cost and reach new API segments."
+                     : "Your first family tier or specialist fork is running right now.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(s.families.families.prefix(3)) { f in
                 let rows = Families.members(f, s)
                 let shares = Families.trafficShares(f, s)
+                let routedAPI = store.derived.bonuses.has(.modelRouting) && rows.map(\.model).filter({ $0.released && $0.api }).count >= 2
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack {
+                    HStack(spacing: 6) {
                         Text(f.name).font(.callout.weight(.semibold))
+                        if routedAPI {
+                            Pill(text: "Routed", color: .green, symbol: "point.3.connected.trianglepath.dotted")
+                                .help("Sold through one unified router endpoint (+12% API demand).")
+                        }
                         Spacer()
-                        Text("brand \(Int(f.brand.rounded()))").font(.caption).foregroundStyle(.secondary)
+                        Text("brand \(Int(f.brand.rounded()))/100").font(.caption).foregroundStyle(.secondary)
                     }
                     HStack(spacing: 6) {
                         ForEach(rows, id: \.model.id) { r in
+                            let color: Color = r.model.released ? (r.member.tier.isSpecialist ? .indigo : (r.member.tier == .flagship ? .orange : .teal)) : .secondary
                             Pill(text: "\(r.member.tier.label) \(shares[r.model.id].map { Fmt.pct($0, decimals: 0) } ?? "—")",
-                                 color: r.model.released ? .indigo : .secondary, symbol: r.member.tier.symbol)
+                                 color: color, symbol: r.member.tier.symbol)
+                                .help("\(r.model.name)\(r.member.tier.isSpecialist ? " (forked specialist)" : (r.member.tier == .flagship ? " (flagship)" : " (distilled tier)"))\(r.model.released ? "" : " — unreleased")")
                         }
                     }
                 }

@@ -250,7 +250,10 @@ struct PowerSummary {
 enum Power {
     /// Grid power for datacenters gets dearer once AI strains the grids (none below a stress of 30, +40% at 100).
     /// Purchase agreements and on-site generation are the hedge.
-    static func gridMultiplier(_ s: GameState) -> Double { 1 + 0.4 * max(0, s.world.gridStress - 30) / 70 * AdvancedProjects.gridFactor(s) }   // grid programmes
+    static func gridMultiplier(_ s: GameState) -> Double {
+        let stress = clamp(s.world.gridStress.isFinite ? s.world.gridStress : 0, 0, 100)
+        return 1 + 0.4 * max(0, stress - 30) / 70 * max(0, AdvancedProjects.gridFactor(s))
+    }   // grid programmes
 
     /// Everything that cuts what your datacenters' power costs, multiplied — culture perks, alien materials,
     /// infrastructure agent teams, energy discoveries, cooling programmes — with a floor: a campus still pays for at
@@ -269,8 +272,9 @@ enum Power {
         let facilities = AdvancedProjects.facilityDraw(s)
         for site in s.sites {
             let ready = site.isReady(s.date)
+            let capKW = Economy.siteCapacityKW(site, s)
             if ready {
-                p.onlineKW += site.capacityKW
+                p.onlineKW += capKW
                 var chips = 0.0, draw = 0.0
                 for b in s.owned where b.siteID == site.id {
                     guard let a = HardwareCatalog.get(b.accelID) else { continue }
@@ -280,11 +284,11 @@ enum Power {
                 p.chipKW += chips
                 p.reservedKW += max(0, Economy.siteLoadKW(s, site.id) - chips - site.subleasedKW)
                 p.facilityMW += (draw * site.pue + (facilities[site.id] ?? 0)) / 1000
-                if site.kind == .colo { p.leasedKW += site.capacityKW } else if site.kind == .datacenter { p.ownedKW += site.capacityKW }
+                if site.kind == .colo { p.leasedKW += capKW } else if site.kind == .datacenter { p.ownedKW += capKW }
             } else if site.kind == .colo {
-                p.leasePendingKW += site.capacityKW
+                p.leasePendingKW += capKW
             } else {
-                p.buildingKW += site.capacityKW
+                p.buildingKW += capKW
             }
             p.subleasedKW += site.subleasedKW
             p.buildingKW += site.expanding + site.upgradeKW
@@ -327,8 +331,8 @@ enum Power {
     static func queueMonths(_ loc: Location, mw: Double, _ s: GameState) -> Double {
         let base = queueBase(loc.id)
         let era = interpolate([(2016, 0.35), (2020, 0.5), (2023, 0.8), (2025, 1.0), (2028, 1.1), (2031, 0.85), (2035, 0.6)], at: s.year)
-        let size = 0.8 + 0.4 * min(1, mw / max(1, loc.gridCap(s.year)))
-        let stress = 1 + s.world.gridStress / 150
+        let size = 0.8 + 0.4 * min(1, max(0, mw.isFinite ? mw : 0) / max(1, loc.gridCap(s.year)))
+        let stress = 1 + clamp(s.world.gridStress.isFinite ? s.world.gridStress : 0, 0, 100) / 150
         let rules = Policy.buildFactor(s, location: loc.id) * XenoScience.buildFactor(s)
         return max(3, base * era * size * stress * rules * Science.queueFactor(s))   // energy discoveries: flexible load connects sooner
     }
@@ -355,9 +359,14 @@ enum Power {
         let price = kind.priceMWh(s.year) * kind.localPriceFactor(loc.id)
         let months = leadMonths(kind, loc, mw: mw, s)
         if !kind.available(s) { return (upfront, price, months, "\(kind.rawValue) isn't available until \(Int(kind.availableFrom)).") }
-        if mw < 1 { return (upfront, price, months, "Contracts start at 1 MW.") }
+        if !mw.isFinite || mw < 1 { return (upfront, price, months, "Contracts start at 1 MW.") }
         if let locs = kind.locations, !locs.contains(locationID) { return (upfront, price, months, "\(kind.rawValue) isn't on offer in \(loc.name).") }
-        if kind.onSite && siteID == nil { return (upfront, price, months, "Pick the campus to build it on.") }
+        if kind.onSite {
+            guard let siteID else { return (upfront, price, months, "Pick the campus to build it on.") }
+            if let site = s.sites.first(where: { $0.id == siteID }), site.kind != .datacenter {
+                return (upfront, price, months, "Generation and grid upgrades go on campuses you own.")
+            }
+        }
         if mw > kind.maxMW(s, loc) + 0.01 { return (upfront, price, months, "The largest \(kind.rawValue.lowercased()) deal here is \(Fmt.watts(kind.maxMW(s, loc) * 1e6)).") }
         if kind == .nuclearRestart && mw > nuclearRestartLeftMW(s) + 0.01 {
             return (upfront, price, months, "Only \(Fmt.watts(nuclearRestartLeftMW(s) * 1e6)) of restartable reactors are left to contract.")
@@ -383,8 +392,12 @@ enum Power {
                 }
             }
             let place = c.siteID.flatMap { id in s.sites.first { $0.id == id }?.name } ?? c.location.name
-            Sim.news(&s, "\(c.kind.rawValue) online: \(Fmt.watts(c.mw * 1e6))",
-                     c.kind == .interconnect ? "\(place) can now draw \(Fmt.watts(c.mw * 1e6)) more from the grid." : "\(place) has \(Fmt.watts(c.mw * 1e6)) of new \(c.kind.green ? "clean " : "")power\(c.kind.suppliesEnergy ? " at \(Fmt.money(c.priceMWh))/MWh" : "").",
+            let body: String = switch c.kind {
+            case .interconnect: "\(place) can now draw \(Fmt.watts(c.mw * 1e6)) more from the grid."
+            case .battery: "\(place) now has \(Fmt.watts(c.mw * 1e6)) / \(Fmt.trim(c.mw * 4, 0)) MWh of four-hour battery storage to shave peaks and ride out grid emergencies."
+            default: "\(place) has \(Fmt.watts(c.mw * 1e6)) of new \(c.kind.green ? "clean " : "")power at \(Fmt.money(c.priceMWh))/MWh."
+            }
+            Sim.news(&s, "\(c.kind.rawValue) online: \(Fmt.watts(c.mw * 1e6))", body,
                      .company, image: c.kind.image, good: true)
         }
         let today = s.date
@@ -407,7 +420,7 @@ enum Power {
         var draw: [UUID: Double] = [:]
         for b in s.owned {
             guard let a = HardwareCatalog.get(b.accelID), let site = s.sites.first(where: { $0.id == b.siteID }), site.isReady(s.date),
-                  site.kind == .datacenter || site.kind == .colo else { continue }
+                  !site.stateFunded, site.kind == .datacenter || site.kind == .colo else { continue }
             draw[site.id, default: 0] += Economy.chipKW(a) * Double(b.count) * (0.3 + 0.65 * (util[a.id] ?? 0)) * site.pue
         }
         for (id, kw) in AdvancedProjects.facilityDraw(s) { draw[id, default: 0] += kw }   // 3.8: classified facilities
@@ -416,16 +429,16 @@ enum Power {
         // On-site generation.
         for c in live where c.siteID != nil {
             guard let sid = c.siteID, let site = s.sites.first(where: { $0.id == sid }) else { continue }
-            let used = min(draw[sid] ?? 0, c.mw * 1000)
-            draw[sid] = (draw[sid] ?? 0) - used
+            let used = min(max(0, draw[sid] ?? 0), c.mw * 1000)
+            draw[sid] = max(0, (draw[sid] ?? 0) - used)
             delta += used * 24 * (site.powerPrice * grid - c.priceMWh / 1000)
         }
         // Regional purchase agreements.
         for c in live where c.siteID == nil {
             var left = c.mw * 1000
             for site in s.sites where site.locationID == c.locationID && (draw[site.id] ?? 0) > 0 && left > 0 {
-                let used = min(left, draw[site.id] ?? 0)
-                draw[site.id] = (draw[site.id] ?? 0) - used
+                let used = min(left, max(0, draw[site.id] ?? 0))
+                draw[site.id] = max(0, (draw[site.id] ?? 0) - used)
                 left -= used
                 delta += used * 24 * (site.powerPrice * grid - c.priceMWh / 1000)
             }
@@ -449,7 +462,13 @@ enum Power {
     /// 3.9: what walking away from `c` costs today: a fee charged now, money already paid that is lost, and what comes back.
     static func cancelCost(_ c: PowerContract, _ s: GameState) -> (fee: Double, lost: Double, refund: Double) {
         if c.isOnline(s.date) {
-            return c.kind.onSite ? (0, 0, 0) : (c.mw * 1000 * 24 * 365 * c.priceMWh / 1000 * 0.25, 0, 0)
+            if c.kind.onSite { return (0, 0, 0) }
+            let yearFee = c.mw * 24 * 365 * c.priceMWh * 0.25
+            if let end = c.end {
+                let leftValue = max(0, Double(GameCalendar.daysBetween(s.date, end))) * c.mw * 24 * c.priceMWh
+                return (min(yearFee, leftValue), 0, 0)
+            }
+            return (yearFee, 0, 0)
         }
         guard c.capex > 0 else { return (0, 0, 0) }
         if c.kind == .interconnect { return (0, c.capex, 0) }   // queue deposits and network studies are forfeit
@@ -481,9 +500,11 @@ enum Power {
             kinds.contains(c.kind) && c.isOnline(s.date) && (c.kind.onSite ? c.siteID == site.id : c.locationID == site.locationID)
         }
         if held { return nil }
-        return kinds[0].onSite
-            ? "\(site.name) has no \(kinds[0].rawValue.lowercased()) running. Build them from Power → Sign a power deal; the site can switch once they're online."
-            : "No \(deal.rawValue) delivers in \(site.location.name) yet. Sign one from Power → Sign a power deal; the site can switch once it delivers."
+        if kinds[0].onSite {
+            let singular = kinds[0] == .fusion
+            return "\(site.name) has no \(kinds[0].rawValue.lowercased()) running. Build \(singular ? "it" : "them") from Power → Sign a power deal; the site can switch once \(singular ? "it's" : "they're") online."
+        }
+        return "No \(deal.rawValue) delivers in \(site.location.name) yet. Sign one from Power → Sign a power deal; the site can switch once it delivers."
     }
 
     // MARK: Advice
@@ -524,14 +545,16 @@ extension GameState {
         if let siteID, kind.onSite, let i = sites.firstIndex(where: { $0.id == siteID }) { sites[i].capex += q.upfront }
         if kind.green && mw >= 50 { brand = min(100, brand + (mw >= 1_000 ? 2 : 1)) }
         let where_ = siteID.flatMap { id in sites.first { $0.id == id }?.name } ?? LocationCatalog.byID[loc]?.name ?? loc
+        let storageNote = kind == .battery ? "\(Fmt.trim(mw * 4, 0)) MWh (4-hour storage). " : ""
         Sim.news(&self, "Signed: \(Fmt.watts(mw * 1e6)) \(kind.rawValue.lowercased())",
-                 "\(where_). \(q.upfront > 0 ? "\(Fmt.money(q.upfront)) up front. " : "")\(kind.suppliesEnergy ? "\(Fmt.money(q.priceMWh))/MWh. " : "")First power \(online.gameMonth).",
+                 "\(where_). \(storageNote)\(q.upfront > 0 ? "\(Fmt.money(q.upfront)) up front. " : "")\(kind.suppliesEnergy ? "\(Fmt.money(q.priceMWh))/MWh. " : "")First power \(online.gameMonth).",
                  .company, image: kind.image)
         return nil
     }
 
-    /// Walk away from a contract: a running purchase agreement costs a quarter of a year's value; a queue place forfeits
-    /// its deposit; a plant still being built loses what's been built, and the unbuilt equipment is resold at half price.
+    /// Walk away from a contract: a running purchase agreement costs a quarter of a year's value (or what's left on the
+    /// term, if less); a queue place forfeits its deposit; a plant still being built loses what's been built, and the
+    /// unbuilt equipment is resold at half price.
     mutating func cancelPower(_ id: UUID) -> String? {
         guard let i = powerContracts.firstIndex(where: { $0.id == id }) else { return "Not found." }
         let c = powerContracts[i]

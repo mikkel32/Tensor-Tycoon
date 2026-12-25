@@ -37,12 +37,12 @@ enum RLGymKind: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var blurb: String {
         switch self {
-        case .formalMath: "Lean proof checkers and Olympiad graders: zero hallucinated proofs, massive reasoning lift."
-        case .sweSandboxes: "Ephemeral Docker repos with live compilers and CI test suites for autonomous software engineering."
-        case .commerceArena: "Live browser, checkout and multi-tool enterprise arenas for long-horizon agent reliability."
-        case .cyberRange: "Isolated OS kernels, networks and exploit/patch verifiers: hardens code reliability and lab safety."
-        case .physicsSim: "GPU-accelerated manipulation and rigid-body worlds feeding vision-language-action policies."
-        case .bioSim: "In-silico folding, assay scorers and synthesis checkers accelerating scientific reasoning and R&D."
+        case .formalMath: "Lean proof checkers and Olympiad graders: zero hallucinated steps and sharp gains on hard maths."
+        case .sweSandboxes: "Ephemeral containerised repos with live compilers and CI suites for autonomous coding agents."
+        case .commerceArena: "Browser, checkout and multi-tool enterprise arenas that harden long-horizon agent reliability."
+        case .cyberRange: "Isolated OS kernels and exploit/patch verifiers that tighten code reliability and containment safety."
+        case .physicsSim: "GPU-accelerated rigid-body and manipulation worlds feeding vision-language-action policies."
+        case .bioSim: "In-silico folding, assay scorers and synthesis checkers built to accelerate scientific discovery."
         }
     }
 
@@ -125,12 +125,18 @@ enum RLGyms {
         return (era * 0.14 * kind.costWeight * pow(2.1, Double(lvl)) / 10_000).rounded() * 10_000
     }
 
+    /// Upkeep multiplier from RL efficiency traits (capped at 45% savings, matching `Traits.swift`).
+    static func upkeepFactor(_ s: GameState) -> Double {
+        let eff = s.traits.rlEfficiency.isFinite ? clamp(s.traits.rlEfficiency, -0.5, 0.45) : 0
+        return max(0.55, 1 - eff)
+    }
+
     /// Monthly compute & maintainer upkeep across all active RL gyms (0 when none built).
     static func monthlyUpkeep(_ s: GameState) -> Double {
         let total = s.rlGyms.totalLevels
         guard total > 0 else { return 0 }
         let perLevel = interpolate([(2016, 18_000), (2020, 45_000), (2024, 160_000), (2026, 350_000), (2030, 1_100_000)], at: s.year)
-        return Double(total) * perLevel
+        return Double(total) * perLevel * upkeepFactor(s)
     }
 
     /// Why `kind` cannot be upgraded right now, or nil if buildable.
@@ -141,7 +147,7 @@ enum RLGyms {
             return next == 1 ? "Open your RL Lab (level 1) first." : "Requires RL Lab level \(next)."
         }
         if let cost = upgradeCost(kind, s), s.cash < cost {
-            return "Needs \(Fmt.money(cost)); you have \(Fmt.money(s.cash))."
+            return "Needs \(Fmt.money(cost)) (\(Fmt.money(cost - max(0, s.cash))) short)."
         }
         return nil
     }
@@ -194,8 +200,10 @@ extension GameState {
         if rlGyms.builtCount >= 3 || next >= RLGyms.maxLevel {
             Achievements.unlock(&self, "gym_builder")
         }
+        let upkeep = RLGyms.monthlyUpkeep(self)
+        let saved = RLGyms.upkeepFactor(self) < 0.999 ? " (RL efficiency discount applied)" : ""
         Sim.news(&self, "\(kind.title) \(next == 1 ? "online" : "upgraded to level \(next)")",
-                 "Verifiable RL environment built for \(Fmt.money(cost)): " + RLGyms.effectLines(kind, level: next).joined(separator: " · ") + ".",
+                 "Built for \(Fmt.money(cost)): " + RLGyms.effectLines(kind, level: next).joined(separator: " · ") + ". Total gym upkeep: \(Fmt.money(upkeep))/mo\(saved).",
                  .research, image: "wafer_closeup", good: true)
         return nil
     }

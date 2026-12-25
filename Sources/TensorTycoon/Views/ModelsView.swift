@@ -20,20 +20,28 @@ struct ModelsView: View {
         let totalCap = liveModels.reduce(0.0) { $0 + $1.capacityTokensDay }
         let totalDem = liveModels.reduce(0.0) { $0 + $1.demandTokensDay }
         let anyOverCap = liveModels.contains { $0.capacityTokensDay > 0 && $0.demandTokensDay > $0.capacityTokensDay }
-        let blendedMargin = totalRevDay > 0 ? (totalRevDay - totalCostDay) / totalRevDay : 0
-        let totalLoad = totalCap > 0 ? totalDem / totalCap : 0
+        let retiredCount = s.models.filter(\.retired).count
+        let blendedMargin = totalRevDay > 0 && totalCostDay.isFinite ? (totalRevDay - totalCostDay) / totalRevDay : 0
+        let totalLoad = totalCap > 0 && totalDem.isFinite ? totalDem / totalCap : 0
+        let loadDetail = totalCap == 0 ? "No serving chips deployed" : (anyOverCap ? "At least one model over 100%" : "Demand vs capacity")
+        let marginDetail = totalRevDay <= 0 ? "No API revenue yet" : (blendedMargin < 0 ? "Operating at a loss" : "Across live deployments")
         Page(title: "Models & Serving", subtitle: "Release models, give them accelerators, set prices. Tokens/sec comes from memory bandwidth; capacity from FLOPS.", screen: .models) {
             ScreenHint(.models)
             if !liveModels.isEmpty {
                 KPIRow(minWidth: 180) {
-                    StatTile(title: "API revenue / day", value: Fmt.money(totalRevDay), detail: "\(liveModels.count) live model\(liveModels.count == 1 ? "" : "s")", symbol: "dollarsign.circle.fill", tint: .green)
+                    StatTile(title: "API revenue / day", value: Fmt.money(totalRevDay), detail: Fmt.plural(liveModels.count, "live model"), symbol: "dollarsign.circle.fill", tint: .green)
+                        .help("Combined daily API revenue across all released, non-retired models")
                     StatTile(title: "Serving cost / day", value: Fmt.money(totalCostDay), detail: "Amortised hardware + power", symbol: "bolt.fill", tint: .orange)
-                    StatTile(title: "Blended margin", value: totalRevDay > 0 ? Fmt.pct(blendedMargin, decimals: 0) : "—", detail: "Across live deployments", symbol: "percent", tint: blendedMargin >= 0.3 ? .teal : .orange)
-                    StatTile(title: "Total load", value: totalCap > 0 ? Fmt.pct(min(totalLoad, 9.99), decimals: 0) : "—", detail: anyOverCap ? "At least one model over 100%" : "Demand vs capacity", symbol: "gauge.medium", tint: anyOverCap ? .red : .blue)
+                        .help("Daily amortised cost and power for all chips deployed to live models")
+                    StatTile(title: "Blended margin", value: totalRevDay > 0 && blendedMargin.isFinite ? Fmt.pct(blendedMargin, decimals: 0) : "—", detail: marginDetail, symbol: "percent", tint: blendedMargin >= 0.3 ? .teal : (blendedMargin >= 0 ? .orange : .red))
+                        .help("(API revenue − serving cost) ÷ API revenue across live models")
+                    StatTile(title: "Total load", value: totalCap > 0 && totalLoad.isFinite ? Fmt.pct(min(totalLoad, 9.99), decimals: 0) : "—", detail: loadDetail, symbol: "gauge.medium", tint: anyOverCap ? .red : .blue)
+                        .help("Aggregate demand divided by aggregate serving capacity")
                 }
             }
             HStack {
-                Toggle("Show retired", isOn: $showRetired).toggleStyle(.switch)
+                Toggle(retiredCount > 0 ? "Show retired (\(Fmt.int(retiredCount)))" : "Show retired", isOn: $showRetired).toggleStyle(.switch)
+                    .help("Show or hide retired models so you can inspect or bring them back")
                 Spacer()
                 if !liveModels.isEmpty {
                     Button("Optimize all serving", systemImage: "bolt.horizontal.circle") {
@@ -41,6 +49,7 @@ struct ModelsView: View {
                         store.show("Applied KV quant, prefix cache, drafts & disaggregation where unlocked")
                     }
                     .controlSize(.small)
+                    .help("Automatically enable KV quantisation, prefix caching, speculative drafts and disaggregation wherever unlocked")
                     if anyOverCap {
                         Button("Auto-balance chips", systemImage: "arrow.triangle.2.circlepath") {
                             store.mutate { Operations.autoscale(&$0, $0.bonuses, precision: 1.0) }
@@ -49,14 +58,22 @@ struct ModelsView: View {
                         .controlSize(.small)
                         .buttonStyle(.borderedProminent)
                         .tint(.orange)
+                        .help("Shift serving replicas toward models running above 100% utilisation")
                     }
                 }
                 Button("Train a new model", systemImage: "flask.fill") { store.open(.lab) }
+                    .help("Open the Model Lab to design and launch a new training run")
             }
             if models.isEmpty {
                 Card {
-                    EmptyStateView(symbol: "cube.box", title: "No models yet", message: "Finished training runs show up here, ready to release and serve.",
-                                   actionTitle: "Open Model Lab") { store.open(.lab) }
+                    if retiredCount > 0 && !showRetired {
+                        EmptyStateView(symbol: "archivebox", title: "All models are retired",
+                                       message: "\(Fmt.plural(retiredCount, "retired model")) \(retiredCount == 1 ? "is" : "are") hidden. Turn on Show retired to inspect or restore \(retiredCount == 1 ? "it" : "them").",
+                                       actionTitle: "Show retired") { showRetired = true }
+                    } else {
+                        EmptyStateView(symbol: "cube.box", title: "No models yet", message: "Finished training runs show up here, ready to release and serve.",
+                                       actionTitle: "Open Model Lab") { store.open(.lab) }
+                    }
                 }
             }
             LazyVStack(spacing: Theme.gap) {
@@ -90,18 +107,43 @@ private struct ModelCard: View {
         Card {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Text(m.name).font(.title2.weight(.bold))
-                        if m.retired { Pill(text: "Retired", color: .secondary) }
-                        else if m.released { Pill(text: "Released", color: .green, symbol: "checkmark") }
-                        else { Pill(text: "Unreleased", color: .orange) }
-                        if m.openWeights { Pill(text: "Open weights", color: .blue, symbol: "lock.open") }
-                        if m.reasoning { Pill(text: "Reasoning", color: .pink) }
+                    Text(m.name).font(.title2.weight(.bold))
+                    BadgeFlowLayout(spacing: 6) {
+                        if m.retired {
+                            Pill(text: "Retired", color: .secondary)
+                                .help("Retired from serving and products. Restore anytime with Bring back.")
+                        } else if m.released {
+                            Pill(text: "Released", color: .green, symbol: "checkmark")
+                                .help("Live and available for API, products and contracts.")
+                        } else {
+                            Pill(text: "Unreleased", color: .orange)
+                                .help("Private checkpoint — release it to earn API revenue, brand and contest eligibility.")
+                        }
+                        if m.openWeights {
+                            Pill(text: "Open weights", color: .blue, symbol: "lock.open")
+                                .help("Open weights build developer goodwill and adoption, though rivals can serve them too.")
+                        }
+                        if m.released && !m.retired {
+                            if m.design.paramsB <= 16.0 {
+                                Pill(text: "Indie ≤16B", color: .mint, symbol: "trophy")
+                                    .help("Eligible for the Indie & Efficiency Track (≤16B parameters). Garage & Startup labs can enter any released model; larger labs qualify with ≤16B params or ≤32 H100e training compute.")
+                            } else if Progression.isSmallLab(s) {
+                                Pill(text: "Indie-eligible", color: .mint, symbol: "trophy")
+                                    .help("Eligible for the Indie & Efficiency Track while you're a Garage or Startup lab (larger labs must stay ≤16B params or ≤32 H100e compute).")
+                            } else if Contests.modelTrainingH100e(m) <= 32.0 {
+                                Pill(text: "Indie ≤32 H100e", color: .mint, symbol: "trophy")
+                                    .help("Eligible for the Indie & Efficiency Track via lean training compute (≤32 H100e).")
+                            }
+                        }
+                        if m.reasoning { Pill(text: "Reasoning", color: .pink).help("Uses test-time thinking tokens; tunable via Reasoning effort below.") }
                         if s.chatModelID == m.id { Pill(text: "Powers chat app", color: .purple, symbol: "bubble.left.fill") }
                         if m.design.mode == .finetune { Pill(text: "Fine-tune", color: .secondary) }
-                        if m.preview { Pill(text: "Preview checkpoint", color: .yellow, symbol: "arrow.triangle.branch") }
+                        if m.preview {
+                            Pill(text: "Preview checkpoint", color: .yellow, symbol: "arrow.triangle.branch")
+                                .help("Forked mid-run before full post-training completed.")
+                        }
                         if m.rsiGeneration > 0 { Pill(text: "Self-improved g\(m.rsiGeneration)", color: .purple, symbol: "arrow.triangle.2.circlepath") }
-                        if m.efficiencyBoost > 0.05 { Pill(text: "+\(Int(m.efficiencyBoost * 100))% serving efficiency", color: .teal) }
+                        if m.efficiencyBoost > 0.05 { Pill(text: "+\(Int((m.efficiencyBoost * 100).rounded()))% serving efficiency", color: .teal) }
                         if s.agentModelID == m.id { Pill(text: "Powers agent product", color: .indigo, symbol: "figure.walk.motion") }
                         if let f = Families.family(of: m.id, s), let t = f.tier(of: m.id) { Pill(text: "\(f.name) \(t.label)", color: .teal, symbol: t.symbol) }
                         if m.kvQuant != .fp16 { Pill(text: m.kvQuant.short, color: .cyan, symbol: "memorychip.fill") }
@@ -118,9 +160,10 @@ private struct ModelCard: View {
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 0) {
+                    let cap = BenchmarkCatalog.capability(p)
                     Text(Fmt.score(entry?.index ?? BenchmarkCatalog.index(p, set: d.indexSet))).font(TypeRamp.bannerMetric)
-                    Text("Index · #\(rank) lab worldwide").font(.caption).foregroundStyle(.secondary)
-                    Text("Capability \(Int(BenchmarkCatalog.capability(p).rounded())) (GPT-4 = 100)").font(.caption).foregroundStyle(.secondary)
+                    Text("Index · #\(rank) worldwide").font(.caption).foregroundStyle(.secondary)
+                    Text("Capability \(cap.isFinite ? Fmt.int(Int(cap.rounded())) : "—") (GPT-4 = 100)").font(.caption).foregroundStyle(.secondary)
                     Text("Task horizon \(BenchmarkCatalog.formatHorizon(BenchmarkCatalog.taskHorizonMinutes(p)))").font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -183,12 +226,18 @@ private struct ModelCard: View {
                     store.show("\(m.name) now powers \(s.companyName) Chat")
                 }
                 .disabled(s.chatModelID == m.id || !m.design.instruct || testingEnd != nil)
+                .help(s.chatModelID == m.id ? "Already powering your chat app."
+                      : (!m.design.instruct ? "Requires instruction tuning (SFT) to power a chat app."
+                      : (testingEnd != nil ? "Locked with trusted testers until \(testingEnd!.gameShort)." : "Switch \(s.companyName) Chat onto \(m.name).")))
                 Button(s.agentModelID == m.id ? "Powering your agent product" : "Use for agent product") {
                     store.mutate { $0.agentModelID = m.id }
                     store.show("\(m.name) now powers \(s.companyName) Agent")
                 }
                 .disabled(s.agentModelID == m.id || !m.design.toolUse || !store.derived.bonuses.has(.toolUse) || testingEnd != nil)
-                .help("Coding & computer-use agent seats. Needs a tool-use model.")
+                .help(s.agentModelID == m.id ? "Already powering your agent product."
+                      : (!store.derived.bonuses.has(.toolUse) ? "Research Tool Use to unlock the agent product."
+                      : (!m.design.toolUse ? "Needs a model trained with tool use (function calling)."
+                      : (testingEnd != nil ? "Locked with trusted testers until \(testingEnd!.gameShort)." : "Coding & computer-use agent seats powered by \(m.name)."))))
                 if let end = testingEnd {
                     Text("With trusted testers until \(end.gameShort). Chat, agents and contracts move onto it then, if it's the better model.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -196,6 +245,7 @@ private struct ModelCard: View {
                 if !m.design.instruct { Text("Base models (no instruction tuning) can't power a chat app.").font(.caption).foregroundStyle(.secondary) }
                 if !m.openWeights {
                     Button("Open-source the weights") { store.act("Weights released") { $0.release(m.id, api: m.api, openWeights: true) } }
+                        .help("Publish weights openly for developer goodwill and adoption — rivals can serve them too (irreversible)")
                 }
             }
             evaluationRow(m, s)   // 3.4: dangerous-capability evaluations
@@ -309,7 +359,7 @@ private struct ModelCard: View {
                 if !options.isEmpty {
                     // 3.9: one copy of the model needs `k` chips of a type; a pool with fewer can't serve it at all, so say
                     // so up front instead of asking for a full replica and failing with "only N chips available".
-                    let perReplica = { (p: ComputePool) in Physics.chipsPerReplica(m, accel: p.accel, precision: m.servingPrecision, bonuses: b) }
+                    let perReplica = { (p: ComputePool) in max(1, Physics.chipsPerReplica(m, accel: p.accel, precision: m.servingPrecision, bonuses: b)) }
                     let chosen = options.first { $0.accel.id == addAccel }
                     HStack {
                         Picker("Add accelerators", selection: $addAccel) {
@@ -317,7 +367,7 @@ private struct ModelCard: View {
                             ForEach(options) { p in
                                 let k = perReplica(p), avail = p.free + (leases[p.accel.id] ?? 0)
                                 let lease = (leases[p.accel.id] ?? 0) > 0 ? " incl. \(Fmt.int(leases[p.accel.id] ?? 0)) leased out" : ""
-                                Text(avail >= k ? "\(p.accel.name) (\(Fmt.int(p.free)) free\(lease), \(avail / k) replica\(avail / k == 1 ? "" : "s"))"
+                                Text(avail >= k ? "\(p.accel.name) (\(Fmt.int(p.free)) free\(lease), \(Fmt.plural(avail / k, "replica")))"
                                                 : "\(p.accel.name) (\(Fmt.int(avail)) available — one replica needs \(k))").tag(p.accel.id)
                             }
                         }
@@ -326,10 +376,15 @@ private struct ModelCard: View {
                             // Whole replicas from free chips; recall leased chips only when that is the only way to one replica.
                             let k = perReplica(p)
                             let n = max(p.free / k * k, k)
-                            store.act("Deployed \(Fmt.int(n)) chips") { $0.deploy(m.id, accelID: p.accel.id, chips: n) }
+                            store.act("Deployed \(Fmt.plural(n, "chip"))") { $0.deploy(m.id, accelID: p.accel.id, chips: n) }
                             addAccel = ""
                         }
                         .disabled(chosen.map { $0.free + (leases[$0.accel.id] ?? 0) < perReplica($0) } ?? true)
+                        .help(chosen.map {
+                            let k = perReplica($0)
+                            let avail = $0.free + (leases[$0.accel.id] ?? 0)
+                            return avail < k ? "Need at least \(Fmt.plural(k, "chip")) for one replica of \(m.name)" : "Deploy whole replicas of \(m.name) onto \($0.accel.name)"
+                        } ?? "Choose hardware first")
                     }
                     if let p = chosen, p.free + (leases[p.accel.id] ?? 0) < perReplica(p) {
                         Text("\(m.name) needs \(perReplica(p)) \(p.accel.name) chips for one copy of itself at \(m.servingPrecision.short); you have \(p.free + (leases[p.accel.id] ?? 0)) free or leased out. Free more, serve at a lower precision, or pick other chips.")
@@ -347,20 +402,20 @@ private struct ModelCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Live metrics").font(.headline)
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 10) {
-                    Metric(label: "Tokens/sec per user", value: m.tps > 0 ? "\(Int(m.tps))" : "—", symbol: "speedometer")
+                    Metric(label: "Tokens/sec per user", value: m.tps > 0 && m.tps.isFinite ? "\(Int(m.tps.rounded()))" : "—", symbol: "speedometer")
                     Metric(label: "Capacity / day", value: Fmt.count(m.capacityTokensDay), symbol: "square.stack.3d.up")
                     Metric(label: "Demand / day", value: Fmt.count(m.demandTokensDay), symbol: "person.3")
-                    Metric(label: m.reasoning ? "Serving cost / 1M sold" : "Serving cost / 1M", value: costPerM > 0 ? Fmt.price(costPerM) : "—", symbol: "bolt")
+                    Metric(label: m.reasoning ? "Serving cost / 1M sold" : "Serving cost / 1M", value: costPerM > 0 && costPerM.isFinite ? Fmt.price(costPerM) : "—", symbol: "bolt")
                     Metric(label: "API revenue / day", value: Fmt.money(m.revenueDay), symbol: "dollarsign")
-                    Metric(label: "Gross margin", value: m.revenueDay > 0 ? Fmt.pct((m.revenueDay - dailyCost) / m.revenueDay, decimals: 0) : "—", symbol: "percent")
+                    Metric(label: "Gross margin", value: m.revenueDay > 0 && dailyCost.isFinite ? Fmt.pct((m.revenueDay - dailyCost) / m.revenueDay, decimals: 0) : "—", symbol: "percent")
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
                         Text("Utilisation").font(.caption)
                         Spacer()
-                        Text(Fmt.pct(min(load, 9.99), decimals: 0)).font(.caption.monospacedDigit()).foregroundStyle(load > 1 ? .red : .secondary)
+                        Text(load.isFinite ? Fmt.pct(min(load, 9.99), decimals: 0) : "—").font(.caption.monospacedDigit()).foregroundStyle(load > 1 ? Color.red : Color.secondary)
                     }
-                    Meter(value: min(load, 1), tint: load > 1 ? .red : (load > 0.85 ? .orange : .green))
+                    Meter(value: load.isFinite ? min(load, 1) : 0, tint: load > 1 ? .red : (load > 0.85 ? .orange : .green))
                     if load > 1 { Text("Over capacity: requests are failing and users are churning. Add chips!").font(.caption).foregroundStyle(.red) }
                 }
                 // 3.8: which kinds of API work it wins.
@@ -384,6 +439,7 @@ private struct ModelCard: View {
                             .disabled(m.autoPrice)
                         Button("Set") { applyPrice(m) }
                             .disabled(m.autoPrice)
+                            .help(m.autoPrice ? "Turn off auto-price to set a manual API price." : "Apply the entered API price ($ per 1M tokens)")
                     }
                     if m.autoPrice {
                         Text("Auto-price sets this every day. Turn it off to type a price.").font(.caption).foregroundStyle(.secondary)
@@ -391,7 +447,9 @@ private struct ModelCard: View {
                     HStack(spacing: 12) {
                         Text("Going rate \(Fmt.price(Treasury.marketPrice(m, s))) · serving cost \(Fmt.price(Economy.servingCostPerM(m, s)))").font(.caption).foregroundStyle(.secondary)
                         Button("Match market") { priceText = String(format: "%.3f", ref); applyPrice(m) }.buttonStyle(.link).font(.caption)
+                            .help("Set the API price to the current going rate and disable auto-price")
                         Button("Undercut 30%") { priceText = String(format: "%.3f", ref * 0.7); applyPrice(m) }.buttonStyle(.link).font(.caption)
+                            .help("Price 30% below the going rate (held at serving cost floor) and disable auto-price")
                     }
                 }
             }
@@ -474,7 +532,8 @@ private struct ModelCard: View {
                             .font(.caption2).foregroundStyle(.tertiary)
                     } else if let draft = Physics.activeDraft(for: m, in: s, bonuses: b) {
                         let st = Physics.speculativeStats(main: m, draft: draft, bonuses: b)
-                        Text("Drafting with \(draft.name): \(Int((st.acceptance * 100).rounded()))% token acceptance → ×\(Fmt.trim(st.tpsMult, 2)) per-user tok/s (\(Fmt.pct(1 - st.capMult, decimals: 0)) draft FLOP overhead).")
+                        let capEffect = st.capMult < 1 ? "\(Fmt.pct(1 - st.capMult, decimals: 0)) draft FLOP overhead" : "+\(Fmt.pct(st.capMult - 1, decimals: 0)) net capacity"
+                        Text("Drafting with \(draft.name): \(Int((st.acceptance * 100).rounded()))% token acceptance → ×\(Fmt.trim(st.tpsMult, 2)) per-user tok/s (\(capEffect)).")
                             .font(.caption2).foregroundStyle(.orange)
                     }
                 }
@@ -499,8 +558,9 @@ private struct ModelCard: View {
     }
 
     private func applyPrice(_ m: AIModel) {
-        guard let v = Double(priceText.replacingOccurrences(of: "$", with: "")), v > 0 else {
-            store.show("Type a price above $0, in dollars per 1M tokens.", error: true)
+        let cleaned = priceText.replacingOccurrences(of: "$", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let v = Double(cleaned), v.isFinite, v > 0 else {
+            store.show("Type a finite price above $0, in dollars per 1M tokens.", error: true)
             priceText = String(format: "%.3f", m.apiPrice)
             return
         }
@@ -528,9 +588,10 @@ private struct ModelCard: View {
         let parts = allowed.map { p -> String in
             var t = m
             t.servingPrecision = p
-            let k = Physics.chipsPerReplica(t, accel: a, precision: p, bonuses: b)
+            let k = max(1, Physics.chipsPerReplica(t, accel: a, precision: p, bonuses: b))
             let cap = deps.reduce(0.0) { $0 + Physics.capacity(t, deployment: $1, bonuses: b) }
-            return "\(p.short) \(Fmt.int(k)) per replica, \(Int(Physics.tps(t, accel: a, precision: p, bonuses: b))) tok/s, \(Fmt.count(cap)) tokens/day"
+            let tps = Physics.tps(t, accel: a, precision: p, bonuses: b)
+            return "\(p.short) \(Fmt.int(k)) per replica, \(tps.isFinite ? "\(Int(tps.rounded()))" : "—") tok/s, \(Fmt.count(cap)) tokens/day"
         }
         var text = (m.deployments.isEmpty ? "One replica on \(a.name): " : "On its servers (\(a.name)): ") + parts.joined(separator: " · ") + ". "
         text += "Lower precision halves the chips per replica, but serves more tokens only on chips with 8-bit or 4-bit units."
@@ -553,7 +614,7 @@ private struct DeploymentRow: View {
 
     var body: some View {
         let b = store.derived.bonuses
-        let k = Physics.chipsPerReplica(model, accel: accel, precision: model.servingPrecision, bonuses: b)
+        let k = max(1, Physics.chipsPerReplica(model, accel: accel, precision: model.servingPrecision, bonuses: b))
         let tps = Physics.tps(model, accel: accel, precision: model.servingPrecision, bonuses: b)
         let cap = Physics.capacity(model, deployment: dep, bonuses: b)
         let free = store.derived.free(accel.id), leased = state.leases[accel.id] ?? 0
@@ -563,24 +624,26 @@ private struct DeploymentRow: View {
                 Photo(key: accel.image, size: .icon).frame(width: 46, height: 32).clipShape(.rect(cornerRadius: 6)).acceleratorPhotoLabel(accel)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("\(Fmt.int(dep.chips))× \(accel.name)").font(.callout.weight(.semibold))
-                    Text("\(k) chip\(k == 1 ? "" : "s") per replica · \(dep.chips / k) replicas · \(Int(tps)) tok/s · \(Fmt.count(cap))/day")
+                    Text("\(Fmt.plural(k, "chip")) per replica · \(Fmt.plural(dep.chips / k, "replica")) · \(tps.isFinite ? "\(Int(tps.rounded()))" : "—") tok/s · \(Fmt.count(cap))/day")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
             }
             HStack {
                 QuantityPicker(value: $replicas, range: 0...maxReplicas, presets: [1, 4, 16, 64])
-                Text("replicas = \(Fmt.int(replicas * k)) chips").font(.caption).foregroundStyle(.secondary)
+                Text("\(replicas == 1 ? "replica" : "replicas") = \(Fmt.plural(replicas * k, "chip"))").font(.caption).foregroundStyle(.secondary)
                 Button("Apply") {
                     if replicas == 0 && goesDark { confirmStop = true } else { apply(replicas * k) }
                 }
                 .disabled(replicas * k == dep.chips)
+                .help(replicas * k == dep.chips ? "Change the replica count to apply"
+                      : (replicas == 0 ? "Remove these \(accel.name) servers from \(model.name)" : "Resize to \(Fmt.plural(replicas * k, "chip"))"))
             }
             if dep.chips % k != 0 {
-                Text("\(dep.chips % k) idle (need multiples of \(k)): Apply hands them back").font(.caption).foregroundStyle(.orange)
+                Text("\(Fmt.plural(dep.chips % k, "chip")) idle (need multiples of \(k)): Apply hands \(dep.chips % k == 1 ? "it" : "them") back").font(.caption).foregroundStyle(.orange)
             }
             if replicas * k > dep.chips + free {
-                Text("Takes \(Fmt.int(replicas * k - dep.chips - free)) chips back off lease.").font(.caption).foregroundStyle(.secondary)
+                Text("Takes \(Fmt.plural(replicas * k - dep.chips - free, "chip")) back off lease.").font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(10)
@@ -614,6 +677,7 @@ private struct DeploymentRow: View {
         if state.agentModelID == model.id { what.append("agents") }
         if state.deals.contains(where: { $0.active && $0.modelID == model.id && $0.tokensPerDay > 0 }) { what.append("its enterprise contracts") }
         if model.api { what.append("API sales") }
+        if what.isEmpty { return "\(model.name) has no other servers. You can deploy chips again anytime." }
         return "\(model.name) has no other servers. \(what.joined(separator: ", ").capitalizedFirst) stop, and that revenue falls to $0 until you deploy chips again."
     }
 }
@@ -643,7 +707,7 @@ struct BenchmarkBars: View {
             }
             HStack(spacing: 8) {
                 Text("LMArena Elo").font(.caption).frame(width: 160, alignment: .leading)
-                Text(verbatim: "\(Int(arena))").font(.caption.monospacedDigit().weight(.semibold))
+                Text(verbatim: arena.isFinite ? "\(Int(arena.rounded()))" : "—").font(.caption.monospacedDigit().weight(.semibold))
             }
         }
     }
@@ -653,11 +717,55 @@ struct BenchmarkBars: View {
         return HStack(spacing: 8) {
             Image(systemName: b.kind.symbol).font(.caption2).foregroundStyle(color(b.kind)).frame(width: 14)
             Text(b.name).font(.caption).frame(width: 140, alignment: .leading).lineLimit(1)
-            Meter(value: v / 100, tint: color(b.kind), height: 8)
+            Meter(value: v.isFinite ? v / 100 : 0, tint: color(b.kind), height: 8)
             Text(Fmt.score(v)).font(.caption.monospacedDigit()).frame(width: 38, alignment: .trailing)
         }
         .help(b.about)
     }
 
     private func color(_ k: BenchKind) -> Color { k.color }
+}
+
+/// Lightweight wrapping row for model status badges without GeometryReader.
+private struct BadgeFlowLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rawW = proposal.width ?? .infinity
+        let maxW = rawW.isFinite ? max(0, rawW) : .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowH: CGFloat = 0
+        var widest: CGFloat = 0
+        for sub in subviews {
+            let s = sub.sizeThatFits(.unspecified)
+            if x > 0 && x + s.width > maxW {
+                widest = max(widest, x - spacing)
+                x = 0
+                y += rowH + spacing
+                rowH = 0
+            }
+            x += s.width + spacing
+            rowH = max(rowH, s.height)
+        }
+        widest = max(widest, max(0, x - spacing))
+        return CGSize(width: maxW.isFinite ? maxW : widest, height: y + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowH: CGFloat = 0
+        for sub in subviews {
+            let s = sub.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + s.width > bounds.maxX {
+                x = bounds.minX
+                y += rowH + spacing
+                rowH = 0
+            }
+            sub.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
+            x += s.width + spacing
+            rowH = max(rowH, s.height)
+        }
+    }
 }

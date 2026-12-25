@@ -48,6 +48,10 @@ enum EraGuide {
         if !chips.isEmpty {
             world.append("The best accelerators you can get: " + chips.map(\.name).joined(separator: " and ") + ".")
         }
+        let agilityPct = Int(((Sim.smallLabAgility(s) - 1) * 100).rounded())
+        let creditsNote = s.cloudCredits > 0 ? " and \(Fmt.money(s.cloudCredits)) in cloud credits" : ""
+        let agilityNote = agilityPct > 0 ? " — granting +\(agilityPct)% Small-Lab Agility RP (tapers to 1× at 30 staff)" : ""
+        world.append("You start with \(s.employees.count) staff\(creditsNote)\(agilityNote).")
         // 3.5: the time traveller's notes see twice as far ahead.
         let foresight = s.kit.contains("time_traveller")
         let soon = EventCatalog.historical.filter { $0.date > s.date && $0.date < GameCalendar.addMonths(s.date, foresight ? 48 : 24) }
@@ -63,13 +67,13 @@ enum EraGuide {
     static func plan(_ era: String) -> String {
         switch era {
         case "2017":
-            "The market is tiny and investors don't believe in language models yet, so money is your constraint. Research the Transformer first, train small models on rented GPUs, and raise once you have a model that beats the incumbents. Keep burn low until the scaling era opens the market."
+            "You start lean with 2 staff, 4× P40s and $100K in cloud credits — enough for a strong +35% Small-Lab Agility research edge. Research the Transformer first, train nimble models on rented GPUs, enter Indie & Efficiency contests and use the Lean/Specialist path to leave the garage before chasing hyperscale burn. Upgrade the garage circuit from 4 kW to 16 kW ($45K) once cash allows."
         case "2020":
-            "A 175B-parameter model is about to show what scale does, and an API business is about to exist. Get a large model out on rented A100s before the market wakes up, and raise while rates are near zero."
+            "A 175B-parameter model is about to show what scale does, and an API business is about to exist. Your 2-person founding team starts with $150K in cloud credits, 4× Titan Vs and full Small-Lab Agility. Get a model out on rented A100s, prepare for LoRA boutique adaptation in 2021, and use Indie contests or the Lean/Specialist path to graduate while VC rates are near zero."
         case "2022":
-            "A chatbot launches on 30 November and reaches 100M users in two months. Have an instruction-tuned chat model out before then and you can ride the consumer boom instead of chasing it. H100s ship in volume next year."
+            "A chatbot launches on 30 November and reaches 100M users in two months. You open with 3 staff (2 researchers + ML engineer), 4× RTX 3090s and $250K in cloud credits. Research LoRA to build sharp boutique specialists, ship an instruction-tuned chat model ahead of the boom, and race Indie & Efficiency contests before H100s arrive in volume next year."
         default:
-            "Labs measure clusters in gigawatts and the top three spend more than whole countries. Pick a niche you can win (agents, enterprise, open weights, a specialist) or raise big and build a campus. Rival Watch shows who is about to ship what."
+            "Late 2026: Muon², TurboQuant, FlashAttention-4 and heterogeneous prefill/decode disaggregation dominate — alongside Vera Rubin VR200/CPX, Groq 3 LPU racks, AMD MI450 Helios and Etched Sohu. You open with 4 staff (3 researchers + ML engineer), 4× RTX 5090s and $500K in cloud credits, carrying +35% Small-Lab Agility. Lean/Specialist progression paths let you graduate via domain ranks, accepted papers or Indie & Efficiency wins — and LoRA boutique specialists punch far above their parameter count. Upgrade the garage to 16 kW ($45K) when comfortable, or raise big and build a campus."
         }
     }
 
@@ -78,11 +82,11 @@ enum EraGuide {
         if s.isPublicProgram { return publicSteps(s) }
         let y = s.year
         var out: [Step] = [
-            Step(title: "Queue research", detail: "The research director keeps it full; pick a focus.",
+            Step(title: "Queue research", detail: "The research director keeps it full; hit Category Mastery tiers and run Paper Sprints when cash is healthy.",
                  screen: .research, done: !s.researchQueue.isEmpty || s.researched.count > 15, key: "research"),
-            Step(title: "Train your first model", detail: "Design it in the Model Lab; the forecast tells you what you'll get.",
+            Step(title: "Train your first model", detail: "Design a base run or a LoRA boutique fine-tune in the Model Lab; completed runs also feed bonus RP into research.",
                  screen: .lab, done: !s.runs.isEmpty, key: "train"),
-            Step(title: "Ship an API", detail: "Release a model, give it servers and an API price. Turn on the capacity delegate to keep it served.",
+            Step(title: "Ship an API", detail: "Release a model, give it servers and an API price. The capacity delegate keeps it served.",
                  screen: .models, done: s.models.contains { $0.released && !$0.deployments.isEmpty }, key: "ship"),
         ]
         // A chat app only pays once people chat with AI (late 2022, or whenever you trigger it).
@@ -90,13 +94,13 @@ enum EraGuide {
             out.append(Step(title: "Launch a chat app", detail: "Pick the model that powers your consumer product.",
                             screen: .market, done: s.chatModelID != nil, key: "chat"))
         }
-        out.append(Step(title: "Hire your team", detail: "Researchers speed up research; infra engineers keep big clusters alive.",
+        out.append(Step(title: "Grow your team", detail: "Stay lean early to keep the Small-Lab Agility RP boost (strongest at ≤4 staff, tapering to 1× at 30); add specialists as runs scale.",
                         screen: .team, done: s.employees.count >= 5, key: "hire"))
-        out.append(Step(title: "Scale compute", detail: y < 2021 ? "Rent GPUs by the month; buy only when you're sure." : "Rent cloud capacity now; plan a datacenter for later.",
+        out.append(Step(title: "Scale compute", detail: y < 2021 ? "Upgrade your garage circuit to 16 kW ($45K) or rent GPUs by the month before buying." : "Upgrade your garage to 16 kW ($45K), rent cloud capacity with your credits, and plan a datacenter later.",
                         screen: .hardware, done: Economy.totalChips(s) > 64, key: "compute"))
-        out.append(Step(title: "Hand off the chores", detail: "Delegates run serving, launches, renewals and hiring on your best model.",
+        out.append(Step(title: "Hand off the chores", detail: "Capacity, renewals, raises and leads start on; turn on auto-train, auto-launch or idle-chip leasing when ready.",
                         screen: .operations, done: s.ops.anyOn, key: "ops"))
-        out.append(Step(title: "Raise money", detail: "Sell equity or borrow to fund bigger runs.",
+        out.append(Step(title: "Raise money", detail: "Sell equity or borrow to fund bigger runs — or clear the Lean/Specialist path to move up cheaply.",
                         screen: .funding, done: s.rounds.count > 1 || !s.loans.isEmpty, key: "raise"))
         // 3.5: starter quests add a few goals past the basics.
         if FoundingKit.questsActive(s) {

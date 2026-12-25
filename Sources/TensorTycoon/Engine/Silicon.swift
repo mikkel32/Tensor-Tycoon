@@ -11,12 +11,12 @@ enum Silicon {
 
     static func designerFactor(_ s: GameState) -> Double {
         let skill = s.workforce(.chipDesigner)
-        return min(1, skill / 20)
+        return clamp(skill / 20, 0, 1)
     }
 
     static func speed(_ p: ChipProject, _ s: GameState) -> Double {
         // > 1 means slower
-        p.partner.speed * (1.25 - 0.35 * designerFactor(s)) * (1 - 0.3 * s.swarmSilicon) * max(0.4, 1 - s.traits.chipDesign - s.bonuses.chipDesign)
+        p.partner.speed * (1.25 - 0.35 * designerFactor(s)) * (1 - 0.3 * clamp(s.swarmSilicon, 0, 1)) * max(0.4, 1 - s.traits.chipDesign - s.bonuses.chipDesign)
             * (s.signatureAt(.forge, 5) ? 0.6 : 1)
     }
 
@@ -32,7 +32,10 @@ enum Silicon {
         case ..<2025.5: "TSMC 4nm"
         case ..<2027.5: "TSMC 3nm"
         case ..<2029: "TSMC 2nm"
-        default: "TSMC A16"
+        case ..<2030.5: "TSMC A16"
+        case ..<2033: "A14-class"
+        case ..<2035.5: "A10-class"
+        default: "2D-channel"
         }
     }
 
@@ -57,9 +60,11 @@ enum Silicon {
             if p.phase == 3 {
                 let respinP = max(0.06, 0.3 - 0.07 * Double(p.generation - 1) - 0.1 * designerFactor(s) - (p.partner == .broadcom ? 0.05 : 0))
                 if s.rng.chance(respinP) {
+                    let delayDays = 120 * speed(p, s)
+                    let delayMonths = max(1, Int((delayDays / 30.4).rounded()))
                     s.chipProjects[i].respins += 1
-                    s.chipProjects[i].phaseDaysLeft = 120 * speed(p, s)
-                    Sim.news(&s, "\(p.name) needs a respin", "First silicon came back with a timing bug in the matrix units. Another tape-out adds ~4 months and 25% to the budget.",
+                    s.chipProjects[i].phaseDaysLeft = delayDays
+                    Sim.news(&s, "\(p.name) needs a respin", "First silicon came back with a timing bug in the matrix units. Another tape-out adds ~\(delayMonths) month\(delayMonths == 1 ? "" : "s") and 25% to the budget.",
                              .company, image: "wafer", important: true, good: false)
                     continue
                 }
@@ -90,14 +95,14 @@ enum Silicon {
             memoryGB: (mem / 8).rounded() * 8, memoryType: ref.memoryType, bandwidthTBs: ref.bandwidthTBs * perf * (training ? 1 : 1.1),
             bf16: ref.bf16 * perf * (training ? 1 : 0.7), fp8: max(ref.fp8, ref.bf16 * 2) * perf * (training ? 1 : 1.1),
             fp4: (ref.fp4 > 0 ? ref.fp4 : ref.bf16 * 4) * perf * (training ? 0.9 : 1.15),
-            tdpW: ref.tdpW * (training ? 0.9 : 0.7), unitCost: (ref.price ?? 30_000) * 0.38 * p.partner.costFactor,
+            tdpW: ref.tdpW * (training ? 0.9 : 0.7), unitCost: max(1_000, (ref.price ?? 30_000) * 0.38 * p.partner.costFactor),
             decodeEff: training ? 0.65 : 0.78, scaleUp: training ? 128 : 64, generation: p.generation)
         s.customChips.append(chip)
         s.chipProjects[i].done = true
         HardwareCatalog.register(s.customChips)
         Achievements.unlock(&s, "silicon")
         Sim.news(&s, "Your chip is here: \(chip.name)",
-                 "\(Int(perf * 100))% of a \(ref.name) at about \(Fmt.money(chip.unitCost)) per chip. Order it in the Hardware Store — only you can buy it.",
+                 "\(Int((perf * 100).rounded()))% of a \(ref.name) at about \(Fmt.money(chip.unitCost)) per chip. Order it in the Hardware Store — only you can buy it.",
                  .hardware, image: "wafer", important: true, good: true)
     }
 }

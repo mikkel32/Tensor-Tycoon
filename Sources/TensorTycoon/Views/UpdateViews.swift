@@ -16,6 +16,7 @@ struct UpdateBanner: View {
                         .font(.title2.weight(.bold))
                         .foregroundStyle(.white)
                         .symbolEffect(.bounce, value: updater.isReady)
+                        .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(updater.isReady ? "Tensor Tycoon \(release.version.description) is ready to install" : "Tensor Tycoon \(release.version.description) is available")
@@ -25,6 +26,7 @@ struct UpdateBanner: View {
                 Spacer(minLength: 12)
                 Button("What's New") { updater.showSheet = true }
                     .buttonStyle(.bordered)
+                    .help("View release notes and update options")
                 UpdatePrimaryButton()
             }
             .padding(16)
@@ -36,7 +38,7 @@ struct UpdateBanner: View {
     }
 }
 
-/// "Version 3.1 · Up to date · Check for Updates" under the main menu title.
+/// "Version 4.0 · Up to date · Check for Updates" under the main menu title.
 struct UpdateStatusLine: View {
     @Environment(Updater.self) private var updater
 
@@ -59,6 +61,8 @@ struct UpdateStatusLine: View {
             }
             Button("Check for Updates") { Task { await updater.check(userInitiated: true) } }
                 .buttonStyle(.link)
+                .disabled(updater.phase == .checking)
+                .help("Check GitHub for newer releases of Tensor Tycoon")
         }
         .font(.caption)
         .foregroundStyle(.white.opacity(0.7))
@@ -84,7 +88,12 @@ struct UpdateToolbarButton: View {
                 .background(Theme.accentGradient, in: .capsule)
             }
             .buttonStyle(.plain)
-            .help("Tensor Tycoon \(release.version.description) is available")
+            .help(updater.isReady
+                ? "Tensor Tycoon \(release.version.description) is downloaded and ready to install"
+                : "Tensor Tycoon \(release.version.description) is available — view release notes")
+            .accessibilityLabel(updater.isReady
+                ? "Restart to update to Tensor Tycoon \(release.version.description)"
+                : "Update available: Tensor Tycoon \(release.version.description)")
         }
     }
 }
@@ -97,18 +106,21 @@ private struct UpdatePrimaryButton: View {
     var body: some View {
         switch updater.phase {
         case .downloading, .verifying, .installing:
+            let label = updater.phase == .installing ? "Installing…" : (updater.phase == .verifying ? "Verifying…" : "Downloading…")
             Button {} label: {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text(updater.phase == .installing ? "Installing…" : (updater.phase == .verifying ? "Verifying…" : "Downloading…"))
+                    Text(label)
                 }
             }
             .buttonStyle(.borderedProminent)
             .disabled(true)
+            .accessibilityLabel(label)
         case .ready:
             Button("Install & Relaunch") { updater.installAndRelaunch() }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
+                .help("Save your game, install the verified update and reopen right where you left off")
         default:
             Button(updater.isPackaged ? "Update Now" : "Open Release Page") {
                 if updater.isPackaged {
@@ -119,6 +131,7 @@ private struct UpdatePrimaryButton: View {
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
+            .help(updater.isPackaged ? "Download, verify and install the latest version" : "Open the release page on GitHub in your browser")
         }
     }
 }
@@ -152,7 +165,7 @@ private struct UpdateProgressLine: View {
         var parts = ["You have \(updater.currentVersion?.description ?? "a development build")"]
         parts.append(ByteCountFormatter.string(fromByteCount: release.zip.size, countStyle: .file))
         if let date = release.published { parts.append("released \(date.formatted(.relative(presentation: .named)))") }
-        if updater.missed.count > 1 { parts.append("includes \(updater.missed.count) versions") }
+        if updater.missed.count > 1 { parts.append("includes \(Fmt.plural(updater.missed.count, "version"))") }
         return parts.joined(separator: " · ")
     }
 
@@ -161,7 +174,7 @@ private struct UpdateProgressLine: View {
         let total = ByteCountFormatter.string(fromByteCount: updater.expected, countStyle: .file)
         guard updater.bytesPerSecond > 0 else { return "\(got) of \(total)" }
         let speed = ByteCountFormatter.string(fromByteCount: Int64(updater.bytesPerSecond), countStyle: .file)
-        let left = Double(updater.expected - updater.received) / updater.bytesPerSecond
+        let left = Double(max(0, updater.expected - updater.received)) / updater.bytesPerSecond
         return "\(got) of \(total) · \(speed)/s · \(left < 1 ? "almost done" : "\(Int(left.rounded())) s left")"
     }
 }
@@ -200,6 +213,7 @@ struct UpdateSheet: View {
             Image(nsImage: NSApp.applicationIconImage)
                 .resizable()
                 .frame(width: 64, height: 64)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.title2.weight(.bold))
                 Text(subtitle).font(.callout).foregroundStyle(.secondary)
@@ -286,6 +300,7 @@ struct UpdateSheet: View {
             Button("Try Again") { Task { await updater.check(userInitiated: true) } }.keyboardShortcut(.defaultAction)
         case .downloading:
             Button("Cancel Download") { updater.cancelDownload() }
+                .help("Stop the current download")
             Button("Later") { updater.later() }
             UpdatePrimaryButton()
         case .verifying, .installing:
@@ -299,6 +314,7 @@ struct UpdateSheet: View {
             UpdatePrimaryButton()
         case .available:
             Button("Skip This Version") { updater.skipThisVersion() }
+                .help("Hide update prompts for this version until a newer release comes out")
             Button("Later") { updater.later() }
             UpdatePrimaryButton()
         }
@@ -350,6 +366,7 @@ struct WhatsNewSheet: View {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable()
                     .frame(width: 84, height: 84)
+                    .accessibilityHidden(true)
                 Text("Updated to Tensor Tycoon \(info.version)").font(.title.weight(.bold))
                 Text("Here's what's new.").foregroundStyle(.secondary)
             }
@@ -402,8 +419,8 @@ struct MarkdownNotes: View {
                         .padding(.top, 6)
                 case .bullet:
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("•").foregroundStyle(.secondary)
-                        inline(block.text)
+                        Text("•").foregroundStyle(.secondary).accessibilityHidden(true)
+                        inline(block.text).fixedSize(horizontal: false, vertical: true)
                     }
                 case .code:
                     Text(block.text)
@@ -413,7 +430,7 @@ struct MarkdownNotes: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 6))
                 case .paragraph:
-                    inline(block.text)
+                    inline(block.text).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

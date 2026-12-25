@@ -145,7 +145,7 @@ enum Moonshots {
                 s.politicalCapital = min(100, s.politicalCapital + d.political + (m.partnered ? 8 : 0))
                 var body = "After \(d.months) months, \(m.partnered ? "you and your national-lab partners have" : "your team has") done it."
                 if perMonth > 0 { body += " Royalties of about \(Fmt.money(perMonth * 12)) a year start now, for ten years." }
-                body += " " + d.effects.prefix(3).map { ResearchCatalog.describe($0) }.joined(separator: " · ") + "."
+                body += " " + d.effects.map { ResearchCatalog.describe($0) }.joined(separator: " · ") + "."
                 Sim.news(&s, "Moonshot achieved: \(d.name)", body, .research, image: d.image ?? "supercomputer", important: true, good: true)
             } else {
                 s.moonshots[i].status = .failed
@@ -187,12 +187,14 @@ enum Moonshots {
         let shared = chance(d, s, partnered: true)
         let perYear = royalty(d, s, partnered: false) * 12
         let payoff = perYear > 1e6 ? "royalties of about \(Fmt.money(perYear)) a year for ten years" : "prestige rather than royalties"
+        let partnerNote = perYear > 1e6 ? "half the royalties, more political capital." : "more political capital, lower brand risk."
+        let safetyNote = d.minSafety > 0 && s.safetyScore < d.minSafety ? " Backers want safety ≥ \(Int(d.minSafety)) (yours: \(Int(s.safetyScore))), which trims odds today." : ""
         s.moonshots.append(Moonshot(id: d.id, status: .offered, offered: s.date))
         Events.addDecision(&s, kind: kind, title: "Moonshot: \(d.name)",
-                           body: "\(d.blurb) It would take about \(d.months) months and \(Int((d.researchShare * 100).rounded()))% of your research while it runs. If it works: \(d.reward)",
+                           body: "\(d.blurb) It would take about \(d.months) months and \(Int((d.researchShare * 100).rounded()))% of your research while it runs. If it works: \(d.reward)\(safetyNote)",
                            image: d.image ?? "supercomputer",
                            options: [DecisionOption(label: "Fund it alone", detail: "\(Fmt.money(price)) up front (you have \(Fmt.money(max(0, s.cash))) today) · \(Int((solo * 100).rounded()))% chance · \(payoff)."),
-                                     DecisionOption(label: "Partner with a national lab", detail: "\(Fmt.money(price / 2)) up front · \(Int((shared * 100).rounded()))% chance · half the royalties, more political capital."),
+                                     DecisionOption(label: "Partner with a national lab", detail: "\(Fmt.money(price / 2)) up front · \(Int((shared * 100).rounded()))% chance · \(partnerNote)"),
                                      DecisionOption(label: "Pass", detail: "A rival lab may take it on instead.")],
                            amount: price, ref: d.id)
     }
@@ -250,17 +252,20 @@ enum Moonshots {
         switch m.status {
         case .offered: return "Offered — waiting for your answer in the inbox."
         case .running:
-            let months = m.ends.map { max(0, GameCalendar.daysBetween(s.date, $0)) / 30 } ?? 0
-            let effort = m.rpTarget > 0 ? m.rpInvested / m.rpTarget : 0
-            var line = "Running\(m.partnered ? " with a national lab" : "") · \(months) months left · research \(Int((effort * 100).rounded()))% of plan"
+            let daysLeft = m.ends.map { max(0, GameCalendar.daysBetween(s.date, $0)) } ?? 0
+            let timeLeft = daysLeft >= 30 ? "\(daysLeft / 30) month\(daysLeft / 30 == 1 ? "" : "s") left" : "\(daysLeft) day\(daysLeft == 1 ? "" : "s") left"
+            let rawEffort = m.rpTarget > 0 ? m.rpInvested / m.rpTarget : 0
+            let effort = rawEffort.isFinite ? max(0, rawEffort) : 0
+            var line = "Running\(m.partnered ? " with a national lab" : "") · \(timeLeft) · research \(Int((effort * 100).rounded()))% of plan"
             // 3.9: today's odds, as `finish` will roll them: fed discoveries, your models against the frontier and your
             // safety score all move them after launch (the row only showed launch odds before).
             if let d = m.def {
                 let end = projectedEffort(m, s) ?? 1
-                let odds = clamp(chance(d, s, partnered: m.partnered) * pow(clamp(end, 0.25, 1.5), 0.5), 0.03, 0.97)
+                let safeEnd = end.isFinite ? clamp(end, 0.25, 1.5) : 1
+                let odds = clamp(chance(d, s, partnered: m.partnered) * pow(safeEnd, 0.5), 0.03, 0.97)
                 line += " · about \(Int((odds * 100).rounded()))% odds now (\(Int((m.chance * 100).rounded()))% at launch)"
                 // 3.8: the plan was sized at launch RP; if your research has dropped since, say what it does to the odds.
-                if end < 0.9 { line += " · on pace for \(Int((end * 100).rounded()))% of plan. More research points would close the gap" }
+                if safeEnd < 0.9 { line += " · on pace for \(Int((safeEnd * 100).rounded()))% of plan. More research points would close the gap" }
             }
             return line
         case .succeeded:

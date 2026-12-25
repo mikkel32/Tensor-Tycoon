@@ -2,27 +2,32 @@ import Foundation
 
 /// Real-world anchored macro curves. x = fractional year.
 enum Macro {
+    /// Clamps non-finite or extreme years so curves never return NaN or overflow in long runs.
+    private static func safeYear(_ y: Double, fallback: Double = 2026.96) -> Double {
+        y.isFinite ? clamp(y, 2010, 2060) : fallback
+    }
+
     /// Effective capability (log10 training FLOPs - 21, plus algorithmic gains) of the best
     /// model in the world. Anchors: GPT-2 2019, GPT-3 2020, GPT-4 2023, o-series 2024-25, 2026 frontier.
     static let frontierCurve: [(Double, Double)] = [
         (2016.5, -1.8), (2017.5, -1.0), (2018.5, -0.2), (2019.1, 0.4), (2020.4, 2.8),
         (2021.9, 3.4), (2022.3, 3.9), (2022.9, 4.4), (2023.2, 5.1), (2024.2, 5.5),
         (2024.4, 5.6), (2024.7, 5.9), (2025.2, 6.5), (2025.6, 7.0), (2025.9, 7.3),
-        (2026.4, 7.75), (2026.8, 8.1), (2026.96, 8.35), (2027.5, 8.6), (2028.5, 9.3), (2030.0, 10.2), (2035.0, 12.5),
+        (2026.4, 7.75), (2026.8, 8.1), (2026.96, 8.35), (2027.5, 8.70), (2028.5, 9.3), (2030.0, 10.2), (2035.0, 12.5),
     ]
 
-    static func frontier(_ y: Double) -> Double { interpolate(frontierCurve, at: y, extrapolate: true) }
+    static func frontier(_ y: Double) -> Double { interpolate(frontierCurve, at: safeYear(y), extrapolate: true) }
 
     /// Total annual revenue of all AI model providers (API + subscriptions + enterprise), USD.
     static let marketCurve: [(Double, Double)] = [
         (2016.5, 1.5e7), (2017.5, 2.5e7), (2018.5, 5e7), (2019.5, 1e8), (2020.5, 2e8), (2021.5, 4e8),
         (2022.5, 7e8), (2022.9, 9e8), (2023.0, 1.6e9), (2023.5, 4e9), (2024.5, 1.2e10), (2025.5, 4e10),
         (2026.5, 1.5e11), (2027.5, 3.2e11), (2028.5, 5.5e11), (2029.5, 8e11), (2030.5, 1.1e12), (2035.5, 2.6e12),
-        // 3.4: growth eases after 2035 instead of compounding at 19% a year forever.
-        (2040.5, 4.8e12),
+        // 3.4: growth eases after 2035 instead of compounding at 19% a year forever; matures near ~6%/yr past 2040.
+        (2040.5, 4.8e12), (2050.5, 8.5e12),
     ]
 
-    static func marketSize(_ y: Double) -> Double { interpolateLog(marketCurve, at: y, extrapolate: true) }
+    static func marketSize(_ y: Double) -> Double { interpolateLog(marketCurve, at: safeYear(y), extrapolate: true) }
 
     /// Weekly active users of AI chat assistants worldwide (all providers).
     static let usersCurve: [(Double, Double)] = [
@@ -34,9 +39,9 @@ enum Macro {
 
     static func chatUsers(_ y: Double, chatMoment: Double?) -> Double {
         // The consumer boom starts at the "chat moment" (Nov 30 2022 by default, earlier if the player triggers it).
-        let moment = chatMoment ?? 2022.91
+        let moment = (chatMoment.flatMap { $0.isFinite ? $0 : nil }) ?? 2022.91
         let shift = 2022.91 - moment
-        return interpolateLog(usersCurve, at: y + max(0, min(shift, 2.0)), extrapolate: true)
+        return interpolateLog(usersCurve, at: safeYear(y) + max(0, min(shift, 2.0)), extrapolate: false)
     }
 
     /// Headline price of a frontier model, USD per 1M blended tokens.
@@ -45,34 +50,38 @@ enum Macro {
         (2025.6, 4.5), (2026.0, 6), (2026.8, 6.5), (2028.0, 5), (2030.0, 4), (2035.0, 3),
     ]
 
-    static func frontierPrice(_ y: Double) -> Double { interpolateLog(frontierPriceCurve, at: y) }
+    static func frontierPrice(_ y: Double) -> Double { interpolateLog(frontierPriceCurve, at: safeYear(y)) }
 
     /// Expected price for a model of capability c (cheaper the further behind the frontier).
     static func referencePrice(c: Double, y: Double) -> Double {
-        frontierPrice(y) * exp(2.3 * min(0.4, c - frontier(y)))
+        let sy = safeYear(y)
+        guard c.isFinite else { return frontierPrice(sy) }
+        return frontierPrice(sy) * exp(2.3 * clamp(c - frontier(sy), -20, 0.4))
     }
 
     /// Tokens an average active chat user consumes per day.
     static func tokensPerUserDay(_ y: Double) -> Double {
-        interpolateLog([(2022.9, 2_500), (2024.0, 5_000), (2025.0, 9_000), (2026.0, 18_000), (2028.0, 40_000), (2032.0, 80_000)], at: y)
+        interpolateLog([(2022.9, 2_500), (2024.0, 5_000), (2025.0, 9_000), (2026.0, 18_000), (2028.0, 40_000), (2032.0, 80_000)], at: safeYear(y))
     }
 
     /// Paid seats for coding / computer-use agents across the industry.
     static func agentSeats(_ y: Double) -> Double {
-        guard y >= 2024.9 else { return 0 }
-        return interpolateLog([(2024.9, 1e5), (2025.5, 3e6), (2026.0, 8e6), (2026.8, 2e7), (2028.0, 6e7), (2030.0, 1.5e8), (2035, 4e8), (2040, 6e8)], at: y, extrapolate: true)
+        guard y.isFinite, y >= 2024.9 else { return 0 }
+        return interpolateLog([(2024.9, 1e5), (2025.5, 3e6), (2026.0, 8e6), (2026.8, 2e7), (2028.0, 6e7), (2030.0, 1.5e8),
+                               (2035, 4e8), (2040, 6e8), (2045, 7.5e8)], at: safeYear(y), extrapolate: false)
     }
 
     /// Tokens an agent seat burns per day (agents read whole codebases and loop for hours).
     static func tokensPerSeatDay(_ y: Double) -> Double {
-        interpolateLog([(2025.0, 4e5), (2026.0, 1e6), (2027.0, 2e6), (2030.0, 5e6)], at: y)
+        interpolateLog([(2025.0, 4e5), (2026.0, 1e6), (2027.0, 2e6), (2030.0, 5e6)], at: safeYear(y))
     }
 
     /// Share of total market that is consumer subscriptions vs API vs enterprise.
     static func segmentSplit(_ y: Double, chatMoment: Bool) -> (consumer: Double, api: Double, enterprise: Double) {
         if !chatMoment { return (0.05, 0.45, 0.50) }
-        let consumer = interpolate([(2022.9, 0.35), (2024.0, 0.45), (2026.0, 0.35), (2030.0, 0.30)], at: y)
-        let enterprise = interpolate([(2022.9, 0.2), (2024.0, 0.15), (2026.0, 0.2), (2030.0, 0.25)], at: y)
+        let sy = safeYear(y)
+        let consumer = interpolate([(2022.9, 0.35), (2024.0, 0.45), (2026.0, 0.35), (2030.0, 0.30)], at: sy)
+        let enterprise = interpolate([(2022.9, 0.2), (2024.0, 0.15), (2026.0, 0.2), (2030.0, 0.25)], at: sy)
         return (consumer, 1 - consumer - enterprise, enterprise)
     }
 
@@ -86,7 +95,7 @@ enum Macro {
     ]
 
     static func historicalRate(_ y: Double) -> Double? {
-        y <= 2026.96 ? interpolate(fedFunds, at: y) : nil
+        y.isFinite && y <= 2026.96 ? interpolate(fedFunds, at: y) : nil
     }
 
     /// Market salary (USD/yr, total comp) for a role at a skill of 50.
@@ -101,28 +110,28 @@ enum Macro {
         case .safety: pts = [(2016, 160_000), (2019, 220_000), (2022, 330_000), (2024, 500_000), (2026, 800_000), (2030, 1_100_000)]
         case .chipDesigner: pts = [(2016, 190_000), (2020, 240_000), (2023, 320_000), (2026, 420_000), (2030, 520_000)]
         }
-        return interpolate(pts, at: y, extrapolate: true)
+        return interpolate(pts, at: safeYear(y), extrapolate: true)
     }
 
     /// Valuation of a frontier-level lab (sets the scale for the "hype" valuation).
     static let frontierLabValuation: [(Double, Double)] = [
         (2016.5, 1e9), (2019.0, 1e9), (2019.5, 1.5e9), (2021.0, 1.4e10), (2023.0, 2.9e10), (2023.3, 8.6e10),
         (2024.8, 1.57e11), (2025.2, 3e11), (2025.8, 5e11), (2026.5, 8.5e11), (2026.96, 1.4e12), (2028.0, 1.8e12), (2030.0, 2.8e12),
-        // 3.4: after 2030 a frontier lab's worth grows with the AI market (~19% a year), not 29% a year.
-        (2035.0, 6e12),
+        // 3.4: after 2030 a frontier lab's worth tracks the AI market (~16.5%/yr through 2035, then ~12% → ~6%), not 29%/yr.
+        (2035.0, 6e12), (2040.0, 1.05e13), (2050.0, 1.9e13),
     ]
 
-    static func frontierValuation(_ y: Double) -> Double { interpolateLog(frontierLabValuation, at: y, extrapolate: true) }
+    static func frontierValuation(_ y: Double) -> Double { interpolateLog(frontierLabValuation, at: safeYear(y), extrapolate: true) }
 
     /// EV / forward revenue multiple investors pay for AI labs.
     static func revenueMultiple(_ y: Double) -> Double {
         // 3.4: multiples keep easing after 2030 as the industry matures (18× → 12× by 2036).
-        interpolate([(2016, 12), (2021.5, 20), (2022.9, 25), (2023.5, 40), (2025.0, 35), (2026.5, 30), (2030, 18), (2036, 12)], at: y)
+        interpolate([(2016, 12), (2021.5, 20), (2022.9, 25), (2023.5, 40), (2025.0, 35), (2026.5, 30), (2030, 18), (2036, 12)], at: safeYear(y))
     }
 
     /// Seed-stage valuation for a credible team with no product.
     static func seedValuation(_ y: Double) -> Double {
-        interpolate([(2016, 1.2e7), (2020, 2e7), (2023, 5e7), (2025, 1e8), (2026.5, 1.5e8), (2030, 2e8)], at: y)
+        interpolate([(2016, 1.2e7), (2020, 2e7), (2023, 5e7), (2025, 1e8), (2026.5, 1.5e8), (2030, 2e8)], at: safeYear(y))
     }
 
     /// Typical hardware depreciation per year once a successor ships.
@@ -196,7 +205,7 @@ struct Era: Identifiable, Sendable {
             blurb: "A100s are shipping and a 175B-parameter model is about to stun the world. Rates are near zero and VCs are hungry."),
         Era(id: "2022", title: "The ChatGPT Moment", subtitle: "September 2022",
             start: GameCalendar.date(2022, 9, 1), cash: 15_000_000, image: "h100_stack",
-            blurb: "H100s are about to ship. In three months a chatbot will reach 100M users. Will it be yours?"),
+            blurb: "H100s are about to ship. In three months a chatbot will spark a frenzy — and hit 100M users two months later. Will it be yours?"),
         Era(id: "2026", title: "The Post-AdamW Frontier", subtitle: "December 2026",
             start: GameCalendar.date(2026, 12, 18), cash: 50_000_000, image: "hgx_b200",
             blurb: "Today. Halcyon just IPO'd at $1.5 trillion, Muon² is retiring AdamW, Rubin and wafer-scale inference are splitting prefill from decode, and sovereign labs are RL-training open coding models in days. Find your edge or out-build the giants."),

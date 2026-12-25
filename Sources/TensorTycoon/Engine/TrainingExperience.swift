@@ -504,7 +504,9 @@ enum TrainingExperience {
     /// `running` true for a live run (its coverage and settings); false for a Model Lab design.
     static func bottleneck(_ slices: [Slice], design d: ModelDesign, coverage cov: Double, interval: Double, running: Bool, state s: GameState) -> Bottleneck? {
         let b = s.bonuses
-        guard let worst = slices.filter({ $0.kind != .useful }).max(by: { $0.share < $1.share }), worst.share > 0.01,
+        guard let worst = slices.filter({ $0.kind != .useful }).max(by: {
+            $0.share != $1.share ? $0.share < $1.share : $0.kind.rawValue > $1.kind.rawValue
+        }), worst.share > 0.01,
               let a = HardwareCatalog.get(d.accelID) else { return nil }
         let pct = Fmt.pct(worst.share, decimals: 0)
         var fixes: [Fix] = []
@@ -527,7 +529,7 @@ enum TrainingExperience {
             fixes.append(Fix(label: "Scale-out research", action: .open(.research)))
             fixes.append(Fix(label: "Hardware with bigger NVLink domains", action: .open(.hardware)))
         case .checkpoint:
-            detail = "Saving every \(Int(interval * 100))% of pre-training pauses the job often. Every 10% costs a fraction as much; the trade-off is more lost on a loss-spike rollback."
+            detail = "Saving every \(Int((interval * 100).rounded()))% of pre-training pauses the job often. Every 10% costs a fraction as much; the trade-off is more lost on a loss-spike rollback."
             fixes.append(Fix(label: "Checkpoint every 10%", action: running ? .runCheckpoint(0.1) : .designCheckpoint(0.1)))
         case .stragglers:
             detail = "At \(Fmt.int(d.allChips)) chips the synchronous job waits for its slowest nodes. Ops agents evict stragglers (70% of the loss at full coverage)."
@@ -603,7 +605,7 @@ enum TrainingExperience {
         let total = est.flops
         let scale = self.scale(flops: total, toy: est.toy, state: s)
         let mem = est.memory
-        let group = mem.haveGB.isFinite ? max(1, Int((mem.haveGB / max(a.memoryGB, 1)).rounded())) : d.chips
+        let group = mem.haveGB.isFinite ? max(1, Int((mem.haveGB / max(a.memoryGB, 1)).rounded())) : max(1, d.allChips)
         let perChip = mem.needGB / Double(group)
         let mult = Physics.scaleOutFactor(accel: a, chips: d.allChips, bonuses: b)
         let mw = powerMW(d, state: s)   // 3.9: helper groups draw power too
@@ -636,16 +638,19 @@ enum TrainingExperience {
         // Memory
         if !mem.ok {
             var fixes: [Fix] = []
-            let fitParams = mem.haveGB / (d.mode == .finetune ? Physics.finetuneBytesPerParam : Physics.trainingBytesPerParam * 1.1) * 0.95
+            let bytesPerParam = max(0.1, Physics.trainingBytes(d, bonuses: b))
+            let fitParams = mem.haveGB / bytesPerParam * 0.95
             if fitParams >= 0.05 && d.mode == .scratch { fixes.append(Fix(label: "Shrink to \(Fmt.params(fitParams))", action: .designParams(fitParams))) }
             if b.has(.sharding) {
-                let need = Int((mem.needGB / a.memoryGB).rounded(.up))
+                let totalNeed = Int((mem.needGB / max(a.memoryGB, 1e-6)).rounded(.up))
+                let leadNeed = totalNeed - (d.allChips - d.chips)
                 let free = Economy.freeChips(s, d.accelID) + (s.leases[d.accelID] ?? 0)   // 3.9: leased-out chips come back for a start
-                if need <= free && need > d.chips { fixes.append(Fix(label: "Use \(Fmt.int(need)) chips", action: .designChips(need))) }
+                if leadNeed <= free && leadNeed > d.chips { fixes.append(Fix(label: "Use \(Fmt.int(leadNeed)) chips", action: .designChips(leadNeed))) }
             }
             fixes.append(Fix(label: "Hardware Store", action: .open(.hardware)))
+            let ftNote = d.mode == .finetune ? " LoRA fine-tuning keeps base weights frozen (\(Fmt.trim(Physics.finetuneBytesPerParam, 1)) GB/B) — pick a smaller variant or shard across more chips." : ""
             warnings.append(Warning(level: .block, title: "Doesn't fit in memory",
-                                    detail: "Training state needs \(Fmt.memory(mem.needGB)) and \(group == 1 ? "each chip" : "each group of \(group)") holds \(Fmt.memory(mem.haveGB)). \(mem.note)",
+                                    detail: "Training state needs \(Fmt.memory(mem.needGB)) and \(group == 1 ? "each chip" : "each group of \(group)") holds \(Fmt.memory(mem.haveGB)). \(mem.note)\(ftNote)",
                                     fixes: fixes))
         }
         // Data
@@ -653,8 +658,9 @@ enum TrainingExperience {
             let unique = Physics.uniqueTokensT(d, state: s)
             if f.repetition < -0.01 {
                 var fixes = [Fix(label: "Re-split the compute", action: .reshape), Fix(label: "More data sources", action: .open(.data))]
-                if unique * 4 < d.tokensT { fixes.insert(Fix(label: "Cut to \(Fmt.tokens(unique * 4)) (4 epochs)", action: .designTokens(unique * 4)), at: 1) }
-                warnings.append(Warning(level: .warn, title: "Data repeated \(Fmt.trim(d.tokensT / max(unique, 1e-9), 1))×",
+                if unique > 0 && unique * 4 < d.tokensT { fixes.insert(Fix(label: "Cut to \(Fmt.tokens(unique * 4)) (4 epochs)", action: .designTokens(unique * 4)), at: 1) }
+                let repTitle = unique > 0 ? "Data repeated \(Fmt.trim(d.tokensT / unique, 1))×" : "No unique training tokens"
+                warnings.append(Warning(level: .warn, title: repTitle,
                                         detail: "Only \(Fmt.tokens(unique)) unique tokens: repeated tokens are worth less (×\(Fmt.trim(pow(10, f.repetition), 2)) effective compute). A bigger model on fewer passes, or more data, gets more from the same FLOPs.",
                                         fixes: fixes))
             }
@@ -711,7 +717,7 @@ enum TrainingExperience {
                       memPerChipGB: perChip, memGroup: group, scaleUpDomains: Int((Double(d.allChips) / Double(max(1, a.scaleUp))).rounded(.up)),
                       scaleOutLoss: 1 - mult, powerMW: mw, energyMWh: est.finishes ? mw * 24 * est.days : 0, finish: finish,
                       servingPerM: Economy.servingCostPerM(design: d, s), rankNow: rankNow, rankAtFinish: rankAtFinish,
-                      rivalsAhead: ahead.sorted { $0.date < $1.date },
+                      rivalsAhead: ahead.sorted { $0.date != $1.date ? $0.date < $1.date : $0.lab < $1.lab },
                       expectedFailures: Double(d.allChips) * Training.failuresPerChipDay * (1 - Training.opsEffect(cov, s).prevented) * (est.finishes ? est.days : 1),
                       expectedSpikes: spikes, risks: risks, warnings: warnings, slices: slices,
                       bottleneck: bottleneck(slices, design: d, coverage: cov, interval: interval, running: false, state: s),
@@ -779,7 +785,7 @@ enum TrainingExperience {
                 fresh.append(f)
             }
         }
-        s.trainingFirsts.sort { $0.date < $1.date }
+        s.trainingFirsts.sort { $0.date != $1.date ? $0.date < $1.date : $0.id < $1.id }
         guard let top = fresh.last else { return }
         for f in fresh.dropLast() {
             s.trainingFirsts.append(TrainingFirst(id: f.id, title: f.title, detail: "", model: model, date: s.date, symbol: symbol, runID: runID, quiet: true))
@@ -792,7 +798,7 @@ enum TrainingExperience {
         guard !has(s, id) else { return }
         if let p = precedent {
             s.trainingFirsts.append(TrainingFirst(id: id, title: title, detail: "Reached before the lab kept a training history.", model: p.model, date: p.date, symbol: symbol))
-            s.trainingFirsts.sort { $0.date < $1.date }
+            s.trainingFirsts.sort { $0.date != $1.date ? $0.date < $1.date : $0.id < $1.id }
             return
         }
         var first = TrainingFirst(id: id, title: title, detail: detail, model: model, date: s.date, symbol: symbol, runID: runID)
@@ -927,8 +933,13 @@ enum TrainingExperience {
         let rivals = Capabilities.bestRival(s)
         let margins = CapDomain.allCases.map { d in
             (domain: d, score: v[d], rival: rivals[d.index].score, lab: names[rivals[d.index].lab] ?? "")
-        }.sorted { ($0.score - $0.rival) > ($1.score - $1.rival) }
-        let prev = s.models.filter { $0.id != m.id && !$0.preview && $0.created <= m.created }.max { $0.index < $1.index }
+        }.sorted {
+            let ma = $0.score - $0.rival, mb = $1.score - $1.rival
+            return ma != mb ? ma > mb : $0.domain.index < $1.domain.index
+        }
+        let prev = s.models.filter { $0.id != m.id && !$0.preview && $0.created <= m.created }.max {
+            $0.index != $1.index ? $0.index < $1.index : $0.id.uuidString > $1.id.uuidString
+        }
         let days = max(1, GameCalendar.daysBetween(run.started, run.finished ?? s.date))
         let accel = HardwareCatalog.get(run.design.accelID)
         let tps = accel.map { Physics.tps(m, accel: $0, precision: m.servingPrecision, bonuses: b) }

@@ -166,7 +166,9 @@ enum Cast {
     static func staff(_ s: GameState, _ lab: String) -> [CastMember] {
         s.cast.filter { $0.active && $0.org == lab }.sorted { a, b in
             let ra = rank(a.castKind), rb = rank(b.castKind)
-            return ra != rb ? ra < rb : a.stature > b.stature
+            if ra != rb { return ra < rb }
+            if a.stature != b.stature { return a.stature > b.stature }
+            return a.id < b.id
         }
     }
 
@@ -189,7 +191,8 @@ enum Cast {
 
     /// People who once worked at `org` and have since left (newest departures first).
     static func alumni(_ s: GameState, of org: String) -> [CastMember] {
-        s.cast.filter { p in p.org != org && (p.lastLab == org || p.history.contains { $0.org == org }) }.sorted { $0.since > $1.since }
+        s.cast.filter { p in p.org != org && (p.lastLab == org || p.history.contains { $0.org == org }) }
+            .sorted { ($0.since, $0.id) > ($1.since, $1.id) }
     }
 
     /// Someone for a perspective, weighted by stature and avoiding whoever was quoted lately.
@@ -790,7 +793,7 @@ enum Cast {
             }
             let established = c.spec == nil || (RivalLifecycle.age(c, s) ?? 0) >= 1
             if established && !people.contains(where: { $0.castKind == .scientist }) {
-                if let next = people.filter({ $0.castKind == .researcher }).max(by: { $0.stature < $1.stature }), let i = index(s, id: next.id) {
+                if let next = people.filter({ $0.castKind == .researcher }).max(by: { ($0.stature, $0.id) < ($1.stature, $1.id) }), let i = index(s, id: next.id) {
                     move(&s, i, to: lab, role: "Chief scientist", kind: .scientist, text: "Promoted to chief scientist at \(name).")
                     s.cast[i].stature = min(1, s.cast[i].stature + 0.1)
                     moves.append(Move(personID: next.id, kind: .promoted, from: lab, to: lab, role: "Chief scientist", weight: 0.55))
@@ -841,7 +844,8 @@ enum Cast {
             guard odds > 0, roll(s, "ceo-out|\(c.id)|\(m)") < odds else { continue }
             let name = orgName(c.id, s)
             if trouble {
-                move(&s, i, to: "", role: "Former chief executive", kind: .free, text: "Pushed out as \(possessive(name)) chief executive after \(RivalLifecycle.turmoilReason(c, s)).")
+                let formerRole = l.role == "Director" ? "Former director" : "Former chief executive"
+                move(&s, i, to: "", role: formerRole, kind: .free, text: "Pushed out as \(possessive(name)) \(lowerFirst(l.role)) after \(RivalLifecycle.turmoilReason(c, s)).")
             } else {
                 move(&s, i, to: "", role: "Former chief executive", kind: .free, text: "Stepped back from running \(name).")
                 if roll(s, "ceo-retire|\(c.id)|\(m)") < 0.5 { s.cast[i].active = false }
@@ -956,7 +960,8 @@ enum Cast {
         if p.castKind == .journalist, CastCatalog.outlets.contains(p.org), let dest = pick(s, "desk-where|\(m)", newsrooms.filter { $0 != p.org }) {
             move(&s, i, to: dest, role: p.role, kind: .journalist, text: "Moved from \(p.org) to \(dest).")
             moves.append(Move(personID: p.id, kind: .press, from: p.org, to: dest, role: p.role, weight: 0.15))
-        } else if p.castKind == .analyst, p.org != "The Compute Ledger" && p.org != "Bastion Threat Intel",
+        } else if p.castKind == .analyst,
+                  !["The Compute Ledger", "Bastion Threat Intel", "Verifiable Compute Lab", "Photonic Interconnect Forum"].contains(p.org),
                   let fund = pick(s, "desk-fund|\(m)", NameBank.investors.filter { !$0.contains("(") }) {
             move(&s, i, to: fund, role: "Partner", kind: .investor, text: "Left \(p.org) to become a partner at \(fund).")
             moves.append(Move(personID: p.id, kind: .investor, from: p.org, to: fund, role: "Partner", weight: 0.2))
@@ -979,13 +984,13 @@ enum Cast {
             keep -= Double(Cast.days(p.since, s.date)) / 3650
             return (k, keep)
         }
-        let drop = Set(scored.sorted { $0.1 < $1.1 }.prefix(s.cast.count - cap).map(\.0))
+        let drop = Set(scored.sorted { ($0.1, $0.0) < ($1.1, $1.0) }.prefix(s.cast.count - cap).map(\.0))
         s.cast = s.cast.enumerated().filter { !drop.contains($0.offset) }.map(\.element)
     }
 
     /// The month's moves: the most notable makes the news; the rest reach the Pulse.
     static func report(_ s: inout GameState, _ moves: [Move]) {
-        let sorted = moves.sorted { $0.weight > $1.weight }
+        let sorted = moves.sorted { ($0.weight, $0.personID) > ($1.weight, $1.personID) }
         for (k, mv) in sorted.enumerated() {
             if k == 0 && mv.weight >= 0.45 { Voices.career(&s, mv) }
             if k < 4 { Pulse.career(&s, mv) }

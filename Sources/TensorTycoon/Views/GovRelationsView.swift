@@ -12,7 +12,7 @@ struct GovRelationsView: View {
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(headline(s)).font(.title.weight(.bold))
-                        Text("\(s.gov.hearings.count) hearing\(s.gov.hearings.count == 1 ? "" : "s") · \(s.gov.commitments.filter(\.active).count) open promise\(s.gov.commitments.filter(\.active).count == 1 ? "" : "s") · \(Fmt.money(GovRelations.monthlySpend(s)))/mo on public affairs")
+                        Text("\(Fmt.plural(s.gov.hearings.count, "hearing")) · \(Fmt.plural(s.gov.commitments.filter(\.active).count, "open promise")) · \(Fmt.money(GovRelations.monthlySpend(s)))/mo on public affairs")
                             .font(.callout).opacity(0.9)
                     }
                     Spacer()
@@ -61,10 +61,13 @@ private struct StandingRow: View {
             ForEach(regions) { r in
                 StatTile(title: "\(r.short) government", value: "\(Int(s.world.government(r)))", detail: "settles at \(Int(Stakeholders.governmentTarget(s, r).value))",
                          symbol: "building.columns.fill", tint: s.world.government(r) >= 55 ? Theme.good : (s.world.government(r) < 40 ? Theme.bad : .blue))
+                    .help("Standing with the \(r.title) government. Higher standing improves hearing mood, licence odds and policy outcomes.")
             }
             StatTile(title: "Public trust", value: "\(Int(s.world.publicTrust))", detail: "public affairs \(signed(GovRelations.trustBonus(s)))", symbol: "person.3.fill", tint: .purple)
+                .help("Public trust moves with safety, open research, kept promises and public campaigns.")
             StatTile(title: "Exposure", value: "\(Int(s.gov.exposure))", detail: "scandal risk \(Fmt.trim(GovRelations.scandalChance(s) * 100, 1))%/mo",
                      symbol: "eye.fill", tint: s.gov.exposure >= 40 ? Theme.bad : (s.gov.exposure >= 25 ? Theme.warning : .gray))
+                .help("Political-money exposure from lobbying, think tanks and super PACs. Above 25, stories can break each month.")
         }
     }
 }
@@ -122,6 +125,7 @@ private struct HearingCard: View {
             if let d = s.decisions.first(where: { $0.kind == "gov_invite" || $0.kind == "gov_subpoena" || $0.kind == "gov_hearing" }) {
                 Button(d.kind == "gov_hearing" ? "Answer the question" : "Answer the invitation") { store.openDecisionID = d.id }
                     .buttonStyle(.borderedProminent)
+                    .help(d.kind == "gov_hearing" ? "Respond to the live committee question." : "Choose who testifies before the committee.")
             }
         }
         let mood = h.live ? h.mood : Hearings.startMood(s, h)
@@ -143,8 +147,10 @@ private struct HearingCard: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Book a round (\(Fmt.money(GovRelations.prepFee(s))))") { store.act("Mock hearing booked") { $0.prepareHearing() } }
-                    .disabled(s.gov.prep >= 2)
+                let fee = GovRelations.prepFee(s)
+                Button("Book a round (\(Fmt.money(fee)))") { store.act("Mock hearing booked") { $0.prepareHearing() } }
+                    .disabled(s.gov.prep >= 2 || s.cash < fee)
+                    .help(s.gov.prep >= 2 ? "Both mock-hearing rounds are already booked." : (s.cash < fee ? "Needs \(Fmt.money(fee)) cash; you have \(Fmt.money(s.cash))." : "Rehearse with former committee staff: +5 starting mood and 20% softer penalties per round."))
             }
         }
         if h.live && !h.lines.isEmpty {
@@ -239,6 +245,7 @@ private struct PublicAffairsCard: View {
             row("Public campaign", "Public trust (ads, op-eds, town halls); mocked when trust is low", $campaign)
             row("Super PAC", canPAC ? "Big political capital and US standing; the public turns on it once it's noticed" : "Needs a US presence: foreign companies can't fund US campaigns", $pac)
                 .disabled(!canPAC)
+                .help(canPAC ? "Super PAC spending buys influence fast but sharply increases scandal exposure." : "Requires a US presence — foreign companies can't fund US campaigns.")
             HStack {
                 Text("Team works in").font(.callout)
                 Picker("Focus", selection: $focus) {
@@ -247,6 +254,7 @@ private struct PublicAffairsCard: View {
                 }
                 .labelsHidden()
                 .frame(width: 200)
+                .help("Region where your think-tank and policy-research team concentrates its standing bonus.")
                 Spacer()
                 Button("Apply") {
                     store.mutate { $0.setLobbyBudget(amount(lobby)) }
@@ -254,6 +262,7 @@ private struct PublicAffairsCard: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!changed)
+                .help(changed ? "Save the updated monthly public-affairs budgets and focus region." : "Adjust a budget slider or focus region before applying.")
             }
             Divider()
             VStack(alignment: .leading, spacing: 2) {
@@ -286,6 +295,8 @@ private struct PublicAffairsCard: View {
                 Text(amount(value.wrappedValue) > 0 ? "\(Fmt.money(amount(value.wrappedValue)))/mo" : "None").font(.callout.monospacedDigit())
             }
             Slider(value: value, in: 4...8)
+                .accessibilityLabel(title)
+                .accessibilityValue(amount(value.wrappedValue) > 0 ? "\(Fmt.money(amount(value.wrappedValue))) per month" : "None")
             Text(detail).font(.caption2).foregroundStyle(.secondary)
         }
     }
@@ -345,21 +356,28 @@ private struct CalendarCard: View {
         Card {
             CardHeader(title: "Policy calendar", symbol: "calendar", subtitle: "Real dates to 2026, projected after. When a moment concerns your lab, you choose where you stand.") {
                 Toggle("Show all", isOn: $showPast).toggleStyle(.switch).controlSize(.small)
+                    .help("Include policy events older than 12 months.")
             }
-            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
-                ForEach(events) { e in
-                    HStack(alignment: .top, spacing: 10) {
-                        Text(e.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 82, alignment: .leading)
-                        Pill(text: e.place, color: e.place == "US" ? .blue : (e.place == "EU" ? .indigo : (e.place == "UK" ? .teal : .gray)))
-                            .frame(width: 52, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(e.title).font(.callout.weight(e.date > s.date ? .regular : .semibold))
-                            Text(e.summary).font(.caption).foregroundStyle(.secondary)
+            if events.isEmpty {
+                EmptyStateView(symbol: "calendar", title: "No policy events in range",
+                               message: "Turn on Show all to browse earlier policy milestones.",
+                               actionTitle: "Show all", action: { showPast = true }, compact: true)
+            } else {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    ForEach(events) { e in
+                        HStack(alignment: .top, spacing: 10) {
+                            Text(e.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 82, alignment: .leading)
+                            Pill(text: e.place, color: e.place == "US" ? .blue : (e.place == "EU" ? .indigo : (e.place == "UK" ? .teal : .gray)))
+                                .frame(width: 52, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(e.title).font(.callout.weight(e.date > s.date ? .regular : .semibold))
+                                Text(e.summary).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            status(s, e, decisionID: policyDecisions[e.id])
                         }
-                        Spacer()
-                        status(s, e, decisionID: policyDecisions[e.id])
+                        .opacity(e.date > s.date ? 0.75 : 1)
                     }
-                    .opacity(e.date > s.date ? 0.75 : 1)
                 }
             }
         }
@@ -369,6 +387,7 @@ private struct CalendarCard: View {
     private func status(_ s: GameState, _ e: PolicyEvent, decisionID: UUID?) -> some View {
         if let decisionID {
             Button("Decide") { store.openDecisionID = decisionID }.buttonStyle(.borderedProminent).controlSize(.small)
+                .help("Open the pending policy decision for \(e.title).")
         } else if let label = s.gov.answered[e.id] {
             Text(label).font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor).frame(maxWidth: 200, alignment: .trailing).multilineTextAlignment(.trailing)
         } else if e.date > s.date {
@@ -412,12 +431,14 @@ private struct ExportCard: View {
             Divider()
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Validated End User: \(s.gov.veu ? "yes" : (s.gov.veuDue != nil ? "under review (\(s.gov.veuDue!.gameShort))" : "no"))").font(.callout.weight(.semibold))
+                    Text("Validated End User: \(s.gov.veu ? "yes" : (s.gov.veuDue.map { "under review (\($0.gameShort))" } ?? "no"))").font(.callout.weight(.semibold))
                     Text("Vetted companies receive advanced chips in the Gulf without case-by-case licences.").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if !s.gov.veu && s.gov.veuDue == nil && s.date >= GameCalendar.date(2024, 9, 30) {
                     Button("Apply ($1M)") { store.act("VEU application filed") { $0.applyVEU() } }
+                        .disabled(s.cash < 1_000_000)
+                        .help(s.cash < 1_000_000 ? "Needs $1M cash in legal and audit fees; you have \(Fmt.money(s.cash))." : "File for Validated End User status to bypass case-by-case Gulf chip licences.")
                 }
             }
             Text("Approval odds follow your standing in Washington: \(Int(GovRelations.licenceOdds(s) * 100))% today. Renting cloud capacity abroad isn't covered — the \"remote access\" gap lawmakers keep debating. Tier 2 rationing under the 2025 diffusion rule is on the Nations page.")
@@ -435,8 +456,11 @@ private struct ExportCard: View {
             }
             Spacer()
             if applies && !GovRelations.licensed(s, key) && s.gov.applications[key] == nil && !(key == "gulf" && s.gov.veu) && (key != "gulf" || s.date >= GovRelations.gulfRule) {
-                Button("Apply (\(Fmt.money(GovRelations.licenceFee(key, s))))") { store.act("Licence application filed") { $0.applyExportLicence(key) } }
-                    .disabled(s.gov.denied[key].map { $0 > s.date } ?? false)
+                let fee = GovRelations.licenceFee(key, s)
+                let deniedUntil = s.gov.denied[key].flatMap { $0 > s.date ? $0 : nil }
+                Button("Apply (\(Fmt.money(fee)))") { store.act("Licence application filed") { $0.applyExportLicence(key) } }
+                    .disabled(deniedUntil != nil || s.cash < fee)
+                    .help(deniedUntil.map { "Denied recently — you can reapply on \($0.gameShort)." } ?? (s.cash < fee ? "Needs \(Fmt.money(fee)) cash; you have \(Fmt.money(s.cash))." : "File an export-licence application with Commerce (current approval odds: \(Int(GovRelations.licenceOdds(s) * 100))%)."))
             }
         }
     }
@@ -467,13 +491,13 @@ private struct ComplianceCard: View {
             CardHeader("Compliance", symbol: "checkmark.seal.fill", subtitle: "Compute thresholds, the EU AI Act's phases and the safety institutes testing your models.")
             SpecRow(label: "Your largest run", value: biggest > 0 ? Fmt.flops(biggest) : "None yet")
             Label("EU AI Act: above 10²⁵ FLOP a model has systemic risk and needs evaluations\(biggest >= 1e25 ? " — yours qualify" : "").", systemImage: biggest >= 1e25 ? "exclamationmark.circle.fill" : "circle")
-                .font(.caption).foregroundStyle(biggest >= 1e25 ? .orange : .secondary)
+                .font(.caption).foregroundStyle(biggest >= 1e25 ? Color.orange : Color.secondary)
             Label("US: runs above 10²⁶ FLOP were reportable from October 2023 until January 2025\(s.lawsPassed.contains("transparency") ? "; the Transparency Act makes them reportable again" : "").", systemImage: "circle")
                 .font(.caption).foregroundStyle(.secondary)
             Divider()
             ForEach(Array(phases.enumerated()), id: \.offset) { _, p in
                 HStack {
-                    Image(systemName: p.0 <= s.date ? "checkmark.circle.fill" : "circle").foregroundStyle(p.0 <= s.date ? Theme.good : .secondary)
+                    Image(systemName: p.0 <= s.date ? "checkmark.circle.fill" : "circle").foregroundStyle(p.0 <= s.date ? Theme.good : Color.secondary)
                     Text(p.1).font(.caption)
                     Spacer()
                     Text(p.0.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -553,8 +577,10 @@ struct GovRelationsLinkCard: View {
         Card {
             HStack {
                 CardHeader("Hearings, promises and the policy calendar", symbol: "building.columns", subtitle: s.gov.hearing.map { "Hearing on \($0.date.gameShort)" }
-                    ?? "\(s.gov.hearings.count) hearings · \(s.gov.commitments.filter(\.active).count) open promises · exposure \(Int(s.gov.exposure))/100")
-                Button("Government Relations") { store.open(.government) }.buttonStyle(.borderedProminent)
+                    ?? "\(Fmt.plural(s.gov.hearings.count, "hearing")) · \(Fmt.plural(s.gov.commitments.filter(\.active).count, "open promise")) · exposure \(Int(s.gov.exposure))/100")
+                Button("Government Relations") { store.open(.government) }
+                    .buttonStyle(.borderedProminent)
+                    .help("Open Government Relations to manage hearings, public affairs, export licences and policy decisions.")
             }
         }
     }

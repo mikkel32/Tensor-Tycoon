@@ -41,7 +41,7 @@ struct GrandChallengesSection: View {
         let nextUp = live.isEmpty ? GrandChallenges.upcoming(state, count: 1).first : nil
         KPIRow {
             StatTile(title: "Prize money", value: Fmt.money(c.prizeMoney), detail: "Purses, milestone awards and grand prizes", symbol: "dollarsign.circle.fill", tint: .green)
-            StatTile(title: "Wins", value: "\(c.wins)", detail: "\(c.podiums) podium\(c.podiums == 1 ? "" : "s") in all", symbol: "trophy.fill", tint: .yellow)
+            StatTile(title: "Wins", value: "\(c.wins)", detail: "\(Fmt.plural(c.podiums, "podium")) in all", symbol: "trophy.fill", tint: .yellow)
             StatTile(title: "Grand prizes", value: "\(c.grandPrizes)", detail: "\(claimed) of \(withGrand) claimed worldwide", symbol: "medal.star.fill", tint: .orange)
             if let next = live.first {
                 StatTile(title: "Next results", value: next.results.gameShort, detail: GrandChallenges.label(next), symbol: "calendar.badge.clock", tint: .indigo)
@@ -83,7 +83,12 @@ struct ChallengeEditionCard: View {
             let blockers = GrandChallenges.blockers(d, state)
             let bar = GrandChallenges.barFor(e)
             Card {
-                CardHeader(title: GrandChallenges.label(e), symbol: d.symbol, subtitle: "Run by \(d.organiser)") { statusPill(e) }
+                CardHeader(title: GrandChallenges.label(e), symbol: d.symbol, subtitle: "Run by \(d.organiser)") {
+                    HStack(spacing: 6) {
+                        ChallengeTrackBadges(def: d)
+                        statusPill(e)
+                    }
+                }
                 HStack(alignment: .top, spacing: Theme.gap) {
                     VStack(alignment: .leading, spacing: Theme.Space.s) {
                         Text(d.task).font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -103,7 +108,7 @@ struct ChallengeEditionCard: View {
                     Label(entry.exhibition ? "Prize money needs open weights: \(entry.name) would go in as an exhibition. Open a strong model's weights before results day to compete for the money."
                                            : "Your entry: \(entry.name)\(d.openTrack ? " (open weights, on the prize track)" : "").",
                           systemImage: entry.exhibition ? "lock.fill" : "cube.box.fill")
-                        .font(.caption).foregroundStyle(entry.exhibition ? Theme.warning : .secondary)
+                        .font(.caption).foregroundStyle(entry.exhibition ? Theme.warning : Color.secondary)
                 }
                 fieldList(d, field: field, mine: mine, model: entry?.name ?? "", bar: bar)
                 if e.status == .open || e.status == .entered, blockers.isEmpty,
@@ -201,7 +206,17 @@ struct UpcomingChallengesCard: View {
                         HStack(spacing: 10) {
                             Image(systemName: d.symbol).foregroundStyle(.white).frame(width: 28, height: 28).background(Color.orange.gradient, in: .rect(cornerRadius: 7))
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(d.name).font(.callout.weight(.semibold)).lineLimit(1)
+                                HStack(spacing: 6) {
+                                    Text(d.name).font(.callout.weight(.semibold)).lineLimit(1)
+                                    if d.openTrack {
+                                        Pill(text: "Open", color: .teal, symbol: "lock.open.fill")
+                                            .help("Open-weights prize track.")
+                                    }
+                                    if d.focus == .efficient {
+                                        Pill(text: "Efficiency", color: .mint, symbol: "gauge.with.dots.needle.67percent")
+                                            .help("Efficiency-focused competition.")
+                                    }
+                                }
                                 Text(GrandChallenges.stakesLine(d, state)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer()
@@ -246,27 +261,80 @@ struct ChallengeHistoryCard: View {
     }
 }
 
-struct ChallengeCatalogueCard: View {
-    let state: GameState
+struct ChallengeTrackBadges: View {
+    let def: ChallengeDef
 
     var body: some View {
+        if def.openTrack {
+            Pill(text: "Open weights", color: .teal, symbol: "lock.open.fill")
+                .help("Prize money requires publicly released open-weights entries.")
+        }
+        if def.focus == .efficient {
+            Pill(text: "Efficiency track", color: .mint, symbol: "gauge.with.dots.needle.67percent")
+                .help("Rewards compact models, distillation or power efficiency over raw cluster scale.")
+        }
+        if def.publishes && !def.openTrack {
+            Pill(text: "Open-sources system", color: .indigo, symbol: "chevron.left.forwardslash.chevron.right")
+                .help("Finalists must open-source their submitted system.")
+        }
+    }
+}
+
+struct ChallengeCatalogueCard: View {
+    let state: GameState
+    @State private var trackFilter: TrackFilter = .all
+
+    enum TrackFilter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case open = "Open-weights"
+        case efficiency = "Efficiency"
+        var id: String { rawValue }
+    }
+
+    var body: some View {
+        let filtered = ChallengeCatalog.all.filter { d in
+            switch trackFilter {
+            case .all: true
+            case .open: d.openTrack
+            case .efficiency: d.focus == .efficient
+            }
+        }
+        let openCount = ChallengeCatalog.all.filter(\.openTrack).count
+        let effCount = ChallengeCatalog.all.filter { $0.focus == .efficient }.count
         Card {
-            CardHeader("The challenges", symbol: "books.vertical.fill", subtitle: "What each one tests, and where it stands")
+            CardHeader(title: "The challenges", symbol: "books.vertical.fill",
+                       subtitle: "\(ChallengeCatalog.all.count) competitions · \(openCount) open-weights tracks · \(effCount) efficiency tracks") {
+                Picker("Track", selection: $trackFilter) {
+                    ForEach(TrackFilter.allCases) { f in Text(f.rawValue).tag(f) }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 260)
+                .labelsHidden()
+                .accessibilityLabel("Filter challenges by track")
+            }
             LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
-                ForEach(ChallengeCatalog.all) { d in
+                ForEach(filtered) { d in
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: d.symbol).frame(width: 22).foregroundStyle(.orange)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack {
+                            HStack(spacing: 6) {
                                 Text(d.name).font(.callout.weight(.semibold))
-                                Text(d.mix.map { "\($0.0.short) \(Int(($0.1 * 100).rounded()))%" }.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary)
-                                Spacer()
+                                Spacer(minLength: 0)
                                 Text(status(d)).font(.caption).foregroundStyle(.secondary)
                             }
+                            HStack(spacing: 6) {
+                                ChallengeTrackBadges(def: d)
+                                Text("From \(ScienceView.yearLabel(d.first)) · " + d.mix.map { "\($0.0.short) \(Int(($0.1 * 100).rounded()))%" }.joined(separator: " · "))
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
                             Text("\(d.grandGoal). \(d.basis)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            if !d.knowhow.isEmpty {
-                                Text("Helps: " + d.knowhow.map { "\(ResearchCatalog.byID[$0.0]?.name ?? $0.0) +\(Int($0.1))\(state.researched.contains($0.0) ? " ✓" : "")" }.joined(separator: ", ")
-                                     + (d.labs.isEmpty ? "" : "; a \(d.labs.map(\.rawValue).joined(separator: " or ")) lab +3"))
+                            if !d.knowhow.isEmpty || !d.labs.isEmpty {
+                                let researchPart = d.knowhow.map { "\(ResearchCatalog.byID[$0.0]?.name ?? $0.0) +\(Int($0.1))\(state.researched.contains($0.0) ? " ✓" : "")" }.joined(separator: ", ")
+                                let labPart = d.labs.map { ScienceCatalog.lab($0).name }.joined(separator: ", ")
+                                let helps = [researchPart.isEmpty ? nil : researchPart,
+                                             labPart.isEmpty ? nil : "Labs (+3): \(labPart)"].compactMap { $0 }.joined(separator: " · ")
+                                Text("Helps: \(helps)")
                                     .font(.caption2).foregroundStyle(.tertiary)
                             }
                         }
@@ -291,12 +359,26 @@ struct OpenSourceSection: View {
     var body: some View {
         let c = state.challenges
         KPIRow {
-            StatTile(title: "Stars", value: Fmt.count(c.stars), detail: "\(c.repos.count) project\(c.repos.count == 1 ? "" : "s")", symbol: "star.fill", tint: .yellow)
+            StatTile(title: "Stars", value: Fmt.count(c.stars), detail: Fmt.plural(c.repos.count, "project"), symbol: "star.fill", tint: .yellow)
             StatTile(title: "Forks", value: Fmt.count(c.forks), detail: "Fine-tunes and derivatives", symbol: "arrow.triangle.branch", tint: .teal)
             StatTile(title: "Contributors", value: Fmt.int(Int(c.contributors)), detail: "\(c.contributorHires) asked to join you", symbol: "person.3.fill", tint: .blue)
             StatTile(title: "Goodwill", value: "\(Int(c.goodwill.rounded()))/100", detail: c.grants ? "Grants and bounties on" : "How the community sees you", symbol: "heart.fill", tint: .pink)
-            StatTile(title: "Safety scrutiny", value: "\(Int(c.scrutiny.rounded()))/100", detail: c.incidents > 0 ? "\(c.incidents) incident\(c.incidents == 1 ? "" : "s")" : "Incidents start above 25",
+            StatTile(title: "Safety scrutiny", value: "\(Int(c.scrutiny.rounded()))/100", detail: c.incidents > 0 ? Fmt.plural(c.incidents, "incident") : "Incidents start above 25",
                      symbol: "exclamationmark.shield.fill", tint: c.scrutiny > 50 ? .red : .orange)
+        }
+        if state.traits.openCommunity.isFinite, abs(state.traits.openCommunity) > 0.005 {
+            let trait = clamp(state.traits.openCommunity, -0.5, 1.0)
+            let mult = OpenSource.communityMultiplier(state)
+            let help = "From your doctrine, founder background, culture perks and synergies. Multiplies repo star potential (×\(Fmt.trim(mult, 2))), open-weights ecosystem growth and top-contributor recruiting pull."
+            HStack(spacing: 8) {
+                Pill(text: "Open community \(trait >= 0 ? "+" : "−")\(Fmt.pct(abs(trait), decimals: 0)) (×\(Fmt.trim(mult, 2)))",
+                     color: trait >= 0 ? Color.teal : Color.orange, symbol: "globe.badge.chevron.backward")
+                    .help(help)
+                    .accessibilityLabel("Open community trait modifier \(trait >= 0 ? "plus" : "minus") \(Fmt.pct(abs(trait), decimals: 0)), star potential times \(Fmt.trim(mult, 2))")
+                Text("Scales repo star potential, open-weights ecosystem lift and contributor hiring pull.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
         }
         HStack(alignment: .top, spacing: Theme.gap) {
             CommunityEffectsCard(state: state)
@@ -323,7 +405,11 @@ struct CommunityEffectsCard: View {
             CardHeader("What the community does for you", symbol: "sparkles", subtitle: "Updated on the first of each month")
             row("Developer ecosystem", "+\(Fmt.trim(lift, 1)) points toward its target (now \(Int(s.marketMoves.devEcosystem.rounded()))/100: API demand +\(Fmt.trim((Launches.ecosystemFactor(s) - 1) * 100, 1))%)", "chevron.left.forwardslash.chevron.right", .green)
             row("Standing", "Researchers +\(Fmt.trim(OpenSource.standing(s, .researchers), 1)), developers +\(Fmt.trim(OpenSource.standing(s, .developers), 1)) on the World page; better candidates follow researchers", "person.2.fill", .blue)
-            row("Recruiting", "\(s.challenges.contributorHires) top contributor\(s.challenges.contributorHires == 1 ? "" : "s") applied so far; more contributors, more applications", "person.badge.plus", .blue)
+            row("Recruiting", "\(Fmt.plural(s.challenges.contributorHires, "top contributor")) applied so far; more contributors, more applications", "person.badge.plus", .blue)
+            if s.traits.openCommunity.isFinite, abs(s.traits.openCommunity) > 0.005 {
+                let mult = OpenSource.communityMultiplier(s)
+                row("Lab identity", "Open-community modifier scales repo star potential ×\(Fmt.trim(mult, 2)) and lifts ecosystem and recruiting pull", "globe.badge.chevron.backward", s.traits.openCommunity >= 0 ? Color.teal : Color.orange)
+            }
             row("Rivals catch up", rival > 0 ? "Your tools give every rival +\(Fmt.trim(rival, 3)) capability, about \(Fmt.trim(rival / monthGain, 1)) months of progress. Open weights let them build on up to 70% of any lead." : "Nothing of yours they build on yet. Open weights let rivals build on up to 70% of any lead.", "figure.run", .orange)
             row("Safety scrutiny", s.challenges.scrutiny > 25 ? "\(Int(s.challenges.scrutiny)): incidents are possible (stripped fine-tunes, regulators' letters). It fades about 7% a month; a safety classifier or eval harness calms it." : "\(Int(s.challenges.scrutiny)): quiet. Powerful open weights raise it fast.", "exclamationmark.shield.fill", s.challenges.scrutiny > 50 ? .red : .orange)
             row("Cost", "\(Fmt.money(OpenSource.monthlyCost(s)))/month for maintainers\(s.challenges.grants ? " and grants" : ""); \(Fmt.money(s.challenges.spent)) so far", "banknote", .secondary)
@@ -397,7 +483,7 @@ struct ReposCard: View {
                             if r.kind != .model {
                                 Toggle("Maintained", isOn: Binding(get: { r.maintained }, set: { on in store.act { $0.setRepoMaintained(r.id, on) } }))
                                     .toggleStyle(.switch).controlSize(.small)
-                                    .help("\(maintCount) maintainers · \(Fmt.money(Double(maintCount) * maintMonth))/month")
+                                    .help("\(Fmt.plural(maintCount, "maintainer")) · \(Fmt.money(Double(maintCount) * maintMonth))/month")
                             }
                         }
                     }
@@ -443,10 +529,11 @@ struct OpenToolsCard: View {
                             } else {
                                 Button("Open-source it") { store.act("\(toolName) is open source") { $0.openSourceTool(t.id) } }
                                     .controlSize(.small)
+                                    .help("Publish \(toolName) under a permissive licence (\(Fmt.plural(t.maintainers, "maintainer"))).")
                             }
                         }
                         Text("↑ \(t.upside)  ↓ \(t.downside)").font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Text("Up to ~\(Fmt.count(t.stars * era)) stars today · ecosystem +\(Int(t.ecosystem)) · \(t.maintainers) maintainer\(t.maintainers == 1 ? "" : "s") (\(Fmt.money(Double(t.maintainers) * maintMonth))/mo)"
+                        Text("Up to ~\(Fmt.count(t.stars * era)) stars today · ecosystem +\(Int(t.ecosystem)) · \(Fmt.plural(t.maintainers, "maintainer")) (\(Fmt.money(Double(t.maintainers) * maintMonth))/mo)"
                              + (t.rivalC > 0 ? " · rivals +\(Fmt.trim(t.rivalC, 2)) capability" : "") + (t.scrutiny != 0 ? " · scrutiny \(t.scrutiny > 0 ? "+" : "")\(Int(t.scrutiny))" : ""))
                             .font(.caption2).foregroundStyle(.tertiary)
                     }
@@ -496,8 +583,11 @@ struct OpenWeightsCard: View {
                     }
                 }
             }
-            if ChallengeCatalog.all.contains(where: { $0.openTrack && state.challenges.claimed[$0.id] == nil }) {
-                Label("The Gauss Prize pays only for open-weights entries.", systemImage: "function").font(.caption).foregroundStyle(.secondary)
+            let openPrize = ChallengeCatalog.all.filter { $0.openTrack && state.challenges.claimed[$0.id] == nil }
+            if !openPrize.isEmpty {
+                Label("\(Fmt.plural(openPrize.count, "open-weights prize challenge")) remaining: \(openPrize.map(\.short).joined(separator: ", ")).", systemImage: "lock.open.fill")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

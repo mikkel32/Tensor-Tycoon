@@ -7,6 +7,7 @@ struct BenchmarksView: View {
     @State private var kindFilter: BenchKind? = nil
     @State private var query = ""
     @State private var liveOnly = false
+    @State private var only2026 = false
 
     var body: some View {
         let s = store.game
@@ -17,52 +18,96 @@ struct BenchmarksView: View {
         let released = d.board.filter(\.released)
         let mine = d.board.filter(\.isPlayer)
         let generatedCount = all.filter(\.generated).count
+        let count2026 = all.filter { $0.introduced.year == 2026 }.count
         let upcomingCount = all.filter { $0.introduced > s.date.ym }.count
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let hasFilters = !q.isEmpty || kindFilter != nil || liveOnly || only2026
         let visible = all.filter { b in
             (kindFilter == nil || b.kind == kindFilter)
                 && (!liveOnly || b.isActive(s.date, saturated: s.benchSaturated))
+                && (!only2026 || b.introduced.year == 2026)
                 && (q.isEmpty || b.name.lowercased().contains(q) || b.about.lowercased().contains(q))
         }
         let families = Dictionary(grouping: visible, by: \.family)
-            .sorted { ($0.value.map(\.mid).max() ?? 0) > ($1.value.map(\.mid).max() ?? 0) }
+            .sorted {
+                let a = $0.value.map(\.mid).max() ?? 0
+                let b = $1.value.map(\.mid).max() ?? 0
+                return a != b ? a > b : $0.key < $1.key
+            }
         let active = all.filter { $0.isActive(s.date, saturated: s.benchSaturated) }
-        Page(title: "Benchmarks", subtitle: "Real benchmarks from SQuAD to ARC-AGI-3 — knowledge, math, code, agents, vision, speech, long context, instruction following, safety and dangerous capabilities. When models from two labs pass a benchmark's saturation line it retires, and a harder successor pitched at the field appears.", screen: .benchmarks) {
+        Page(title: "Benchmarks", subtitle: "Real benchmarks from SQuAD to ARC-AGI-3 — knowledge, math, code, agents, vision, speech, long context, instruction following, safety, and dangerous capabilities. When models from two labs pass a benchmark's saturation line it retires, and a harder successor pitched at the field appears.", screen: .benchmarks) {
             KPIRow(minWidth: 190) {
-                StatTile(title: "Benchmarks tracked", value: "\(all.count)", detail: "\(generatedCount) created during your game", symbol: "checklist", tint: .blue)
-                StatTile(title: "Live", value: "\(active.count)", detail: "Not yet saturated", symbol: "flame.fill", tint: .orange)
-                StatTile(title: "Saturated", value: "\(s.benchSaturated.count)", detail: "Rotate out of the index as successors arrive", symbol: "checkmark.seal.fill", tint: .green)
-                StatTile(title: "Upcoming", value: "\(upcomingCount)", detail: "Announced, not released", symbol: "calendar.badge.clock", tint: .purple)
+                StatTile(title: "Benchmarks tracked", value: Fmt.int(all.count), detail: "\(Fmt.int(generatedCount)) generated · \(Fmt.int(count2026)) from 2026", symbol: "checklist", tint: .blue)
+                StatTile(title: "Live", value: Fmt.int(active.count), detail: "Active, not yet saturated", symbol: "flame.fill", tint: .orange)
+                StatTile(title: "Saturated", value: Fmt.int(s.benchSaturated.count), detail: "Rotate out as successors arrive", symbol: "checkmark.seal.fill", tint: .green)
+                StatTile(title: "Upcoming", value: Fmt.int(upcomingCount), detail: "Announced, not yet released", symbol: "calendar.badge.clock", tint: .purple)
             }
 
             HStack(alignment: .top, spacing: Theme.gap) {
                 Card {
                     CardHeader("Intelligence Index — current composition", symbol: "function",
-                               subtitle: "10 text benchmarks from the hardest to nearly saturated. A saturated one stays until a successor is ready; slots rotate one at a time and a newcomer phases in over eight weeks.")
-                    ForEach(d.indexSet) { b in
-                        let sota = best(b, in: released)
-                        let you = best(b, in: mine)
-                        let retiring = s.benchSaturated[b.id] != nil
-                        Button { selected = byID[b.id] ?? b } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: b.kind.symbol).foregroundStyle(b.kind.color).frame(width: 18)
-                                Text(b.name).font(.callout.weight(.medium)).lineLimit(1).frame(width: 190, alignment: .leading)
-                                Meter(value: ((sota?.1 ?? 0) - b.floor) / max(1, b.ceiling - b.floor), tint: .orange, height: 8)
-                                Text("SOTA \(b.format(sota?.1 ?? 0))").font(.caption.monospacedDigit()).frame(width: 84, alignment: .trailing)
-                                Text("You \(you.map { b.format($0.1) } ?? "—")").font(.caption.monospacedDigit()).foregroundStyle(Color.accentColor).frame(width: 74, alignment: .trailing)
-                                if let bl = b.blend {
-                                    Text(verbatim: "\(Int((bl.t * 100).rounded()))% in").font(.caption2).foregroundStyle(.purple).frame(width: 62, alignment: .trailing)
-                                        .help("Phasing in until \(bl.full.gameShort): its slot still partly scores \(bl.from.map(\.name).joined(separator: ", ")). Scores here are the blend.")
-                                } else if retiring {
-                                    Text("Saturated").font(.caption2).foregroundStyle(.green).frame(width: 62, alignment: .trailing)
-                                        .help("Saturated: it leaves the index when a successor is ready.")
-                                } else {
-                                    Text("Live").font(.caption2).foregroundStyle(.secondary).frame(width: 62, alignment: .trailing)
+                               subtitle: "\(Fmt.plural(d.indexSet.count, "text benchmark")) from the hardest to nearly saturated. A saturated one stays until a successor is ready; slots rotate one at a time and a newcomer phases in over eight weeks.")
+                    if d.indexSet.isEmpty {
+                        EmptyStateView(symbol: "function", title: "No index benchmarks yet",
+                                       message: "Active text benchmarks appear here once they launch.", compact: true)
+                    } else {
+                        ForEach(d.indexSet) { b in
+                            let sota = best(b, in: released)
+                            let you = best(b, in: mine)
+                            let retiring = s.benchSaturated[b.id] != nil
+                            let satFrac = (b.saturation - b.floor) / max(1, b.ceiling - b.floor)
+                            let sotaFrac = sota.map { ($0.1 - b.floor) / max(1, b.ceiling - b.floor) } ?? 0
+                            let statusText = b.blend.map { "\(Int(($0.t * 100).rounded()))% in" } ?? (retiring ? "Saturated" : "Live")
+                            Button { selected = byID[b.id] ?? b } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: b.kind.symbol)
+                                        .foregroundStyle(b.kind.color)
+                                        .frame(width: 18)
+                                        .accessibilityHidden(true)
+                                    HStack(spacing: 5) {
+                                        Text(b.name).font(.callout.weight(.medium)).lineLimit(1)
+                                        if b.introduced.year == 2026 {
+                                            Bench2026Badge(introduced: b.introduced)
+                                        }
+                                    }
+                                    .frame(width: 215, alignment: .leading)
+                                    BenchProgressBar(value: sotaFrac, saturation: satFrac, saturated: retiring)
+                                        .equatable()
+                                    Text(sota.map { "SOTA \(b.format($0.1))" } ?? "SOTA —")
+                                        .font(.caption.monospacedDigit())
+                                        .frame(width: 88, alignment: .trailing)
+                                    Text("You \(you.map { b.format($0.1) } ?? "—")")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(Color.accentColor)
+                                        .frame(width: 76, alignment: .trailing)
+                                    if let bl = b.blend {
+                                        Text(verbatim: "\(Int((bl.t * 100).rounded()))% in")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(Color.purple)
+                                            .frame(width: 62, alignment: .trailing)
+                                            .help("Phasing in until \(bl.full.gameShort): its slot still partly scores \(bl.from.map(\.name).joined(separator: ", ")). Scores here are the blend.")
+                                    } else if retiring {
+                                        Text("Saturated")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(Color.green)
+                                            .frame(width: 62, alignment: .trailing)
+                                            .help("Saturated: two labs crossed \(b.format(b.saturation)). It leaves the index when a successor is ready.")
+                                    } else {
+                                        Text("Live")
+                                            .font(.caption2)
+                                            .foregroundStyle(Color.secondary)
+                                            .frame(width: 62, alignment: .trailing)
+                                            .help("Live: saturates when two labs reach \(b.format(b.saturation)).")
+                                    }
                                 }
+                                .contentShape(.rect)
                             }
-                            .contentShape(.rect)
+                            .buttonStyle(.plain)
+                            .help("\(b.about)\nClick to inspect SOTA history and your models.")
+                            .accessibilityLabel("\(b.name)\(b.introduced.year == 2026 ? ", 2026 release" : ""), \(statusText), \(sota.map { "SOTA \(b.format($0.1))" } ?? "no SOTA yet"), you \(you.map { b.format($0.1) } ?? "none")")
                         }
-                        .buttonStyle(.plain)
+                        Divider()
+                        SaturationLegend()
                     }
                 }
                 FrontierSafetyCard(state: s, released: released, mine: mine)
@@ -72,12 +117,33 @@ struct BenchmarksView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 12) {
                     Text("All benchmarks").font(.title2.weight(.bold))
-                    Text("\(visible.count) shown").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    Text("\(Fmt.plural(visible.count, "benchmark")) shown").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                     Spacer()
+                    if hasFilters {
+                        Button {
+                            query = ""
+                            kindFilter = nil
+                            liveOnly = false
+                            only2026 = false
+                        } label: {
+                            Label("Reset filters", systemImage: "arrow.counterclockwise")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Clear search text, category, and toggle filters")
+                    }
                     TextField("Search benchmarks", text: $query)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 220)
-                    Toggle("Live only", isOn: $liveOnly).toggleStyle(.switch)
+                        .accessibilityLabel("Search benchmarks")
+                    Toggle("Live only", isOn: $liveOnly)
+                        .toggleStyle(.switch)
+                        .help("Show only released benchmarks that have not yet saturated")
+                    if count2026 > 0 {
+                        Toggle("2026", isOn: $only2026)
+                            .toggleStyle(.switch)
+                            .help("Show only the \(Fmt.plural(count2026, "benchmark")) introduced in 2026")
+                    }
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -97,11 +163,12 @@ struct BenchmarksView: View {
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 420), spacing: 14, alignment: .top)], spacing: 14) {
                 ForEach(families, id: \.key) { fam in
-                    let members = fam.value.sorted { $0.introduced < $1.introduced }
+                    let members = fam.value.sorted { $0.introduced != $1.introduced ? $0.introduced < $1.introduced : $0.id < $1.id }
                     Card {
                         CardHeader(title: BenchmarkCatalog.families[fam.key]?.name ?? fam.key, symbol: members.first?.kind.symbol) {
                             if BenchmarkCatalog.families[fam.key]?.regenerates == true {
                                 Pill(text: "Regenerates", color: .purple, symbol: "arrow.triangle.2.circlepath")
+                                    .help("When two labs pass the saturation threshold, this family commissions a harder successor.")
                             }
                         }
                         ForEach(members) { b in
@@ -111,7 +178,19 @@ struct BenchmarksView: View {
                 }
             }
             if families.isEmpty {
-                Text("No benchmarks match.").foregroundStyle(.secondary)
+                Card {
+                    EmptyStateView(symbol: "magnifyingglass",
+                                   title: "No benchmarks match",
+                                   message: "No benchmarks match your current search or filter settings.",
+                                   actionTitle: hasFilters ? "Reset filters" : nil,
+                                   action: hasFilters ? {
+                                       query = ""
+                                       kindFilter = nil
+                                       liveOnly = false
+                                       only2026 = false
+                                   } : nil,
+                                   compact: true)
+                }
             }
         }
         .sheet(item: $selected) { b in BenchmarkDetail(bench: b) }
@@ -127,6 +206,36 @@ struct BenchmarksView: View {
     }
 }
 
+private struct Bench2026Badge: View {
+    let introduced: YM
+
+    var body: some View {
+        Pill(text: "2026", color: .cyan, symbol: "sparkles")
+            .help("2026 benchmark release (introduced \(introduced.label)).")
+    }
+}
+
+private struct SaturationLegend: View {
+    var body: some View {
+        HStack(spacing: 12) {
+            LegendItem(color: .orange, label: "Live SOTA")
+            LegendItem(color: .green, label: "Saturated (2+ labs)")
+            HStack(spacing: 5) {
+                Rectangle()
+                    .fill(Color.red.opacity(0.75))
+                    .frame(width: 2.5, height: 11)
+                    .accessibilityHidden(true)
+                Text("Saturation line").lineLimit(1)
+            }
+            .font(.caption)
+            LegendItem(color: .cyan, label: "2026 release")
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(.secondary)
+        .help("Orange bars show live SOTA progress from random guessing to ceiling; green bars mark saturated benchmarks where two labs crossed the red saturation line.")
+    }
+}
+
 private struct KindChip: View {
     let label: String
     let symbol: String
@@ -138,9 +247,9 @@ private struct KindChip: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Image(systemName: symbol)
+                Image(systemName: symbol).accessibilityHidden(true)
                 Text(label)
-                Text("\(count)").foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
+                Text(Fmt.int(count)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
             }
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 10)
@@ -150,6 +259,9 @@ private struct KindChip: View {
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
+        .help("Filter by \(label.lowercased()) benchmarks")
+        .accessibilityLabel("\(label), \(Fmt.plural(count, "benchmark"))")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -176,28 +288,37 @@ private struct FrontierSafetyCard: View {
             DangerGauge(world: world == nil ? nil : worldPair.score, yours: yours == nil ? nil : yoursPair.score)
                 .equatable()
                 .frame(height: 64)
+            if world == nil && yours == nil {
+                Text("No models have been released yet. Threshold positions appear after the first public release.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let world {
                 let t = SafetyFramework.tier(world.profile)
                 HStack {
-                    Text("World's most capable: \(world.model)").font(.caption)
+                    Text("World's most capable: \(world.model)").font(.caption).lineLimit(1)
                     Spacer()
                     Pill(text: t.label, color: t.color)
+                        .help(t.detail)
                 }
             }
             if let yours {
                 let t = SafetyFramework.tier(yours.profile)
                 HStack {
-                    Text("Yours: \(yours.model)").font(.caption)
+                    Text("Yours: \(yours.model)").font(.caption).lineLimit(1)
                     Spacer()
                     Pill(text: t.label, color: t.color)
+                        .help(t.detail)
                 }
                 if let m = yourModel, t >= .high {
                     let ok = m.safety >= t.requiredSafety
-                    Label(ok ? "Safety \(Int(m.safety)) meets the bar (\(Int(t.requiredSafety))) — ships with safeguards (a bit slower to serve)."
-                             : "Safety \(Int(m.safety)) is below the bar (\(Int(t.requiredSafety))). Releasing it anyway costs brand and invites incidents.",
+                    Label(ok ? "Safety \(Int(m.safety.rounded())) meets the bar (\(Int(t.requiredSafety.rounded()))) — ships with safeguards (a bit slower to serve)."
+                             : "Safety \(Int(m.safety.rounded())) is below the bar (\(Int(t.requiredSafety.rounded()))). Releasing it anyway costs brand and invites incidents.",
                           systemImage: ok ? "checkmark.shield.fill" : "xmark.shield.fill")
                         .font(.caption)
-                        .foregroundStyle(ok ? .green : .red)
+                        .foregroundStyle(ok ? Color.green : Color.red)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Text("Modelled on Anthropic's RSP, OpenAI's Preparedness Framework and Google DeepMind's Frontier Safety Framework. Raise model safety with the safety post-training stage, RLHF, a safety team and safety research.")
@@ -228,21 +349,34 @@ private struct DangerGauge: View, Equatable {
                 ctx.draw(Text(label).font(.system(size: 9, weight: .semibold)).foregroundStyle(Color.secondary),
                          at: CGPoint(x: x, y: 50), anchor: .center)
             }
-            if let world {
+            if let world, let yours {
+                let wx = w * CGFloat(SafetyFramework.gauge(world))
+                let yx = w * CGFloat(SafetyFramework.gauge(yours))
+                let close = abs(wx - yx) < 38
+                Self.drawMarker("World", color: .secondary, x: wx, textShift: close ? (wx <= yx ? -18 : 18) : 0, in: &ctx, width: w)
+                Self.drawMarker("You", color: .accentColor, x: yx, textShift: close ? (yx < wx ? -18 : 18) : 0, in: &ctx, width: w)
+            } else if let world {
                 Self.drawMarker("World", color: .secondary, x: w * CGFloat(SafetyFramework.gauge(world)), in: &ctx, width: w)
-            }
-            if let yours {
+            } else if let yours {
                 Self.drawMarker("You", color: .accentColor, x: w * CGFloat(SafetyFramework.gauge(yours)), in: &ctx, width: w)
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Frontier safety threshold gauge")
+        .accessibilityValue(gaugeSummary)
     }
 
-    private static func drawMarker(_ text: String, color: Color, x: CGFloat, in ctx: inout GraphicsContext, width: CGFloat) {
+    private var gaugeSummary: String {
+        var parts: [String] = []
+        if let world { parts.append("World \(Fmt.odds(SafetyFramework.gauge(world)))") }
+        if let yours { parts.append("You \(Fmt.odds(SafetyFramework.gauge(yours)))") }
+        return parts.isEmpty ? "No released models yet" : parts.joined(separator: ", ")
+    }
+
+    private static func drawMarker(_ text: String, color: Color, x: CGFloat, textShift: CGFloat = 0, in ctx: inout GraphicsContext, width: CGFloat) {
         let resolved = ctx.resolve(Text(text).font(.system(size: 9, weight: .bold)).foregroundStyle(color))
         let halfW = resolved.measure(in: CGSize(width: width, height: 20)).width / 2
-        let textX = min(max(halfW, x), max(halfW, width - halfW))
+        let textX = min(max(halfW, x + textShift), max(halfW, width - halfW))
         ctx.draw(resolved, at: CGPoint(x: textX, y: 7), anchor: .center)
         var tri = Path()
         tri.move(to: CGPoint(x: x - 4, y: 14))
@@ -271,13 +405,15 @@ private struct BenchProgressBar: View, Equatable {
                 ctx.fill(Path(roundedRect: CGRect(x: 0, y: barY, width: fw, height: barH), cornerRadius: barH / 2),
                          with: .color(saturated ? Color.green : Color.orange))
             }
-            let satX = w * CGFloat(clamp(saturation, 0, 1)) - 1
+            let satX = clamp(w * CGFloat(clamp(saturation, 0, 1)) - 1, 0, max(0, w - 2))
             ctx.fill(Path(CGRect(x: satX, y: 0, width: 2, height: size.height)),
-                     with: .color(Color.red.opacity(0.7)))
+                     with: .color(Color.red.opacity(0.75)))
         }
         .frame(height: 11)
+        .help("\(saturated ? "Saturated" : "Live") — red line marks the saturation threshold (\(Fmt.odds(saturation)) of range)")
         .accessibilityElement(children: .ignore)
-        .accessibilityValue(Fmt.odds(value))
+        .accessibilityLabel(saturated ? "Saturated benchmark progress" : "Live benchmark progress")
+        .accessibilityValue("\(Fmt.odds(value)) of range; saturation at \(Fmt.odds(saturation))")
     }
 }
 
@@ -297,31 +433,44 @@ private struct BenchRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(b.name).font(.callout.weight(.semibold))
-                    if b.generated { Pill(text: "New", color: .purple, symbol: "sparkle") }
+                    if b.introduced.year == 2026 { Bench2026Badge(introduced: b.introduced) }
+                    if b.generated {
+                        Pill(text: "New", color: .purple, symbol: "sparkle")
+                            .help("Generated dynamically after an earlier benchmark in this family saturated.")
+                    }
                     Spacer()
                     if upcoming {
                         Pill(text: "Launches \(b.introduced.label)", color: .purple)
+                            .help("Announced for \(b.introduced.label); scores become active then.")
                     } else if let d = saturated {
                         Pill(text: "Saturated \(d.gameMonth)", color: .green, symbol: "checkmark")
+                            .help("Two labs crossed \(b.format(b.saturation)) on \(d.gameShort).")
                     } else {
                         Pill(text: "Live", color: .orange, symbol: "flame.fill")
+                            .help("Active benchmark — saturates when two labs reach \(b.format(b.saturation)).")
                     }
                 }
                 if !upcoming {
                     HStack(spacing: 8) {
                         BenchProgressBar(
-                            value: ((sota?.1 ?? 0) - b.floor) / max(1, b.ceiling - b.floor),
+                            value: sota.map { ($0.1 - b.floor) / max(1, b.ceiling - b.floor) } ?? 0,
                             saturation: (b.saturation - b.floor) / max(1, b.ceiling - b.floor),
                             saturated: saturated != nil
                         )
                         .equatable()
-                        Text(b.format(sota?.1 ?? 0)).font(.caption.monospacedDigit()).frame(width: 58, alignment: .trailing)
+                        Text(sota.map { b.format($0.1) } ?? "—")
+                            .font(.caption.monospacedDigit())
+                            .frame(width: 62, alignment: .trailing)
                     }
                     HStack {
                         Text(saturated != nil ? "Saturated by \(s.benchSaturatedBy[b.id] ?? "—")" : "SOTA: \(sota.map { "\($0.0.model) (\($0.0.lab))" } ?? "—")")
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         Spacer()
-                        if let you { Text("You: \(b.format(you.1))").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(Color.accentColor) }
+                        if let you {
+                            Text("You: \(b.format(you.1))")
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
                     }
                 } else {
                     Text(b.about).font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -331,6 +480,8 @@ private struct BenchRow: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .help("\(b.about)\nClick for SOTA history and details.")
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -351,9 +502,15 @@ private struct BenchmarkSOTAChart: View, Equatable {
                 LineMark(x: .value("Date", h.0), y: .value("Score", h.1)).interpolationMethod(.stepEnd)
                 PointMark(x: .value("Date", h.0), y: .value("Score", h.1))
             }
-            RuleMark(y: .value("Saturation", saturation)).foregroundStyle(.red.opacity(0.6)).lineStyle(StrokeStyle(dash: [4, 3]))
+            RuleMark(y: .value("Saturation", saturation))
+                .foregroundStyle(.red.opacity(0.6))
+                .lineStyle(StrokeStyle(dash: [4, 3]))
+                .annotation(position: .top, alignment: .trailing) {
+                    Text("Saturation").font(.caption2).foregroundStyle(.red)
+                }
         }
-        .chartYScale(domain: min(0, floor)...max(100, ceiling))
+        .chartYScale(domain: min(0, floor)...max(ceiling, saturation, floor + 1))
+        .accessibilityLabel("State of the art score history")
     }
 }
 
@@ -369,8 +526,9 @@ private struct BenchmarkDetail: View {
     @ViewBuilder
     private func content(_ s: GameState) -> some View {
         let d = store.derived
+        let upcoming = bench.introduced > s.date.ym
         let entries = d.board.filter(\.released).sorted { $0.date < $1.date }
-        var running = 0.0
+        var running = -Double.infinity
         let history: [(Date, Double)] = entries.compactMap { e in
             let v = e.score(bench)
             if v > running { running = v; return (e.date, v) }
@@ -379,9 +537,15 @@ private struct BenchmarkDetail: View {
         let mine = d.board.filter(\.isPlayer).sorted { $0.score(bench) > $1.score(bench) }
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Image(systemName: bench.kind.symbol).font(.title).foregroundStyle(.purple)
-                VStack(alignment: .leading) {
-                    Text(bench.name).font(.title.weight(.bold))
+                Image(systemName: bench.kind.symbol)
+                    .font(.title)
+                    .foregroundStyle(bench.kind.color)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text(bench.name).font(.title.weight(.bold))
+                        if bench.introduced.year == 2026 { Bench2026Badge(introduced: bench.introduced) }
+                    }
                     Text("\(bench.kind.label) · introduced \(bench.introduced.label)\(bench.generated ? " · created in your timeline" : "")").foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -389,16 +553,22 @@ private struct BenchmarkDetail: View {
             }
             Text(bench.about)
             HStack(spacing: 20) {
+                SpecRow(label: "Family", value: BenchmarkCatalog.families[bench.family]?.name ?? bench.family)
                 SpecRow(label: "Human baseline", value: bench.human)
-                SpecRow(label: "Saturates at", value: bench.format(bench.saturation))
+            }
+            HStack(spacing: 20) {
                 SpecRow(label: "Random guessing", value: bench.format(bench.floor))
+                SpecRow(label: "Saturates at", value: bench.format(bench.saturation))
+                SpecRow(label: "Ceiling", value: bench.format(bench.ceiling))
             }
             if let sat = s.benchSaturated[bench.id] {
-                Label("Saturated \(sat.gameShort) by \(s.benchSaturatedBy[bench.id] ?? "—")", systemImage: "checkmark.seal.fill").foregroundStyle(.green)
+                Label("Saturated \(sat.gameShort) by \(s.benchSaturatedBy[bench.id] ?? "—")", systemImage: "checkmark.seal.fill").foregroundStyle(Color.green)
             }
             Card {
                 CardHeader("State of the art over time", symbol: "chart.line.uptrend.xyaxis")
-                if history.isEmpty {
+                if upcoming {
+                    Text("Launches \(bench.introduced.label) — no models scored yet.").foregroundStyle(.secondary)
+                } else if history.isEmpty {
                     Text("No models have attempted it yet.").foregroundStyle(.secondary)
                 } else {
                     BenchmarkSOTAChart(history: history, floor: bench.floor, ceiling: bench.ceiling, saturation: bench.saturation)
@@ -408,15 +578,18 @@ private struct BenchmarkDetail: View {
             }
             if !mine.isEmpty {
                 Card {
-                    CardHeader("Your models", symbol: "cube.box")
+                    CardHeader("Your models", symbol: "cube.box", subtitle: upcoming ? "Projected scores — launches \(bench.introduced.label)" : nil)
                     ForEach(mine.prefix(6)) { e in
-                        HStack {
+                        HStack(spacing: 6) {
                             Text(e.model)
+                            if !e.released { Pill(text: "unreleased", color: .orange) }
                             Spacer()
                             Text(bench.format(e.score(bench))).monospacedDigit().fontWeight(.semibold)
                         }
                     }
                 }
+            } else if !upcoming {
+                Text("Release a model to compare your scores here.").font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(22)

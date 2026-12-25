@@ -48,6 +48,12 @@ enum OpenSource {
     /// Open weights: near the frontier is quality 1, a full order of magnitude behind is worth little.
     static func modelQuality(_ m: AIModel, _ s: GameState) -> Double { clamp(1 + (m.c - Macro.frontier(s.year)) * 0.8, 0.1, 1.3) }
 
+    /// Open-community multiplier from doctrine, founder background, culture perks and synergies (matching `People.swift` clamp).
+    static func communityMultiplier(_ s: GameState) -> Double {
+        let trait = s.traits.openCommunity.isFinite ? clamp(s.traits.openCommunity, -0.5, 1.0) : 0
+        return max(0.5, 1 + trait)
+    }
+
     /// Stars a repo can reach today.
     static func potential(_ r: OpenRepo, _ s: GameState) -> Double {
         let base: Double
@@ -60,7 +66,7 @@ enum OpenSource {
         case .challenge: base = 4_000
         }
         let care = r.maintained || r.kind == .model ? 1.0 : 0.7
-        return base * q * q * era(s.year) * care * (1 + s.challenges.goodwill / 200) * (s.challenges.grants ? 1.15 : 1)
+        return base * q * q * era(s.year) * care * (1 + s.challenges.goodwill / 200) * (s.challenges.grants ? 1.15 : 1) * communityMultiplier(s)
     }
 
     static func contributorRate(_ r: OpenRepo) -> Double {
@@ -152,9 +158,9 @@ enum OpenSource {
         if !on {
             s.challenges.goodwill = max(0, s.challenges.goodwill - 4)
             Stakeholders.move(&s, ["developers": -1], "Stopped maintaining \(s.challenges.repos[i].name)")
-            note(&s, "You stopped maintaining \(s.challenges.repos[i].name); contributors drift away.")
+            note(&s, "Maintenance paused on \(s.challenges.repos[i].name); contributors drift away.")
         } else {
-            note(&s, "Maintainers are back on \(s.challenges.repos[i].name).")
+            note(&s, "Maintenance resumed on \(s.challenges.repos[i].name).")
         }
         return nil
     }
@@ -401,7 +407,7 @@ enum OpenLab {
                   + " · you: \(e.place > 0 ? Contests.ordinal(e.place) : "not entered") · prize \(Fmt.money(e.prize))\(e.grandBy.isEmpty ? "" : " · grand prize \(GrandChallenges.teamName(e.grandBy, s))")")
         }
         guard day % 30 == 0 else { return }
-        print("    OPENLAB: prizes \(Fmt.money(c.prizeMoney)) · wins \(c.wins) podiums \(c.podiums) grand \(c.grandPrizes) · stars \(Fmt.count(c.stars)) forks \(Fmt.count(c.forks)) contributors \(Int(c.contributors)) · goodwill \(Fmt.trim(c.goodwill, 1)) scrutiny \(Fmt.trim(c.scrutiny, 1)) · eco lift \(Fmt.trim(OpenSource.ecosystemLift(s), 1)) devEco \(Fmt.trim(s.marketMoves.devEcosystem, 1)) · standing +\(Fmt.trim(OpenSource.standing(s, .researchers), 1)) res / +\(Fmt.trim(OpenSource.standing(s, .developers), 1)) dev · rivals +\(Fmt.trim(OpenSource.rivalC(s), 3)) c · cost \(Fmt.money(OpenSource.monthlyCost(s)))/mo · hires \(c.contributorHires) incidents \(c.incidents) · best rival c \(Fmt.trim(s.competitors.flatMap(\.models).map(\.c).max() ?? 0, 2)) vs frontier \(Fmt.trim(Macro.frontier(s.year), 2))")
+        print("    OPENLAB: prizes \(Fmt.money(c.prizeMoney)) · wins \(c.wins) podiums \(c.podiums) grand \(c.grandPrizes) · stars \(Fmt.count(c.stars)) forks \(Fmt.count(c.forks)) contributors \(Int(c.contributors)) · comm ×\(Fmt.trim(OpenSource.communityMultiplier(s), 2)) · goodwill \(Fmt.trim(c.goodwill, 1)) scrutiny \(Fmt.trim(c.scrutiny, 1)) · eco lift \(Fmt.trim(OpenSource.ecosystemLift(s), 1)) devEco \(Fmt.trim(s.marketMoves.devEcosystem, 1)) · standing +\(Fmt.trim(OpenSource.standing(s, .researchers), 1)) res / +\(Fmt.trim(OpenSource.standing(s, .developers), 1)) dev · rivals +\(Fmt.trim(OpenSource.rivalC(s), 3)) c · cost \(Fmt.money(OpenSource.monthlyCost(s)))/mo · hires \(c.contributorHires) incidents \(c.incidents) · best rival c \(Fmt.trim(s.competitors.flatMap(\.models).map(\.c).max() ?? 0, 2)) vs frontier \(Fmt.trim(Macro.frontier(s.year), 2))")
         for e in GrandChallenges.live(s) {
             guard let d = e.def else { continue }
             let o = GrandChallenges.odds(d, s, effort: e.effort == .none ? .standard : e.effort, pushed: e.pushed, key: e.id)

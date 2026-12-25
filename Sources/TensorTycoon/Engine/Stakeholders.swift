@@ -113,6 +113,7 @@ enum Stakeholders {
         add("Government programmes", AdvancedProjects.standingBonus(s, r))   // 3.5
         add("National partnerships", HQ.partnershipStanding(s, r))   // 3.4 overhaul: compute centres and chairs you fund
         add("Public affairs and promises", GovRelations.standingBonus(s, r))   // 3.9
+        if abs(s.traits.diplomacy) >= 0.01 { add("Diplomatic standing", clamp(s.traits.diplomacy * 12, -8, 10)) }
         return (clamp(50 + parts.reduce(0) { $0 + $1.value }, 5, 95), parts)
     }
 
@@ -463,9 +464,10 @@ enum Stakeholders {
             let won = (stance > 0) == passed
             move(&s, ["us": won ? 2 : -1], "The \(bill.title) \(passed ? "passed" : "failed"); your side \(won ? "won" : "lost")")
         }
-        // Lobbying wins political capital (and through it the US government); heavy lobbying costs a little public trust.
+        // Lobbying wins political capital (and through it government standing); heavy lobbying costs a little public trust.
         if s.lobbyBudget >= 1e6 && GameCalendar.components(s.date).month % 3 == 1 {
-            move(&s, ["public": -0.5], "Lobbying in Washington: \(Fmt.money(s.lobbyBudget)) a month")
+            let whereText = Policy.usPresence(s) ? "Lobbying in Washington" : "Government lobbying"
+            move(&s, ["public": -0.5], "\(whereText): \(Fmt.money(s.lobbyBudget)) a month")
         }
         // Breakthroughs you published.
         let published = s.publishedTech.count
@@ -617,7 +619,7 @@ enum Stakeholders {
         case .developers: return "API demand \(pct(demandFactor(s, .api))), agent seats \(pct(demandFactor(s, .agents)))"
         case .researchers:
             let p = hiringPull(s)
-            return "New candidates \(p >= 0 ? "+" : "−")\(Fmt.trim(abs(p), 1)) skill, researcher morale \(moraleNudge(s) >= 0 ? "+" : "−")\(Fmt.trim(abs(moraleNudge(s)), 2))/month"
+            return "New candidates \(p >= 0 ? "+" : "−")\(Fmt.trim(abs(p), 1)) skill, researcher & safety morale \(moraleNudge(s) >= 0 ? "+" : "−")\(Fmt.trim(abs(moraleNudge(s)), 2))/month"
         case .investors: return "Funding rounds priced \(pct(Board.valuationFactor(s)))"
         case .governments: return "Sovereign deal offers ×\(Fmt.trim(sovereignFactor(s), 2)); low standing draws regulators' attention"
         }

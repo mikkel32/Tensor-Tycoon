@@ -175,9 +175,11 @@ enum FoundingContracts {
     static func plan(_ ph: FoundingCatalog.Phase, stretch: Bool) -> [FCMilestoneKind] {
         var p = ph.plan
         if stretch {
-            // A stretch scope promises one more deliverable: a paper, else a live demonstration.
-            let extra: FCMilestoneKind = p.contains(.paper) ? .release : .paper
-            if !p.contains(extra) { p.insert(extra, at: max(0, p.count - 1)) }
+            // A stretch scope promises one more deliverable: paper, else release, else evaluation, else interim report.
+            let candidates: [FCMilestoneKind] = [.paper, .release, .safety, .report]
+            if let extra = candidates.first(where: { !p.contains($0) }) {
+                p.insert(extra, at: max(0, p.count - 1))
+            }
         }
         return p
     }
@@ -198,19 +200,26 @@ enum FoundingContracts {
         let bar = modelTarget(s, ph, due: due, stretch: false)
         let hard = modelTarget(s, ph, due: due, stretch: true)
         let set = Leaderboard.indexSet(s)
-        let steps = plan(ph, stretch: false).map { title($0) }.joined(separator: ", ")
+        let basePlan = plan(ph, stretch: false)
+        let stretchPlan = plan(ph, stretch: true)
+        let hasModelBar = basePlan.contains(.model) || basePlan.contains(.release)
+        let stretchHasBar = stretchPlan.contains(.model) || stretchPlan.contains(.release)
+        let steps = basePlan.map { title($0) }.joined(separator: ", ")
         var stretched = c
         stretched.budget = roundMoney(c.budget * 1.4)
-        let extra = plan(ph, stretch: true).first { !ph.plan.contains($0) }.map { title($0).lowercased() } ?? "one more deliverable"
+        let extra = stretchPlan.first { !ph.plan.contains($0) }.map { title($0).lowercased() }
+        let barSentence = hasModelBar ? " The model bar is \(barText(s, bar, set: set))." : ""
+        let stretchBarText = stretchHasBar ? "the model bar rises to capability \(Fmt.trim(hard, 2))" : "the evaluation target tightens"
+        let extraClause = extra.map { " and \($0) is added" } ?? ""
         let body = "\(intro) \(a.name) (\(a.short)) selected \"\(c.title)\" under its \(sc.programme.replacingOccurrences(of: "\(a.short) ", with: "")) scheme (\(c.number)). \(c.objective)\n\n"
-            + "\(c.programme): \(Fmt.money(c.budget)) over \(c.months) months. \(termsLine(c))\n\nStatement of work: \(steps). The model bar is \(barText(s, bar, set: set)). "
+            + "\(c.programme): \(Fmt.money(c.budget)) over \(c.months) months. \(termsLine(c))\n\nStatement of work: \(steps).\(barSentence) "
             + "\(c.manager) is the programme manager; \(c.officer) the \(c.terms == .grant ? "grant" : "contracting") officer. A mid-term review at month \(c.months / 2) rates your progress: slip and you get a cure notice, then a stop-work order. Deliver and \(sc.phases.count > c.phase ? "\(sc.phases[c.phase].name) follows" : "a sole-source follow-on is likely")."
         Events.addDecision(&s, kind: kind, title: kind == offerKind ? "Notice of award: \(sc.short), \(a.short)" : "Follow-on award: \(c.programme)",
                            body: body, image: HQ.city(s).image,
                            options: [DecisionOption(label: "Sign the statement of work",
-                                                    detail: "\(Fmt.money(c.budget)) over \(c.months) months, \(c.terms.short.lowercased()). Model bar: capability \(Fmt.trim(bar, 2)). Your first goal."),
+                                                    detail: "\(Fmt.money(c.budget)) over \(c.months) months, \(c.terms.short.lowercased()).\(hasModelBar ? " Model bar: capability \(Fmt.trim(bar, 2))." : "") Your first goal."),
                                      DecisionOption(label: "Negotiate a stretch scope",
-                                                    detail: "\(Fmt.money(stretched.budget)) instead; the model bar rises to capability \(Fmt.trim(hard, 2)) and \(extra) is added. Exceptional ratings come easier."),
+                                                    detail: "\(Fmt.money(stretched.budget)) instead; \(stretchBarText)\(extraClause). Exceptional ratings come easier."),
                                      DecisionOption(label: "Decline the award", detail: "No strings and no money. \(a.short) won't hold the offer open.")],
                            amount: c.budget, ref: c.id)
     }
@@ -300,8 +309,9 @@ enum FoundingContracts {
                 m.detail = "Release a model that meets the bar (API or app), so the agency's evaluators can test it live."
             case .safety:
                 if s.year >= 2023.5 {
+                    let researchTip = s.researched.contains("evals_rsp") ? "" : " Research Dangerous-Capability Evals first."
                     m.title = "Test and evaluation report"
-                    m.detail = "Put a model trained under the award through a dangerous-capability evaluation (commission it in the Model Lab)."
+                    m.detail = "Put a new model trained after signing through a dangerous-capability evaluation (commission it in the Model Lab).\(researchTip)"
                 } else {
                     m.target = (clamp(s.safetyScore + 10, 45, 80)).rounded()
                     m.title = "Safety and red-team report: safety score \(Int(m.target))"
@@ -800,13 +810,19 @@ enum FoundingContracts {
         let c = s.founding.contracts[i]
         guard let a = c.agencyDef, s.founding.transition.isEmpty else { return }
         let y = s.year
-        let options = AgencyCatalog.templates.filter { $0.agencies.contains(a.id) && $0.id != "seedling" && $0.year <= y && $0.classification <= 1 }
+        let maxClass = Progression.blocker(s, .classified) == nil ? 1 : 0
+        let options = AgencyCatalog.templates.filter { $0.agencies.contains(a.id) && $0.id != "seedling" && $0.year <= y && $0.classification <= maxClass }
         guard !options.isEmpty else {
-            log(&s, i, "\(a.short) has no open programme to follow on with this year; your record will count in its next solicitations.")
+            let needsFrontier = maxClass == 0 && AgencyCatalog.templates.contains { $0.agencies.contains(a.id) && $0.id != "seedling" && $0.year <= y && $0.classification == 1 }
+            let note = needsFrontier
+                ? "\(a.short)'s full follow-on programmes require Frontier Lab (security clearances); until then your record boosts unclassified awards on the Gov Contracts page."
+                : "\(a.short) has no full programme template to sole-source this year; your record boosts future RFPs on the Gov Contracts page."
+            log(&s, i, note)
+            Sim.news(&s, "\(a.short) record upgraded", note, .company, good: true)
             return
         }
         let t = options[min(options.count - 1, Int(roll(s, "transition|\(c.id)") * Double(options.count)))]
-        let sol = AdvancedProjects.make(t, a, s, key: "founding|\(c.id)", followOn: true, scale: 1, level: min(t.classification, 1), phase: 2)
+        let sol = AdvancedProjects.make(t, a, s, key: "founding|\(c.id)", followOn: true, scale: 1, level: min(t.classification, maxClass), phase: 2)
         guard sol.ceiling >= 1e4 else { return }
         s.advanced.counter += 1
         s.advanced.solicitations.append(sol)
@@ -847,6 +863,17 @@ enum FoundingContracts {
                                        symbol: "signature", tone: .warning, screen: .dashboard))
         }
         guard c.status.live else { return out }
+        if let stop = c.stopUntil {
+            let late = overdue(c, s.date).map { $0.title.lowercased() }.joined(separator: ", ")
+            out.append(Agenda.Upcoming(id: "fc-stop", date: max(s.date, stop), title: "Stop-work deadline: \(c.agencyShort) award",
+                                       detail: "Payments held · deliver \(late.isEmpty ? "overdue work" : late) or terminated for default",
+                                       symbol: "exclamationmark.octagon.fill", tone: .bad, screen: .advancedProjects))
+        } else if let cure = c.cureUntil {
+            let late = overdue(c, s.date).map { $0.title.lowercased() }.joined(separator: ", ")
+            out.append(Agenda.Upcoming(id: "fc-cure", date: max(s.date, cure), title: "Cure deadline: \(c.agencyShort) award",
+                                       detail: "Deliver \(late.isEmpty ? "overdue work" : late) before work stops",
+                                       symbol: "exclamationmark.triangle.fill", tone: .bad, screen: .advancedProjects))
+        }
         if let m = c.next(s.date) {
             let soon = GameCalendar.daysBetween(s.date, m.due) < 30
             let pays = milestonePayment(c, m)

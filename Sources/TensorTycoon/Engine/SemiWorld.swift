@@ -26,8 +26,9 @@ extension Semis {
         // 3.8: smoothly auto-price bins for designs with autoPrice enabled.
         for i in s.semi.designs.indices where s.semi.designs[i].inProduction && s.semi.designs[i].autoPrice {
             let d = s.semi.designs[i]
-            for b in 0..<3 where d.onSale[b] && d.chipIDs.indices.contains(b) {
+            for b in 0..<3 where d.onSale.indices.contains(b) && d.prices.indices.contains(b) && d.onSale[b] && d.chipIDs.indices.contains(b) {
                 let target = suggestedPrices(for: d, bin: b, s).optimal
+                guard target.isFinite else { continue }
                 let cur = d.prices[b] > 0 ? d.prices[b] : target
                 let next = ((cur * 0.4 + target * 0.6) / 10).rounded() * 10
                 s.semi.designs[i].prices[b] = max(500, next)
@@ -135,7 +136,8 @@ extension Semis {
             s.semi.shocks.append(sh)
             log(&s, "\(sh.title) (until \(sh.end.gameShort)).", tone: -1)
             let exposure = shockExposure(sh, s)
-            Sim.news(&s, sh.title, sh.body + (exposure > 0 ? " About \(Fmt.money(exposure)) of your monthly supply is affected." : " Your supply chain isn't exposed."),
+            let safeNote = sh.export ? " Your wafer supply chain isn't exposed; customer export rules may still apply." : " Your supply chain isn't exposed."
+            Sim.news(&s, sh.title, sh.body + (exposure > 0 ? " About \(Fmt.money(exposure)) of your monthly supply is affected." : safeNote),
                      .hardware, image: "wafer", important: exposure > 0, good: exposure > 0 ? false : nil)
             if exposure > 0 && !sh.export && !s.decisions.contains(where: { $0.kind == shockKind }) {
                 let cost = rerouteCost(sh, exposure)
@@ -152,15 +154,25 @@ extension Semis {
     /// Monthly spend on inputs a shock touches.
     static func shockExposure(_ sh: SupplyShock, _ s: GameState) -> Double {
         var v = 0.0
-        if sh.wafers < 1 || sh.export {
-            for bk in s.semi.bookings where bk.end > s.date && (sh.foundry.isEmpty || sh.foundry == bk.foundry || (sh.export && bk.foundry == "pearl")) {
-                v += bk.wafersMonth * bk.price * (sh.export ? 1 : 1 - sh.wafers)
+        if sh.wafers < 1 {
+            for bk in s.semi.bookings where bk.end > s.date && (sh.foundry.isEmpty || sh.foundry == bk.foundry) {
+                v += bk.wafersMonth * bk.price * (1 - sh.wafers)
+            }
+        } else if sh.export && HQ.region(s) != .china {
+            for bk in s.semi.bookings where bk.end > s.date && bk.foundry == "pearl" {
+                v += bk.wafersMonth * bk.price
             }
         }
         if sh.packaging < 1 {
-            for c in s.semi.supply where c.kind == "pack" && (sh.foundry.isEmpty || c.supplier.hasPrefix(sh.foundry)) { v += c.units * c.price * (1 - sh.packaging) }
+            for c in s.semi.supply where c.kind == "pack" && (c.own || c.end > s.date) && (sh.foundry.isEmpty || c.supplier.hasPrefix(sh.foundry)) {
+                v += c.units * c.price * (1 - sh.packaging)
+            }
         }
-        if sh.hbm < 1 { for c in s.semi.supply where c.kind == "hbm" { v += c.units * c.price * (1 - sh.hbm) } }
+        if sh.hbm < 1 {
+            for c in s.semi.supply where c.kind == "hbm" && (c.own || c.end > s.date) {
+                v += c.units * c.price * (1 - sh.hbm)
+            }
+        }
         if sh.drought < 1 || sh.kind == "quake" {
             for f in s.semi.fabs where f.open(s.date) {
                 let site = SemiCatalog.siteByID[f.site]
@@ -173,8 +185,9 @@ extension Semis {
     }
 
     static func rerouteCost(_ sh: SupplyShock, _ exposure: Double) -> Double {
+        guard exposure > 0 else { return 0 }
         let months = max(1, Double(GameCalendar.daysBetween(sh.start, sh.end)) / 30.4)
-        return (exposure * months * 0.6 / 1e5).rounded() * 1e5
+        return max(1e5, (exposure * months * 0.6 / 1e5).rounded() * 1e5)
     }
 
     static func resolveShock(_ s: inout GameState, _ d: Decision, option: Int) {
@@ -197,12 +210,21 @@ extension Semis {
         let ym = s.date.ym
         let key = "\(ym.year)-\(ym.month)"
         guard s.decisions.filter({ $0.kind == orderKind || $0.kind == rivalKind }).isEmpty, s.decisions.count < 5 else { return }
-        let selling = s.semi.designs.filter { $0.inProduction && $0.onSale.contains(true) }
-        guard let d = selling.max(by: { monthlyOutput($0, bin: 0, s) < monthlyOutput($1, bin: 0, s) }) else { return }
-        let b = d.onSale[0] ? 0 : (d.onSale[1] ? 1 : 2)
-        let out = monthlyOutput(d, bin: b, s)
-        guard out > 200, d.chipIDs.indices.contains(b), let chip = HardwareCatalog.get(d.chipIDs[b]) else { return }
+        let selling: [(design: SemiDesign, bin: Int, out: Double)] = s.semi.designs.filter(\.inProduction).flatMap { d in
+            (0..<3).compactMap { b in
+                guard d.onSale.indices.contains(b), d.onSale[b] else { return nil }
+                return (d, b, monthlyOutput(d, bin: b, s))
+            }
+        }
+        guard let pickSKU = selling.max(by: { a, b in
+            if a.out != b.out { return a.out < b.out }
+            if a.design.id != b.design.id { return a.design.id.uuidString > b.design.id.uuidString }
+            return a.bin > b.bin
+        }) else { return }
+        let d = pickSKU.design, b = pickSKU.bin, out = pickSKU.out
+        guard out > 200, d.chipIDs.indices.contains(b), d.prices.indices.contains(b), let chip = HardwareCatalog.get(d.chipIDs[b]) else { return }
         let list = d.prices[b]
+        guard list > 0 else { return }
         let open = buyers(s).filter { $0.blocked == nil && !$0.rival }
         if !open.isEmpty && roll(s, "order|\(key)") < 0.3 {
             let w = open.reduce(0) { $0 + $1.weight }
@@ -241,10 +263,10 @@ extension Semis {
         let promised = s.semi.contracts.filter { !$0.closed && $0.designID == d.id && $0.bin == b }.reduce(0) { $0 + $1.remaining }
         let canMake = max(0, d.stockSale[b] + out * (1 - s.semi.keepShare) * 3 - promised)
         guard canMake >= units * 0.3 else { return }
-        let h100e = units * chip.bf16 / HardwareCatalog.h100.bf16
+        let h100e = units * chip.bf16 / max(1, HardwareCatalog.h100.bf16)
         let before = log10(1 + r.armedH100e / max(1, r.computeH100e))
         let after = log10(1 + (r.armedH100e + h100e) / max(1, r.computeH100e))
-        Events.addDecision(&s, kind: rivalKind, title: "\(r.def.name) wants to buy \(Fmt.count(units)) of your chips",
+        Events.addDecision(&s, kind: rivalKind, title: "\(r.def.name) wants to buy \(Fmt.count(units)) \(chip.name)",
                            body: "\(r.def.name) offers \(Fmt.money(price)) a chip (\(Fmt.pct(price / max(1, list) - 1, decimals: 0)) over list) — \(Fmt.money(units * price)) — delivered within 90 days. "
                              + "At your current pace you'd ship about \(Fmt.pct(min(1, canMake / units), decimals: 0)) of it in time. "
                              + "That's \(Fmt.count(h100e)) H100-equivalents: \(Fmt.pct(h100e / max(1, r.computeH100e), decimals: 1)) of their fleet, worth about +\(Fmt.trim(after - before, 3)) capability to their next models. Money now, a stronger rival later.",
@@ -256,11 +278,13 @@ extension Semis {
 
     static func resolveOrder(_ s: inout GameState, _ d: Decision, option: Int) {
         let parts = d.ref.split(separator: "|").map(String.init)
-        guard parts.count >= 5, let did = UUID(uuidString: parts[0]), let b = Int(parts[1]), let units = Double(parts[3]) else { return }
+        guard parts.count >= 5, let did = UUID(uuidString: parts[0]), let b = Int(parts[1]), (0..<3).contains(b), let units = Double(parts[3]), units > 0 else { return }
+        guard let design = s.semi.designs.first(where: { $0.id == did && ($0.inProduction || $0.phase == .retired) }) else { return }
         let who = parts[2]
         let name = customerName(who)
         let rival = d.kind == rivalKind
         var price = d.amount
+        guard price > 0 else { return }
         if rival {
             guard option == 0 else {
                 log(&s, "Refused to sell \(Fmt.count(units)) chips to \(name).")
@@ -284,7 +308,7 @@ extension Semis {
             }
         }
         s.semi.contracts.append(ChipContract(customer: who, designID: did, bin: b, units: units, price: price, signed: s.date, deadline: GameCalendar.addDays(s.date, 90)))
-        log(&s, "Signed: \(Fmt.count(units)) chips for \(name) at \(Fmt.money(price)), due \(GameCalendar.addDays(s.date, 90).gameShort).", tone: 1)
+        log(&s, "Signed: \(Fmt.count(units)) \(design.name) \(SemiCatalog.binNames[b]) chips for \(name) at \(Fmt.money(price)), due \(GameCalendar.addDays(s.date, 90).gameShort).", tone: 1)
     }
 
     // MARK: Chief of Staff and briefing
@@ -306,9 +330,12 @@ extension Semis {
                                    screen: .semiconductors, fix: .chipsOnSale(d.id), fixLabel: "Put on sale"))
         }
         let last = s.semi.history.first
-        if let last, last.chips > 0, last.bottleneck == "packaging" || last.bottleneck == "HBM" {
-            out.append(AdvisorItem(id: "semi-bottleneck", level: .info, symbol: "shippingbox.fill", title: "Chip output is limited by \(last.bottleneck)",
-                                   detail: "Good dies are piling up in the die bank. Sign more \(last.bottleneck == "HBM" ? "HBM" : "packaging") capacity, or make fewer dies.", screen: .semiconductors))
+        if let last, last.chips > 0 || last.goodDies > 0, last.bottleneck == "packaging" || last.bottleneck == "HBM" {
+            let need = last.bottleneck == "HBM" ? "HBM" : "packaging"
+            out.append(AdvisorItem(id: "semi-bottleneck", level: last.chips <= 0 ? .warning : .info, symbol: "shippingbox.fill",
+                                   title: last.chips <= 0 ? "Chip output halted by \(last.bottleneck)" : "Chip output is limited by \(last.bottleneck)",
+                                   detail: "Good dies are piling up in the die bank because \(need == "HBM" ? "HBM deliveries" : "packaging slots") ran out\(last.chips <= 0 ? " completely" : ""). Sign more \(need) capacity, or reduce wafer starts.",
+                                   screen: .semiconductors))
         }
         // 3.8: a die bank that only grows costs money and loses value.
         for d in s.semi.designs where (d.inProduction || d.phase == .retired) && d.dieBank.reduce(0, +) > 1_000 {
@@ -344,10 +371,13 @@ extension Semis {
                                    title: "Wafer booking at \(SemiCatalog.foundryByID[bk.foundry]?.name ?? bk.foundry) ends \(bk.end.gameShort)",
                                    detail: "Book again with enough lead time, or output stops.", screen: .semiconductors))
         }
-        for bk in s.semi.bookings where bk.active(s.date) && !(s.semi.designs.first { $0.id == bk.designID }?.inProduction ?? false) {
+        for bk in s.semi.bookings where bk.active(s.date) {
+            let assigned = bk.designID.flatMap { id in s.semi.designs.first { $0.id == id } }
+            if let assigned, assigned.phase != .retired { continue }   // in production uses them; in development defers billing
+            let why = assigned.map { "still tied to retired \($0.name)" } ?? "unassigned"
             out.append(AdvisorItem(id: "semi-idle-\(bk.id)", level: .warning, symbol: "exclamationmark.triangle.fill",
                                    title: "Paying for idle wafers at \(SemiCatalog.foundryByID[bk.foundry]?.name ?? bk.foundry)",
-                                   detail: "\(Fmt.money(bk.wafersMonth * bk.price))/month of wafers go to no product in production. Assign them or cancel.", screen: .semiconductors))
+                                   detail: "\(Fmt.money(bk.wafersMonth * bk.price))/month of wafers are \(why) and go to no product in production. Assign them or cancel.", screen: .semiconductors))
         }
         if s.semi.designs.contains(where: { $0.qualified != nil }) && s.semi.software < 0.4 && s.semi.compilerEngineers == 0 {
             out.append(AdvisorItem(id: "semi-software", level: .warning, symbol: "chevron.left.forwardslash.chevron.right",
@@ -360,13 +390,15 @@ extension Semis {
                                    detail: "\(t.engineers) engineers cost \(Fmt.money(Double(t.engineers) * engineerCost(s.year)))/yr. Start the next generation, or shrink the team.", screen: .semiconductors))
         }
         if let last, last.hbmCost > 0, last.bottleneck != "HBM" {
-            let use = s.semi.designs.filter(\.inProduction).reduce(0.0) { $0 + $1.lastMade.reduce(0, +) * Double($1.stacks) }
+            let use = s.semi.designs.filter(\.inProduction).reduce(0.0) { acc, d in
+                acc + d.lastMade.enumerated().reduce(0.0) { $0 + $1.element * Double(stacksFor(bin: $1.offset, d)) }
+            }
             if s.semi.hbmStock > max(50_000, 3 * use) {
                 out.append(AdvisorItem(id: "semi-hbm-pile", level: .info, symbol: "memorychip.fill", title: "\(Fmt.count(s.semi.hbmStock)) HBM stacks sitting in stock",
                                        detail: "You use about \(Fmt.count(use)) a month. Cancel or shrink an HBM contract.", screen: .semiconductors))
             }
         }
-        for c in s.semi.contracts where !c.closed && GameCalendar.daysBetween(s.date, c.deadline) <= 30 && c.remaining > 0 {
+        for c in s.semi.contracts where !c.closed && GameCalendar.daysBetween(s.date, c.deadline) <= 30 && c.remaining > 0.5 {
             out.append(AdvisorItem(id: "semi-late-\(c.id)", level: .warning, symbol: "clock.badge.exclamationmark",
                                    title: "\(customerName(c.customer)) order due \(c.deadline.gameShort)", detail: "\(Fmt.count(c.remaining)) chips still to deliver. Lower what you keep for yourself to ship it.",
                                    screen: .semiconductors))
@@ -377,12 +409,12 @@ extension Semis {
     static func briefingLines(_ s: GameState) -> [BriefingLine] {
         guard s.semi.engaged, let m = s.semi.history.first else { return [] }
         var out: [BriefingLine] = []
-        if m.chips > 0 || m.revenue > 0 {
+        if m.chips > 0 || m.revenue > 0 || (m.goodDies > 0 && (m.bottleneck == "packaging" || m.bottleneck == "HBM")) {
             var t = "Semiconductors: made \(Fmt.count(m.chips)) chips from \(Fmt.count(m.wafers)) wafers, sold \(Fmt.count(m.sold)) for \(Fmt.money(m.revenue))"
             if m.taken > 0 { t += ", kept \(Fmt.count(m.taken)) for your fleet" }
             t += "."
             if !m.bottleneck.isEmpty && m.bottleneck != "wafers" { t += " Output was held back by \(m.bottleneck)." }
-            out.append(BriefingLine(text: t, good: m.revenue + m.foundryRevenue >= m.costs, screen: Screen.semiconductors.rawValue))
+            out.append(BriefingLine(text: t, good: m.revenue + m.foundryRevenue >= m.costs && m.chips > 0, screen: Screen.semiconductors.rawValue))
         }
         for sh in activeShocks(s).prefix(1) where shockExposure(sh, s) > 0 {
             out.append(BriefingLine(text: "\(sh.title) cuts your supply until \(sh.end.gameShort).", good: false, screen: Screen.semiconductors.rawValue))
@@ -419,7 +451,8 @@ extension GameState {
         month.costOther += fee
         semi.month.teamCost += fee
         let names = ["Silicon Team A", "Silicon Team B", "Silicon Team C", "Silicon Team D", "Silicon Team E"]
-        let name = names[min(names.count - 1, semi.teams.count)]
+        let usedNames = Set(semi.teams.map(\.name))
+        let name = names.first { !usedNames.contains($0) } ?? "Silicon Team \(semi.teams.count + 1)"
         semi.teams.append(SemiTeam(name: name, engineers: n, hired: date))
         Semis.log(&self, "Hired \(name): \(n) chip engineers (\(Fmt.money(fee)) recruiting).")
         Sim.news(&self, "\(name) assembled", "\(n) chip architects, verification and physical-design engineers, at \(Fmt.money(Double(n) * Semis.engineerCost(year))) a year.", .company, image: "wafer_closeup")
@@ -449,7 +482,7 @@ extension GameState {
             semi.designs[di].phaseDaysLeft *= f
             semi.designs[di].phaseDays *= f
             let delta = Int((before - semi.designs[di].phaseDaysLeft).rounded())
-            if delta != 0 { sooner = " \(busy.name)'s \(busy.phase.title.lowercased()) phase now ends \(abs(delta)) days \(delta > 0 ? "sooner" : "later")." }
+            if delta != 0 { sooner = " \(busy.name)'s \(busy.phase.title.lowercased()) phase now ends \(abs(delta)) day\(abs(delta) == 1 ? "" : "s") \(delta > 0 ? "sooner" : "later")." }
         }
         Semis.log(&self, "\(semi.teams[i].name): \(old) → \(n) engineers (\(n > old ? "recruiting" : "severance") \(Fmt.money(cost)))." + sooner)
         return nil
@@ -473,7 +506,7 @@ extension GameState {
         guard SemiCatalog.dieByID[die] != nil else { return "Pick a die configuration." }
         guard SemiCatalog.stackChoices.contains(stacks) else { return "Pick \(SemiCatalog.stackChoices.map(String.init).joined(separator: ", ")) HBM stacks." }
         let d = SemiCatalog.die(die)
-        if year < d.from { return "\(d.name) needs packaging that arrives around \(Int(d.from))." }
+        if year < d.from { return "\(d.name) requires packaging technology that arrives around \(Int(d.from))." }
         if year < link.from { return "\(link.title) can't be designed in before \(Int(link.from))." }
         if let busy = Semis.teamBusy(self, team.id) { return "\(team.name) is busy designing \(busy.name)." }
         // 3.9: a port reuses a qualified design of the same focus, at most one node step away.
@@ -508,11 +541,12 @@ extension GameState {
         des.phaseDays = p.phaseDays[0]
         des.phaseDaysLeft = p.phaseDays[0]
         des.respinOdds = p.respin
-        des.timeline = [SemiEvent(date: date, text: "Started on \(SemiCatalog.node(node).short), \(d.name.lowercased()), \(stacks) HBM stacks, \(link.short), \(Semis.verificationName(verification).lowercased()) verification\(port.map { ", porting \($0.name)" } ?? ""). About \(Int(p.months)) months to production.")]
+        let packLoad = (stacks >= 12 || d.slots >= 3) ? " Heavy packaging load: \(Fmt.trim(Semis.slotsPerChip(des), 1)) slots/chip." : ""
+        des.timeline = [SemiEvent(date: date, text: "Started on \(SemiCatalog.node(node).short), \(d.name), \(stacks) HBM stacks, \(link.short), \(Semis.verificationName(verification).lowercased()) verification\(port.map { ", porting \($0.name)" } ?? ""). About \(Int(p.months.rounded())) months to production.\(packLoad)")]
         semi.designs.append(des)
-        Semis.log(&self, "Started \(name): \(SemiCatalog.node(node).short) \(focus.rawValue.lowercased()) chip, generation \(gen), ~\(Int(p.months)) months.")
+        Semis.log(&self, "Started \(name): \(SemiCatalog.node(node).short) \(focus.rawValue.lowercased()) chip, generation \(gen), ~\(Int(p.months.rounded())) months.")
         Sim.news(&self, "Chip design started: \(name)",
-                 "\(team.name) begins a \(SemiCatalog.node(node).short) \(focus.rawValue.lowercased()) accelerator\(port.map { " (a port of \($0.name))" } ?? ""): about \(Int(p.months)) months and \(Fmt.money(p.total)) to production, \(Fmt.pct(p.respin, decimals: 0)) respin odds.",
+                 "\(team.name) begins a \(SemiCatalog.node(node).short) \(focus.rawValue.lowercased()) accelerator\(port.map { " (a port of \($0.name))" } ?? ""): about \(Int(p.months.rounded())) months and \(Fmt.money(p.total)) to production, \(Fmt.pct(p.respin, decimals: 0)) respin odds.\(packLoad)",
                  .company, image: "wafer", important: true)
         return nil
     }
@@ -526,7 +560,7 @@ extension GameState {
         let tied = designContracts(id)
         if !tied.bookings.isEmpty && cancelContracts == nil {
             let monthly = tied.bookings.reduce(0) { $0 + $1.wafersMonth * $1.price }
-            return "\(d.name) has \(tied.bookings.count) wafer booking\(tied.bookings.count == 1 ? "" : "s") waiting for it. Without the design they bill \(Fmt.money(monthly))/month from tomorrow. Cancel the design and the bookings (\(Fmt.money(tied.fee)) fee), or cancel it and keep the bookings for another product."
+            return "\(d.name) has \(tied.bookings.count) wafer booking\(tied.bookings.count == 1 ? "" : "s") waiting for it. Without the design they bill \(Fmt.money(monthly))/month from tomorrow. Cancel the design and the bookings (\(Fmt.money(tied.fee)) fee, deposits returned), or cancel it and keep the bookings for another product."
         }
         if cancelContracts == true { for b in tied.bookings { _ = cancelBooking(b.id) } }
         decisions.removeAll { $0.kind == Semis.bugKind && $0.ref == d.id.uuidString }
@@ -582,20 +616,23 @@ extension GameState {
         let n = SemiCatalog.node(node)
         guard Semis.offered(n, f, self) else { return "\(f.name) doesn't offer \(n.short) yet (from \(Fmt.trim(Semis.opens(n, f, self), 1)))." }
         if let why = Semis.foundryBlocker(f, n, self) { return why }
-        if wafersMonth < 100 { return "Foundries won't book fewer than 100 wafers a month." }
+        if !wafersMonth.isFinite || wafersMonth < 100 { return "Foundries won't book fewer than 100 wafers a month." }
+        if months < 6 { return "Foundries book at least 6 months. Pick a longer term." }
+        if let designID, let d = semi.designs.first(where: { $0.id == designID }) {
+            if d.phase == .retired { return "\(d.name) is retired and no longer makes chips." }
+            if d.node != node { return "\(d.name) is a \(SemiCatalog.node(d.node).short) design." }
+        }
         let cap = Semis.waferCap(f, n, self).value - Semis.waferBooked(self, foundry: foundry, node: node)
         if wafersMonth > cap { return "\(f.name) can commit only \(Fmt.count(max(0, cap))) more \(n.short) wafers a month to you." }
         let price = Semis.waferPrice(n, f, year) * (months >= 24 ? 0.92 : 1)
         let deposit = wafersMonth * price
-        if months < 6 { return "Foundries book at least 6 months. Pick a longer term." }
         if deposit > cash { return "The deposit (one month, \(Fmt.money(deposit))) is more than your cash." }
-        if let designID, let d = semi.designs.first(where: { $0.id == designID }), d.node != node { return "\(d.name) is a \(SemiCatalog.node(d.node).short) design." }
         Semis.engage(&self)
         cash -= deposit
         month.costChips += deposit
         semi.month.wafersCost += deposit
         let lead = Semis.leadDays(f.leadDays, "wafer", self)
-        let start = GameCalendar.addDays(date, max(lead, startDelayMonths * 30))
+        let start = GameCalendar.addDays(date, max(lead, max(0, startDelayMonths) * 30))
         semi.bookings.append(WaferBooking(foundry: foundry, node: node, wafersMonth: wafersMonth, price: price, start: start,
                                           end: GameCalendar.addMonths(start, months), designID: designID))
         Semis.log(&self, "Booked \(Fmt.count(wafersMonth)) \(n.short) wafers/month at \(f.name) for \(months) months from \(start.gameShort) at \(Fmt.money(price)) each.")
@@ -605,7 +642,10 @@ extension GameState {
 
     mutating func assignBooking(_ id: UUID, to designID: UUID?) -> String? {
         guard let i = semi.bookings.firstIndex(where: { $0.id == id }) else { return "Not found." }
-        if let designID, let d = semi.designs.first(where: { $0.id == designID }), d.node != semi.bookings[i].node { return "\(d.name) is made on \(SemiCatalog.node(d.node).short)." }
+        if let designID, let d = semi.designs.first(where: { $0.id == designID }) {
+            if d.phase == .retired { return "\(d.name) is retired and no longer makes chips." }
+            if d.node != semi.bookings[i].node { return "\(d.name) is made on \(SemiCatalog.node(d.node).short)." }
+        }
         semi.bookings[i].designID = designID
         return nil
     }
@@ -632,7 +672,7 @@ extension GameState {
         guard let sup = SemiCatalog.supplierByID[supplier] else { return "Unknown supplier." }
         if year < sup.from { return "\(sup.name) doesn't offer this until \(Int(sup.from))." }
         let cap = Semis.supplyCap(sup, self) - Semis.supplyBooked(self, supplier: supplier)
-        if units < 100 { return "The minimum is 100 a month." }
+        if !units.isFinite || units < 100 { return "The minimum is 100 a month." }
         if months < 6 { return "Supply contracts run at least 6 months. Pick a longer term." }
         if units > cap { return "\(sup.name) can commit only \(Fmt.count(max(0, cap))) more a month to you." }
         let price = Semis.supplyPrice(sup, self) * (months >= 24 ? 0.92 : 1)
@@ -664,6 +704,7 @@ extension GameState {
     }
 
     mutating func buildPackagingLine(slots: Double) -> String? {
+        guard slots.isFinite, slots >= 100 else { return "Packaging lines start at 100 slots a month." }
         let cost = 1e9 + slots * 80_000
         if cost * 0.3 > cash { return "A \(Fmt.count(slots))-slot line costs \(Fmt.money(cost)); you need 30% (\(Fmt.money(cost * 0.3))) up front." }
         if semi.supply.contains(where: { $0.own && $0.start > date }) { return "A packaging line is already being built." }
@@ -686,6 +727,7 @@ extension GameState {
         guard let st = SemiCatalog.siteByID[site] else { return "Pick a site." }
         if let why = Progression.blocker(self, .fabs) { return why }   // 3.8: Hyperscaler
         let n = SemiCatalog.node(node)
+        guard wafersMonth.isFinite, wafersMonth > 0 else { return "Pick a fab capacity in wafers a month." }
         if Semis.launch(n, self) > year { return "Nobody can build a \(n.short) fab before the node exists (\(Fmt.trim(Semis.launch(n, self), 1)))." }
         if HQ.region(self) == .china && market.exportControls && st.region != .china && n.density > 1.0 { return "Export controls: tool makers won't ship leading-edge tools to a Chinese company's fab abroad." }
         if HQ.region(self) == .china && market.exportControls && n.density > 1.8 { return "Export controls: you can't buy EUV tools for anything finer than 5 nm." }
@@ -708,8 +750,11 @@ extension GameState {
 
     mutating func assignFab(_ id: UUID, to designID: UUID?) -> String? {
         guard let i = semi.fabs.firstIndex(where: { $0.id == id }) else { return "Not found." }
-        if let designID, let d = semi.designs.first(where: { $0.id == designID }), d.node != semi.fabs[i].node {
-            return "\(semi.fabs[i].name) runs \(SemiCatalog.node(semi.fabs[i].node).short); \(d.name) is a \(SemiCatalog.node(d.node).short) design."
+        if let designID, let d = semi.designs.first(where: { $0.id == designID }) {
+            if d.phase == .retired { return "\(d.name) is retired and no longer makes chips." }
+            if d.node != semi.fabs[i].node {
+                return "\(semi.fabs[i].name) runs \(SemiCatalog.node(semi.fabs[i].node).short); \(d.name) is a \(SemiCatalog.node(d.node).short) design."
+            }
         }
         semi.fabs[i].designID = designID
         return nil
@@ -723,7 +768,7 @@ extension GameState {
     mutating func setChipPrice(_ id: UUID, bin: Int, price: Double? = nil, onSale: Bool? = nil) -> String? {
         guard let i = semi.designs.firstIndex(where: { $0.id == id }), (0..<3).contains(bin) else { return "Not found." }
         if let price {
-            if price < 500 { return "That's below what the package alone costs." }
+            if !price.isFinite || price < 500 { return "That's below what the package alone costs." }
             semi.designs[i].prices[bin] = (price / 10).rounded() * 10
         }
         if let onSale { semi.designs[i].onSale[bin] = onSale }
@@ -735,9 +780,9 @@ extension GameState {
         guard let i = semi.designs.firstIndex(where: { $0.id == id }) else { return "Not found." }
         semi.designs[i].autoPrice = on
         if on && semi.designs[i].inProduction {
-            for b in 0..<3 where semi.designs[i].chipIDs.indices.contains(b) {
+            for b in 0..<3 where semi.designs[i].chipIDs.indices.contains(b) && semi.designs[i].prices.indices.contains(b) {
                 let target = Semis.suggestedPrices(for: semi.designs[i], bin: b, self).optimal
-                semi.designs[i].prices[b] = max(500, target)
+                if target.isFinite { semi.designs[i].prices[b] = max(500, target) }
             }
             Semis.log(&self, "Enabled auto-pricing on \(semi.designs[i].name).")
         }
@@ -977,12 +1022,12 @@ extension Semis {
         let n = SemiCatalog.node(d.node)
         let toQualify = d.inProduction ? 0.0 : d.phaseDaysLeft + (d.phase == .tapeout ? 75 : 0)
         let y = previewYield(node: d.node, die: d.die, foundry: f, s, at: s.year + toQualify / 365)
-        let chipsPerWafer = y.diesPerWafer * y.good / Double(SemiCatalog.die(d.die).dies)
-        let packable = min(supplyRoom("pack", s) / slotsPerChip(d), supplyRoom("hbm", s) / Double(d.stacks))
-        let cap = waferCap(f, n, s).value - waferBooked(s, foundry: f.id, node: n.id)
+        let chipsPerWafer = y.diesPerWafer * y.good / Double(max(1, SemiCatalog.die(d.die).dies))
+        let packable = min(supplyRoom("pack", s) / max(0.01, slotsPerChip(d)), supplyRoom("hbm", s) / Double(max(1, d.stacks)))
+        let cap = max(0, waferCap(f, n, s).value - waferBooked(s, foundry: f.id, node: n.id))
         let wafers = (min(3_000, cap, packable / max(0.01, chipsPerWafer)) / 100).rounded(.down) * 100
         guard wafers >= 100 else { return }
-        let delay = max(0, Int(toQualify / 30.4) - Int(Double(f.leadDays) / 30.4))
+        let delay = max(0, Int(toQualify / 30.4) - Int(Double(leadDays(f.leadDays, "wafer", s)) / 30.4))
         guard s.bookWafers(foundry: f.id, node: n.id, wafersMonth: wafers, months: 24, startDelayMonths: delay, designID: d.id) == nil else { return }
         let chips = wafers * chipsPerWafer
         for (kind, need) in [("pack", chips * slotsPerChip(d)), ("hbm", chips * Double(d.stacks))] {
@@ -1013,7 +1058,7 @@ extension Semis {
         out.append("  semis: \(s.semi.designs.count) designs · made \(Fmt.count(made)) chips, sold \(Fmt.count(sold)), kept \(Fmt.count(taken)) · product revenue \(Fmt.money(rev)) vs production cost \(Fmt.money(cost)) · software \(Fmt.pct(s.semi.software, decimals: 0)) (\(s.semi.compilerEngineers) compiler engineers) · reputation \(Fmt.pct(reputation(s), decimals: 0))")
         for d in s.semi.designs {
             let ultra = d.chipIDs.first.flatMap { HardwareCatalog.get($0) }
-            out.append("    \(d.name) gen \(d.generation) \(SemiCatalog.node(d.node).short) \(d.die) \(d.focus.rawValue.lowercased()) · \(d.phase.title)\(d.respins + d.metalFixes > 0 ? " · \(d.respins) respins \(d.metalFixes) metal fixes" : "")"
+            out.append("    \(d.name) gen \(d.generation) \(SemiCatalog.node(d.node).short) \(d.die) \(d.stacks)×HBM \(d.focus.rawValue.lowercased()) · \(d.phase.title)\(d.respins + d.metalFixes > 0 ? " · \(d.respins) respins \(d.metalFixes) metal fixes" : "")"
                        + (ultra.map { " · \(Fmt.count($0.bf16)) TF \(Int($0.tdpW)) W MFU \(Fmt.pct($0.baseMFU, decimals: 0)) (\(perfLabel($0.bf16, s)))" } ?? "")
                        + " · made \(Fmt.count(d.made.reduce(0, +))) sold \(Fmt.count(d.sold.reduce(0, +))) kept \(Fmt.count(d.taken.reduce(0, +))) bank \(Fmt.count(d.dieBank.reduce(0, +)))")
         }

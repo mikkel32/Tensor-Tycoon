@@ -83,7 +83,8 @@ enum RivalStrategy {
 
     /// Frontier progress per month right now (log10 effective compute).
     static func frontierPerMonth(_ y: Double) -> Double {
-        max(0.01, (Macro.frontier(y + 0.5) - Macro.frontier(y - 0.5)) / 12)
+        let v = (Macro.frontier(y + 0.5) - Macro.frontier(y - 0.5)) / 12
+        return v.isFinite ? max(0.01, v) : 0.05
     }
 
     static func situation(_ s: GameState, _ i: Int, playerAPIShare: Double) -> Situation {
@@ -101,7 +102,7 @@ enum RivalStrategy {
             myC: myC, leaderC: leaderC, leaderIsPlayer: leaderIsPlayer,
             leaderClosed: leaderIsPlayer ? !s.models.contains { $0.released && $0.openWeights && $0.c >= playerBest - 0.01 } : !(bestRival?.2 ?? false),
             isLeader: rank == 1, rank: rank,
-            monthsBehind: max(0, leaderC - myC) / frontierPerMonth(s.year),
+            monthsBehind: { let mb = max(0, leaderC - myC) / frontierPerMonth(s.year); return mb.isFinite ? mb : 0 }(),
             playerLead: playerBest - (bestRival?.1 ?? -10),
             share: c.apiShare, shareTrend: c.apiShare - then, playerAPIShare: playerAPIShare,
             // Before October 2026 the real labs found the money they needed; a parent pays for its division.
@@ -154,7 +155,7 @@ enum RivalStrategy {
         if short && !x.parentFunded { race -= 0.8 }
         if x.correction { race -= 0.35 }
         add(.race, race, x.isLeader ? "It leads and means to stay there." :
-                (x.monthsBehind < 10 ? "About \(max(1, behind)) months behind the leader — close enough to catch up with a bigger run." : "Far behind, and betting a giant run closes the gap."))
+                (x.monthsBehind < 10 ? "About \(max(1, behind)) month\(max(1, behind) == 1 ? "" : "s") behind the leader — close enough to catch up with a bigger run." : "Far behind, and betting a giant run closes the gap."))
 
         // Price war: losing share, or you are taking it.
         var price = 0.15 + (x.shareTrend < -0.02 ? 0.55 : 0) + (x.playerAPIShare > 0.1 ? 0.35 : 0)
@@ -169,7 +170,7 @@ enum RivalStrategy {
         // Open-weights gambit: far behind a closed leader — commoditise them. At most every 18 months.
         if lastOpen.map({ GameCalendar.daysBetween($0, s.date) > 540 }) ?? true, !x.isLeader {
             add(.openGambit, 0.05 + (x.monthsBehind > 6 ? 0.5 : 0) + (x.leaderClosed ? 0.2 : 0),
-                x.leaderClosed ? "About \(behind) months behind a closed leader: giving away a strong model makes the leader's moat worth less." : "Open weights buy developers' loyalty.")
+                x.leaderClosed ? "About \(max(1, behind)) month\(max(1, behind) == 1 ? "" : "s") behind a closed leader: giving away a strong model makes the leader's moat worth less." : "Open weights buy developers' loyalty.")
         }
 
         // Talent raid: you're ahead and it has money.
@@ -179,8 +180,10 @@ enum RivalStrategy {
         }
 
         // Efficiency: short of money, or the market just turned.
+        let runwayMonths = max(0, Int(x.runway ?? 0))
+        let runwayText = runwayMonths == 0 ? "Less than a month of runway left." : "\(runwayMonths) month\(runwayMonths == 1 ? "" : "s") of runway left."
         add(.efficiency, 0.05 + (short ? 1.0 : 0) + (x.distressed ? 1.0 : 0) + (x.correction ? 0.45 : 0),
-            x.distressed ? "It's running out of money." : (short ? "\(Int(x.runway ?? 0)) months of runway left." : (x.correction ? "The market correction made money expensive." : "Squeezing more out of every GPU.")))
+            x.distressed ? "It's running out of money." : (short ? runwayText : (x.correction ? "The market correction made money expensive." : "Squeezing more out of every GPU.")))
 
         // Consumer blitz.
         add(.consumer, 0.15 + (y < 2028 ? 0.15 : 0) + (c.consumerShare < 0.08 ? 0.1 : 0),
@@ -232,9 +235,10 @@ enum RivalStrategy {
         let month = s.date.ym.year * 12 + s.date.ym.month
         var opts = options(s, i, x)
         for k in opts.indices {
+            if !opts[k].score.isFinite { opts[k].score = -1 }
             opts[k].score += (RivalIntel.unit("\(c.id)|strategy|\(month)|\(opts[k].play.rawValue)") - 0.5) * 0.3
         }
-        guard let best = opts.max(by: { $0.score < $1.score }) else { return }
+        guard let best = opts.max(by: { $0.score != $1.score ? $0.score < $1.score : $0.play.rawValue > $1.play.rawValue }) else { return }
         let current = play(c)
         let keep = current.flatMap { cur in opts.first { $0.play == cur } }.map { $0.score >= best.score - 0.12 } ?? false
         let months = 4 + Int(RivalIntel.unit("\(c.id)|review|\(month)") * 4)
@@ -373,7 +377,7 @@ enum RivalStrategy {
     /// A compute-for-equity deal with a cloud giant.
     static func ally(_ s: inout GameState, _ i: Int) {
         let c = s.competitors[i]
-        let amount = clamp(c.valuation * 0.08, 5e8, 5e10)
+        let amount = clamp(c.valuation.isFinite ? c.valuation * 0.08 : 5e8, 5e8, 5e10)
         let giant = ["a cloud giant", "a chip giant", "a sovereign cloud", "a hyperscaler"][Int(RivalIntel.unit("\(c.id)|ally|\(s.date.ym.year)") * 4) % 4]
         // New money dilutes anyone already holding a stake, you included.
         RivalEconomy.dilute(&s, i, amount: amount, post: 0)
@@ -395,16 +399,20 @@ enum RivalStrategy {
     /// The lab goes after your three best researchers.
     static func raid(_ s: inout GameState, _ i: Int) {
         let rival = s.competitors[i]
-        let researchers = s.employees.filter { $0.role == .researcher }.sorted { $0.skill > $1.skill }
+        let researchers = s.employees.filter { $0.role == .researcher }.sorted {
+            if $0.skill != $1.skill { return $0.skill > $1.skill }
+            return $0.name != $1.name ? $0.name < $1.name : $0.id.uuidString < $1.id.uuidString
+        }
         guard researchers.count >= 4 else { return }
         // A lab tries again a year later at the earliest; nobody raids within nine months of the last raid.
         s.competitors[i].raidCooldown = GameCalendar.addMonths(s.date, 12)
         let top = researchers.prefix(3)
-        let bonus = top.reduce(0) { $0 + $1.salary } * 0.6
+        let bonus = max(0, top.reduce(0) { $0 + $1.salary } * 0.6)
+        let pkgText = bonus >= 1e7 ? "eight-figure packages" : "rich competing packages"
         RivalLifecycle.record(&s, .raid, lab: rival.id, other: "player", title: "Went after your research team",
                               body: "Offers to \(top.map(\.name).joined(separator: ", ")). \(rival.playReason)")
         Events.addDecision(&s, kind: "talent_raid", title: "\(rival.def.name) is raiding your research team",
-                           body: "\(rival.playReason) \(top.map(\.name).joined(separator: ", ")) have offers with eight-figure packages.",
+                           body: "\(rival.playReason) \(top.map(\.name).joined(separator: ", ")) have offers with \(pkgText).",
                            image: "sf_skyline",
                            options: [DecisionOption(label: "Retention bonuses (\(Fmt.money(bonus)))", detail: "They stay, morale up."),
                                      DecisionOption(label: "Let them go", detail: "Lose your three best researchers. \(rival.def.name)'s next model gets stronger.")],

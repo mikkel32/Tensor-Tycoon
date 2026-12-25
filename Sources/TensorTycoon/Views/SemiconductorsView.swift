@@ -21,7 +21,7 @@ struct SemiconductorsView: View {
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Your chip business").font(.title2.weight(.bold))
-                        Text("\(teamEngineers) chip engineers · \(inDesign) design\(inDesign == 1 ? "" : "s") under way · \(making) in production · \(s.semi.fabs.count) fab\(s.semi.fabs.count == 1 ? "" : "s")")
+                        Text("\(Fmt.plural(teamEngineers, "chip engineer")) · \(Fmt.plural(inDesign, "design")) under way · \(making) in production · \(Fmt.plural(s.semi.fabs.count, "fab"))")
                             .font(.callout)
                         HStack(spacing: 6) {
                             PhotoPill(text: "Illustrative photo", symbol: "photo")
@@ -42,6 +42,8 @@ struct SemiconductorsView: View {
                     .toggleStyle(.button)
                     .tint(s.ops.autoSilicon ? .green : .white.opacity(0.25))
                     .help("Automatically deploys finished own silicon across sites, balances fab shares, renews expiring contracts & updates auto-priced SKUs.")
+                    .accessibilityLabel("Silicon Autopilot")
+                    .accessibilityValue(s.ops.autoSilicon ? "On" : "Off")
                 }
             }
             KPIRow(minWidth: 190) {
@@ -54,7 +56,7 @@ struct SemiconductorsView: View {
                 StatTile(title: "Supplier reputation", value: "\(Int(Semis.reputation(s) * 100))/100",
                          detail: "Chips shipped (\(Fmt.count(s.semi.shipped))) and software", symbol: "star.fill", tint: .orange)
                 StatTile(title: "Software maturity", value: Fmt.pct(s.semi.software, decimals: 0),
-                         detail: "Compiler, kernels, drivers · \(s.semi.compilerEngineers) engineers", symbol: "chevron.left.forwardslash.chevron.right", tint: .purple)
+                         detail: "Compiler, kernels, drivers · \(Fmt.plural(s.semi.compilerEngineers, "engineer"))", symbol: "chevron.left.forwardslash.chevron.right", tint: .purple)
                 StatTile(title: "Supply shocks", value: "\(activeShocks.count)",
                          detail: activeShocks.first?.title ?? "Packaging \(Semis.tightWords(Semis.tightness("pack", s.year))), HBM \(Semis.tightWords(Semis.tightness("hbm", s.year)))",
                          symbol: "exclamationmark.triangle.fill", tint: activeShocks.isEmpty ? .teal : .red)
@@ -159,25 +161,33 @@ private struct SemiTeamsCard: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(t.name).font(.callout.weight(.semibold))
                             let busy = busyByTeam[t.id]
-                            Text("\(t.engineers) engineers · \(t.experience) tape-out\(t.experience == 1 ? "" : "s") shipped · \(Fmt.money(Double(t.engineers) * perEng))/yr · \(busy.map { "designing \($0.name)" } ?? "free")")
+                            Text("\(Fmt.plural(t.engineers, "engineer")) · \(Fmt.plural(t.experience, "tape-out")) shipped · \(Fmt.money(Double(t.engineers) * perEng))/yr · \(busy.map { "designing \($0.name)" } ?? "free")")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         Button("−50") { store.act("Team resized") { $0.resizeChipTeam(t.id, engineers: t.engineers - 50) } }
-                            .help("Lay off 50 (severance a quarter of a year's cost)")
+                            .disabled(t.engineers <= 50)
+                            .help(t.engineers <= 50 ? "At the 50-engineer minimum. Disband the team to let everyone go." : "Lay off 50 engineers (severance is a quarter of a year's cost).")
+                            .accessibilityLabel("Lay off 50 engineers from \(t.name)")
                         Button("+50") { store.act("Team resized") { $0.resizeChipTeam(t.id, engineers: t.engineers + 50) } }
-                            .help("Hire 50 (recruiting a quarter of a year's cost)")
+                            .disabled(t.engineers >= 2_000)
+                            .help(t.engineers >= 2_000 ? "At the 2,000-engineer maximum. Hire a second team for more." : "Hire 50 engineers (recruiting is a quarter of a year's cost).")
+                            .accessibilityLabel("Hire 50 engineers for \(t.name)")
                         Button("Disband") { store.act("Team disbanded") { $0.disbandChipTeam(t.id) } }
+                            .help("Disband \(t.name) and pay severance (a quarter of a year's cost).")
+                            .accessibilityLabel("Disband \(t.name)")
                     }
                 }
             }
             HStack {
-                Stepper("Hire a new team of \(hire) engineers", value: $hire, in: 50...2_000, step: 50)
+                Stepper("Hire a new team of \(Fmt.int(hire)) engineers", value: $hire, in: 50...2_000, step: 50)
                 Spacer()
                 Text("\(Fmt.money(Double(hire) * perEng))/yr + \(Fmt.money(Double(hire) * perEng * 0.25)) recruiting").font(.caption).foregroundStyle(.secondary)
+                let hireDisabled = !store.derived.bonuses.has(.customSilicon) || teamBlocker != nil
                 Button("Hire team") { store.act("Design team hired") { $0.hireChipTeam(engineers: hire) } }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!store.derived.bonuses.has(.customSilicon) || teamBlocker != nil)
+                    .disabled(hireDisabled)
+                    .help(!store.derived.bonuses.has(.customSilicon) ? "Research Custom Accelerator Design first." : (teamBlocker ?? "Hire a new \(Fmt.int(hire))-engineer design team."))
             }
             Why("\(Fmt.money(perEng)) per engineer a year in \(Int(s.year)) (salary, equity, EDA seats and lab space).")
         }
@@ -242,6 +252,7 @@ private struct NewDesignCard: View {
                     HStack(spacing: 8) {
                         TextField("Chip name (default: \(defaultName))", text: $customName)
                             .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Custom chip name")
                         Button {
                             let idx = Int.random(in: 0..<SemiCatalog.codenames.count)
                             customName = "\(SemiCatalog.codenames[idx])-\(gen)"
@@ -249,6 +260,7 @@ private struct NewDesignCard: View {
                             Image(systemName: "dice")
                         }
                         .help("Generate a random codename")
+                        .accessibilityLabel("Generate random codename")
                     }
                     Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
                         GridRow {
@@ -259,17 +271,41 @@ private struct NewDesignCard: View {
                         }
                         GridRow {
                             Text("Die").font(.callout)
-                            Picker("Die", selection: $die) {
-                                ForEach(eligibleDies) { d in Text(d.name).tag(d.id) }
-                            }.labelsHidden()
+                            VStack(alignment: .leading, spacing: 4) {
+                                Picker("Die", selection: $die) {
+                                    ForEach(eligibleDies) { d in Text(d.name).tag(d.id) }
+                                }.labelsHidden()
+                                if die == "glass_cpo" {
+                                    HStack(spacing: 6) {
+                                        Pill(text: "Glass-substrate CPO", color: .cyan, symbol: "opticaldisc.fill")
+                                            .help("4 × 650 mm² chiplets on a low-warpage glass core with co-packaged optics — 6% link overhead, 3.0 packaging slots.")
+                                        HelpButton(term: .glassSubstrate)
+                                    }
+                                } else if die == "wafer_scale" {
+                                    HStack(spacing: 6) {
+                                        Pill(text: "Wafer-scale", color: .purple, symbol: "square.grid.4x3.fill")
+                                            .help("16 × 650 mm² reticle-stitched wafer package — extreme bandwidth & SRAM, 8.0 packaging slots.")
+                                        HelpButton(term: .waferScaleEngine)
+                                    }
+                                }
+                            }
                         }
                         GridRow {
-                            Text("HBM stacks").font(.callout)
-                            Picker("HBM", selection: $stacks) {
-                                ForEach(SemiCatalog.stackChoices, id: \.self) { k in
-                                    Text("\(k) × \(Fmt.memory(stackGB)) = \(Fmt.memory(Double(k) * stackGB)), \(Fmt.trim(Double(k) * stackTBs, 1)) TB/s").tag(k)
+                            Text("HBM (\(Semis.hbmGeneration(s.year)))").font(.callout)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Picker("HBM", selection: $stacks) {
+                                    ForEach(SemiCatalog.stackChoices, id: \.self) { k in
+                                        Text("\(k) × \(Fmt.memory(stackGB)) = \(Fmt.memory(Double(k) * stackGB)), \(Fmt.trim(Double(k) * stackTBs, 1)) TB/s").tag(k)
+                                    }
+                                }.labelsHidden()
+                                if stacks == 16 {
+                                    HStack(spacing: 6) {
+                                        Pill(text: "16-Hi HBM", color: .purple, symbol: "memorychip.fill")
+                                            .help("16 vertically stacked DRAM dies per cube — maximum capacity & TB/s, tightest stacking yield.")
+                                        HelpButton(term: .hbm16Hi)
+                                    }
                                 }
-                            }.labelsHidden()
+                            }
                         }
                         GridRow {
                             Text("Built for").font(.callout)
@@ -278,9 +314,18 @@ private struct NewDesignCard: View {
                         }
                         GridRow {
                             Text("Interconnect").font(.callout)
-                            Picker("Interconnect", selection: $link) {
-                                ForEach(eligibleLinks) { l in Text(l.title).tag(l) }
-                            }.labelsHidden()
+                            VStack(alignment: .leading, spacing: 4) {
+                                Picker("Interconnect", selection: $link) {
+                                    ForEach(eligibleLinks) { l in Text(l.title).tag(l) }
+                                }.labelsHidden()
+                                if link == .optical {
+                                    HStack(spacing: 6) {
+                                        Pill(text: "Optical CPO", color: .teal, symbol: "rays")
+                                            .help("Co-packaged optics — 576-chip light-switched domain, +0.4 packaging slots.")
+                                        HelpButton(term: .coPackagedOptics)
+                                    }
+                                }
+                            }
                         }
                         GridRow {
                             Text("Verification").font(.callout)
@@ -291,7 +336,7 @@ private struct NewDesignCard: View {
                         GridRow {
                             Text("Team").font(.callout)
                             Picker("Team", selection: Binding(get: { team?.id }, set: { teamID = $0 })) {
-                                ForEach(s.semi.teams) { t in Text("\(t.name) — \(t.engineers) engineers\(busyTeamIDs.contains(t.id) ? " (busy)" : "")").tag(Optional(t.id)) }
+                                ForEach(s.semi.teams) { t in Text("\(t.name) — \(Fmt.plural(t.engineers, "engineer"))\(busyTeamIDs.contains(t.id) ? " (busy)" : "")").tag(Optional(t.id)) }
                             }.labelsHidden()
                         }
                         if !parents.isEmpty {
@@ -308,10 +353,12 @@ private struct NewDesignCard: View {
                     Text(linkNote(isDerived)).font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
 
                 VStack(alignment: .leading, spacing: 10) {
                     ChipDieBlueprintView(nodeID: nodeID, dieID: die, stacks: stacks, focus: focus, link: link,
                                          year: tapeYear, spec: sp, refLabel: Semis.perfLabel(sp.bf16, s), title: displayTitle)
+                        .equatable()
                     ChipComparisonBars(spec: sp, ref: ref, state: s, bonuses: store.derived.bonuses, estUnitCost: estUnitCost)
                 }
                 .frame(minWidth: 360, maxWidth: 460)
@@ -320,14 +367,14 @@ private struct NewDesignCard: View {
             HStack(alignment: .top, spacing: 24) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Forecast").font(.headline)
-                    Text("About \(Int(p.months.rounded())) months (est. \(estQualDate.gameMonth)) · \(Fmt.money(p.total)) to production · est. \(Fmt.money(estUnitCost))/good chip").font(.callout)
+                    Text("About \(Fmt.plural(Int(p.months.rounded()), "month")) (est. \(estQualDate.gameMonth)) · \(Fmt.money(p.total)) to production · est. \(Fmt.money(estUnitCost))/good chip").font(.callout)
                     Text("Team \(Fmt.money(p.teamCost)) · EDA & IP \(Fmt.money(p.ipCost)) · masks \(Fmt.money(p.maskCost))").font(.caption).foregroundStyle(.secondary)
                     HStack(spacing: 12) {
-                        Text("Respin odds: \(Fmt.pct(p.respin, decimals: 0))").font(.callout.weight(.semibold)).foregroundStyle(p.respin > 0.35 ? .orange : .primary)
-                        Text("First-wafer yield ≈ \(Fmt.pct(launchYield.good, decimals: 0)) (\(Int(launchYield.diesPerWafer)) dies/wafer)")
+                        Text("Respin odds: \(Fmt.pct(p.respin, decimals: 0))").font(.callout.weight(.semibold)).foregroundStyle(p.respin > 0.35 ? Color.orange : Color.primary)
+                        Text("First-wafer yield ≈ \(Fmt.pct(launchYield.good, decimals: 0)) (\(Fmt.plural(Int(launchYield.diesPerWafer), "die", "dies"))/wafer)")
                             .font(.caption).foregroundStyle(.secondary)
                         Text("Packaging: \(Fmt.trim(Semis.slotsPerChip(probe), 2)) slots · assembly \(Fmt.pct(Semis.assemblyYield(probe, s), decimals: 1))")
-                            .font(.caption).foregroundStyle(stacks > 8 || link == .optical ? Theme.warning : .secondary)
+                            .font(.caption).foregroundStyle(stacks > 8 || link == .optical ? Theme.warning : Color.secondary)
                     }
                     if opensAt > s.year {
                         Text("No foundry offers \(n.short) yet: tape-out waits until \(Fmt.trim(opensAt, 1)).").font(.caption).foregroundStyle(.orange)
@@ -343,6 +390,7 @@ private struct NewDesignCard: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
+                .help("Start designing \(displayTitle) with \(team?.name ?? "your team").")
             }
             Why("Time: \(p.timeWhy). Respin: \(p.respinWhy).")
             Why("Generation \(gen) · Architecture \(Fmt.trim(arch.value, 2)) (\(arch.why)). Perf: \(sp.why).")
@@ -385,11 +433,31 @@ private struct DesignCard: View {
             HStack(alignment: .top, spacing: 14) {
                 ChipDieBlueprintView(nodeID: d.node, dieID: d.die, stacks: d.stacks, focus: d.focus, link: Semis.link(d),
                                      year: tapeYear, spec: sp, refLabel: Semis.perfLabel(sp.bf16, s), compact: true)
+                    .equatable()
                     .frame(width: 210)
                 VStack(alignment: .leading, spacing: 8) {
                     CardHeader(title: d.name, symbol: "cpu",
-                               subtitle: "Gen \(d.generation) · \(n.name) · \(die.name) · \(d.stacks) HBM stacks · \(Semis.link(d).short) · \(d.focus.rawValue.lowercased()) · \(Semis.verificationName(d.verification).lowercased()) verification\(d.derivedFrom.isEmpty ? "" : " · port of \(d.derivedFrom)")") {
+                               subtitle: "Gen \(d.generation) · \(n.name) · \(die.name) · \(Fmt.plural(d.stacks, "HBM stack")) · \(Semis.link(d).short) · \(d.focus.rawValue.lowercased()) · \(Semis.verificationName(d.verification).lowercased()) verification\(d.derivedFrom.isEmpty ? "" : " · port of \(d.derivedFrom)")") {
                         Pill(text: d.phase.title, color: SemiStyle.color(d.phase))
+                    }
+                    if d.stacks == 16 || d.die == "glass_cpo" || d.die == "wafer_scale" || Semis.link(d) == .optical {
+                        HStack(spacing: 6) {
+                            if d.stacks == 16 {
+                                Pill(text: "16-Hi HBM", color: .purple, symbol: "memorychip.fill")
+                                    .help("16 vertically stacked DRAM dies per cube — maximum capacity & TB/s.")
+                            }
+                            if d.die == "glass_cpo" {
+                                Pill(text: "Glass-substrate CPO", color: .cyan, symbol: "opticaldisc.fill")
+                                    .help("4 × 650 mm² chiplets on a glass core with co-packaged optics — 6% link overhead, 3.0 slots.")
+                            } else if d.die == "wafer_scale" {
+                                Pill(text: "Wafer-scale", color: .indigo, symbol: "square.grid.4x3.fill")
+                                    .help("16 × 650 mm² reticle-stitched wafer package — extreme bandwidth & SRAM, 8.0 slots.")
+                            }
+                            if Semis.link(d) == .optical {
+                                Pill(text: "Optical CPO", color: .teal, symbol: "rays")
+                                    .help("Co-packaged optics — light-switched domain, +0.4 packaging slots.")
+                            }
+                        }
                     }
                     if d.phase.rawValue < SemiPhase.production.rawValue {
                         let estQual = GameCalendar.addDays(s.date, Int(Semis.daysToQualify(d, s)))
@@ -399,7 +467,7 @@ private struct DesignCard: View {
                                 let cur = i == d.phaseRaw
                                 VStack(alignment: .leading, spacing: 2) {
                                     Meter(value: done ? 1 : (cur ? 1 - d.phaseDaysLeft / max(1, d.phaseDays) : 0), tint: SemiStyle.color(SemiPhase(rawValue: i) ?? .architecture))
-                                    Text(SemiPhase(rawValue: i)?.title ?? "").font(.caption2).foregroundStyle(cur ? .primary : .secondary).lineLimit(1)
+                                    Text(SemiPhase(rawValue: i)?.title ?? "").font(.caption2).foregroundStyle(cur ? Color.primary : Color.secondary).lineLimit(1)
                                 }
                             }
                         }
@@ -407,11 +475,13 @@ private struct DesignCard: View {
                         if !d.waiting.isEmpty { Label(d.waiting, systemImage: "hourglass").font(.caption).foregroundStyle(.orange) }
                         if d.bugOpen { Label("A bug decision is waiting in your inbox.", systemImage: "ladybug.fill").font(.caption).foregroundStyle(.red) }
                         HStack {
-                            Text("\(Int(max(0, d.phaseDaysLeft))) days left in phase · est. qualified \(estQual.gameMonth) · spent \(Fmt.money(d.spent)) · respin \(Fmt.pct(d.respinOdds, decimals: 0))")
+                            Text("\(Fmt.plural(Int(max(0, d.phaseDaysLeft)), "day")) left in phase · est. qualified \(estQual.gameMonth) · spent \(Fmt.money(d.spent)) · respin \(Fmt.pct(d.respinOdds, decimals: 0))")
                                 .font(.caption.monospacedDigit())
                             Spacer()
                             Button("Book supply kit") { store.semiTab = .fabs }.controlSize(.small)
+                                .help("Open Fabs & Foundries to book balanced wafers, packaging, and HBM.")
                             Button("Cancel design") { confirmCancel = true }.controlSize(.small)
+                                .help("Cancel \(d.name) — spent R&D and mask costs won't be refunded.")
                         }
                     } else {
                         ChipBinsTable(design: d, state: s)
@@ -420,8 +490,11 @@ private struct DesignCard: View {
                             Spacer()
                             if d.inProduction {
                                 Button("Supply chain") { store.semiTab = .supply }.controlSize(.small)
+                                    .help("Inspect wafer flow, die bank, packaging, and HBM.")
                                 Button("Sales & deploy") { store.semiTab = .sales }.controlSize(.small)
+                                    .help("Set bin prices, fulfill orders, or deploy chips to your fleet.")
                                 Button("Retire…") { confirmRetire = true }.controlSize(.small)
+                                    .help("Stop manufacturing \(d.name) permanently.")
                             }
                         }
                     }
@@ -462,7 +535,7 @@ private struct DesignCard: View {
         } message: {
             let tied = s.designContracts(d.id)
             Text(tied.bookings.isEmpty ? "Team time, IP licences and any masks paid so far are not refunded."
-                 : "Its \(tied.bookings.count) wafer booking\(tied.bookings.count == 1 ? "" : "s") wait for it unbilled. Without the design, kept bookings bill at full rate until you assign them to another product or cancel them.")
+                 : "Its \(Fmt.plural(tied.bookings.count, "wafer booking")) \(tied.bookings.count == 1 ? "waits" : "wait") for it unbilled. Without the design, kept bookings bill at full rate until you assign them to another product or cancel them.")
         }
     }
 }
@@ -570,7 +643,13 @@ private struct FoundryBookingCard: View {
                     let o = SemiCatalog.nodes.filter { Semis.offered($0, fd, s) }
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(fd.name).font(.callout.weight(.semibold))
+                            HStack(spacing: 6) {
+                                Text(fd.name).font(.callout.weight(.semibold))
+                                if fd.id == "euro_fab" {
+                                    Pill(text: "EU Chips Act · Export-buffered", color: .blue, symbol: "eurosign.circle.fill")
+                                        .help("EuroFoundry Dresden is backed by European Chips Act grants. Higher wafer price and lags the bleeding edge, but buffered from Pacific strait risks and export shocks.")
+                                }
+                            }
                             Text("\(fd.place) · yields ×\(Fmt.trim(fd.d0Factor, 2)) defects · price ×\(Fmt.trim(fd.priceFactor, 2)) · quake risk \(Fmt.pct(fd.quake, decimals: 0))").font(.caption).foregroundStyle(.secondary)
                             Text(fd.blurb).font(.caption2).foregroundStyle(.secondary)
                         }
@@ -600,7 +679,7 @@ private struct FoundryBookingCard: View {
                 }
                 GridRow {
                     Text("Start").font(.callout)
-                    Stepper(delay * 30 <= lead ? "As soon as possible (\(lead) days lead time)" : "In \(delay) months", value: $delay, in: 0...36)
+                    Stepper(delay * 30 <= lead ? "As soon as possible (\(Fmt.plural(lead, "day")) lead time)" : "In \(Fmt.plural(delay, "month"))", value: $delay, in: 0...36)
                 }
                 GridRow {
                     Text("For").font(.callout)
@@ -626,9 +705,12 @@ private struct FoundryBookingCard: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(blocker != nil || fBlocker != nil)
+                .help(fBlocker ?? blocker ?? "Book \(Fmt.count(wafers)) \(n.short) wafers/month at \(f.name) for \(Fmt.plural(months, "month")).")
             }
-            if !nodeID.isEmpty { Why("Your allocation: \(cap.why) = \(Fmt.count(cap.value))/month (\(Fmt.count(booked)) already booked).") }
-            Why("Price: \(n.short) launch price \(Fmt.money(n.waferPrice)) × \(f.name) \(Fmt.trim(f.priceFactor, 2)), cheaper as the node matures, +\(Fmt.pct(0.4 * waferTight, decimals: 0)) while wafers are \(Semis.tightWords(waferTight)).")
+            if !nodeID.isEmpty {
+                Why("Your allocation: \(cap.why) = \(Fmt.count(cap.value))/month (\(Fmt.count(booked)) already booked).")
+                Why("Price: \(n.short) launch price \(Fmt.money(n.waferPrice)) × \(f.name) \(Fmt.trim(f.priceFactor, 2)), cheaper as the node matures, +\(Fmt.pct(0.4 * waferTight, decimals: 0)) while wafers are \(Semis.tightWords(waferTight)).")
+            }
         }
     }
 }
@@ -644,7 +726,10 @@ private struct BookingsCard: View {
         Card {
             CardHeader("Wafer bookings", symbol: "calendar", subtitle: "The one-month deposit comes back when a booking ends. Cancelling costs half of what's left of the commitment (less the deposit).")
             if s.semi.bookings.isEmpty {
-                Text("No wafers booked.").font(.callout).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "calendar",
+                               title: "No wafers booked",
+                               message: "Book monthly wafer capacity above, or use the 1-click balanced supply kit when a design is ready.",
+                               compact: true)
             }
             LazyVStack(alignment: .leading, spacing: 8) {
                 ForEach(s.semi.bookings) { bk in
@@ -656,9 +741,9 @@ private struct BookingsCard: View {
                             Text("\(Fmt.count(bk.wafersMonth)) \(SemiCatalog.node(bk.node).short) wafers/month at \(f?.name ?? bk.foundry)").font(.callout.weight(.semibold))
                             Text("\(bk.active(s.date) ? "Running" : "Starts \(bk.start.gameShort)") until \(bk.end.gameShort) · \(Fmt.money(bk.price)) a wafer = \(Fmt.money(bk.price * bk.wafersMonth))/month"
                                  + (factor < 1 ? " · shock: \(Fmt.pct(factor, decimals: 0)) of capacity" : ""))
-                                .font(.caption).foregroundStyle(factor < 1 ? .orange : .secondary)
+                                .font(.caption).foregroundStyle(factor < 1 ? Color.orange : Color.secondary)
                             if bk.active(s.date) && !(target?.inProduction ?? false) {
-                                Text("These wafers go to no product in production — you're paying for nothing.").font(.caption).foregroundStyle(.red)
+                                Text("These wafers go to no product in production — you're paying for nothing. Assign them or cancel.").font(.caption).foregroundStyle(.red)
                             }
                         }
                         Spacer()
@@ -669,7 +754,10 @@ private struct BookingsCard: View {
                             }
                         }
                         .fixedSize()
+                        .help("Assign these \(SemiCatalog.node(bk.node).short) wafers to a design.")
+                        .accessibilityLabel("Assign wafer booking at \(f?.name ?? bk.foundry)")
                         Button("Cancel (\(Fmt.money(s.bookingCancelFee(bk))))") { store.act("Booking cancelled") { $0.cancelBooking(bk.id) } }
+                            .help("Cancel this booking for \(Fmt.money(s.bookingCancelFee(bk))) (half of remaining commitment less deposit).")
                     }
                 }
             }
@@ -737,6 +825,7 @@ private struct OwnFabCard: View {
                 Button("Break ground") { store.act("Fab construction started") { $0.buildFab(site: st.id, node: nodeID, wafersMonth: size) } }
                     .buttonStyle(.borderedProminent)
                     .disabled(fabBlocker != nil)
+                    .help(fabBlocker ?? "Start building a \(Fmt.count(size)) wafers/month \(n.short) fab in \(st.name) (\(Fmt.money(net * 0.15)) up front).")
             }
             Why("Cost: $2B of site, cleanrooms and utilities + \(Fmt.money(n.fabPerWafer)) of tools per wafer-a-month of \(n.short) capacity. Build: (30 + 2 per 10k wafers) months × \(st.name) \(Fmt.trim(st.buildFactor, 2)).")
             Why("Yield ramp: a new fab starts at 3.5× the node's defect density and learns with every wafer (1 + 2.5·e^(−wafers/40k)); tools come online from 15% to 100% over the first year.")
@@ -785,6 +874,8 @@ private struct FabRow: View {
                     HStack {
                         Text("Wafers to \(target.name): \(Fmt.pct(fab.productShare, decimals: 0)) (\(Fmt.count(fab.wafersMonth * ramp * fab.productShare))/month)").font(.caption).frame(width: 260, alignment: .leading)
                         Slider(value: Binding(get: { fab.productShare }, set: { v in store.mutate { $0.setFabShare(fab.id, share: (v * 20).rounded() / 20) } }), in: 0...1)
+                            .accessibilityLabel("Wafers allocated to \(target.name)")
+                            .accessibilityValue(Fmt.pct(fab.productShare, decimals: 0))
                     }
                 }
                 if let target, !making {
@@ -803,9 +894,10 @@ private struct FabRow: View {
                         }
                     }
                     .fixedSize()
+                    .help("Choose the power contract supplying \(fab.name).")
                 }
             } else {
-                Meter(value: done / total, tint: .orange)
+                Meter(value: clamp(done / total, 0, 1), tint: .orange)
                 Text("Under construction: opens \(fab.opens.gameShort) · \(Fmt.money(fab.unpaid)) still to pay").font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -871,7 +963,7 @@ private struct FlowCard: View {
                 }
             }
             HStack(spacing: 10) {
-                FlowStep(title: "Wafers", value: Fmt.count(wafers), detail: "\(src.count) source\(src.count == 1 ? "" : "s")", fill: wafers > 0 ? 1 : 0, ok: wafers > 0)
+                FlowStep(title: "Wafers", value: Fmt.count(wafers), detail: Fmt.plural(src.count, "source"), fill: wafers > 0 ? 1 : 0, ok: wafers > 0)
                 Image(systemName: "arrow.right").foregroundStyle(.secondary)
                 FlowStep(title: "Good dies", value: Fmt.count(dies), detail: "\(Fmt.count(chipsPossible)) chips' worth", fill: wafers > 0 ? clamp(dies / max(1, wafers * Semis.diesPerWafer(die.area)), 0, 1) : 0, ok: dies > 0)
                 Image(systemName: "arrow.right").foregroundStyle(.secondary)
@@ -930,6 +1022,7 @@ private struct FlowStep: View, Equatable {
             Text(detail).font(.caption2).foregroundStyle(ok ? Color.secondary : Color.orange)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -998,9 +1091,11 @@ private struct SupplyContractsCard: View {
         let mine = s.semi.supply.filter { $0.kind == kind }
         let unit = pack ? "slots" : "stacks"
         Card {
-            CardHeader(pack ? "Advanced packaging" : "HBM memory", symbol: pack ? "square.stack.3d.up.fill" : "memorychip.fill",
-                       subtitle: pack ? "Every chip sits on a silicon interposer next to its HBM (the CoWoS-class step). Chiplet designs use more of a slot."
-                                      : "Every chip needs its HBM stacks (Lite parts use three quarters). Stacks you don't use wait in stock.")
+            CardHeader(title: pack ? "Advanced packaging" : "HBM memory", symbol: pack ? "square.stack.3d.up.fill" : "memorychip.fill",
+                       subtitle: pack ? "Every chip sits on a silicon or glass interposer next to its HBM (the CoWoS-class step). Chiplet and wafer-scale designs use more slots."
+                                      : "Every chip needs its HBM stacks (up to 16-Hi; Lite parts use three quarters). Stacks you don't use wait in stock.") {
+                HelpButton(term: pack ? .glassSubstrate : .hbm16Hi)
+            }
             LazyVStack(alignment: .leading, spacing: 6) {
                 ForEach(mine) { c in
                     HStack {
@@ -1026,13 +1121,13 @@ private struct SupplyContractsCard: View {
                 HStack {
                     Picker("Supplier", selection: Binding(get: { sup.id }, set: { supplier = $0 })) { ForEach(sups) { x in Text(x.name).tag(x.id) } }.labelsHidden().fixedSize()
                     Stepper("\(Fmt.count(units)) \(unit)/month", value: Binding(get: { units }, set: { self.units = $0 }), in: 100...max(100, cap), step: pack ? 1_000 : 5_000)
-                    Picker("Term", selection: $months) { Text("12 mo").tag(12); Text("24 mo").tag(24) }.pickerStyle(.segmented).labelsHidden().frame(width: 130)
+                    Picker("Term", selection: $months) { Text("12 mo").tag(12); Text("24 mo (−8%)").tag(24) }.pickerStyle(.segmented).labelsHidden().frame(width: 170)
                     Spacer()
                     Button("Sign") { store.act("Contract signed") { $0.signSupply(supplier: sup.id, units: units, months: months) } }.buttonStyle(.borderedProminent)
-                        .disabled(why != nil).help(why ?? "Sign the contract.")
+                        .disabled(why != nil).help(why ?? "Sign \(Fmt.plural(months, "month")) contract for \(Fmt.count(units)) \(unit)/month at \(sup.name).")
                 }
                 if let why { Text(why).font(.caption).foregroundStyle(.red) }
-                Text("\(sup.blurb) \(Fmt.money(price)) each → \(Fmt.money(price * units))/month · up to \(Fmt.count(max(0, cap))) more a month · \(Semis.leadDays(sup.leadDays, kind, s)) days lead · \(pack ? "assembly" : "stack") yield \(Fmt.pct(sup.yield, decimals: 0)) · 6-month minimum; the first month is a deposit returned when it ends, and billing waits until a product is in production")
+                Text("\(sup.blurb) \(Fmt.money(price)) each → \(Fmt.money(price * units))/month · up to \(Fmt.count(max(0, cap))) more a month · \(Fmt.plural(Semis.leadDays(sup.leadDays, kind, s), "day")) lead · \(pack ? "assembly" : "stack") yield \(Fmt.pct(sup.yield, decimals: 0)) · 6-month minimum; the first month is a deposit returned when it ends, and billing waits until a product is in production")
                     .font(.caption).foregroundStyle(.secondary)
                 Why(pack ? "Price: \(Fmt.money(Semis.packPrice(s.year))) a slot in \(Int(s.year)) × \(sup.name) \(Fmt.trim(sup.priceFactor, 2)) × shortage premium \(Fmt.trim(1 + 0.6 * Semis.tightness(kind, s.year), 2))."
                          : "Price: \(Fmt.memory(Semis.stackGB(s.year))) \(Semis.hbmGeneration(s.year)) stack × \(Fmt.money(Semis.hbmPerGB(s.year)))/GB × \(sup.name) \(Fmt.trim(sup.priceFactor, 2)) × shortage premium \(Fmt.trim(1 + 0.6 * Semis.tightness(kind, s.year), 2)).")
@@ -1043,8 +1138,14 @@ private struct SupplyContractsCard: View {
                     Text("Build your own packaging line").font(.callout)
                     Picker("Size", selection: $lineSize) { ForEach(SemiCatalog.packLineSizes, id: \.self) { x in Text("\(Fmt.count(x))/mo").tag(x) } }.pickerStyle(.segmented).labelsHidden().frame(width: 220)
                     Spacer()
-                    Text("\(Fmt.money(1e9 + lineSize * 80_000)) · 15 months · then $300 a slot").font(.caption).foregroundStyle(.secondary)
+                    let lineCost = 1e9 + lineSize * 80_000
+                    let lineBuilding = s.semi.supply.contains { $0.own && $0.start > s.date }
+                    let lineWhy: String? = lineBuilding ? "A packaging line is already under construction."
+                        : lineCost * 0.3 > s.cash ? "Requires 30% up front (\(Fmt.money(lineCost * 0.3)))." : nil
+                    Text("\(Fmt.money(lineCost)) · 15 months · then $300 a slot").font(.caption).foregroundStyle(.secondary)
                     Button("Build line") { store.act("Packaging line under construction") { $0.buildPackagingLine(slots: lineSize) } }
+                        .disabled(lineWhy != nil)
+                        .help(lineWhy ?? "Start building your own \(Fmt.count(lineSize)) slots/month packaging line (\(Fmt.money(lineCost * 0.3)) up front).")
                 }
             }
         }
@@ -1054,6 +1155,7 @@ private struct SupplyContractsCard: View {
 // MARK: - Sales tab
 
 private struct SemiSalesTab: View {
+    @Environment(GameStore.self) private var store
     let state: GameState
     var body: some View {
         let s = state
@@ -1062,6 +1164,16 @@ private struct SemiSalesTab: View {
             SemiChartsCard(state: s)
             SalesPolicyCard(state: s)
             ComputeEconomicsCard(state: s)
+            if saleDesigns.isEmpty {
+                Card {
+                    EmptyStateView(symbol: "cpu",
+                                   title: "No chips in production yet",
+                                   message: "Once a design finishes bring-up and qualifies, its Ultra, Standard, and Lite bins appear here for pricing, customer orders, and fleet deployment.",
+                                   actionTitle: "Open Design Studio") {
+                        store.semiTab = .design
+                    }
+                }
+            }
             ForEach(saleDesigns) { d in ProductSalesCard(design: d, state: s) }
             ContractsCard(state: s)
             BuyersCard(state: s)
@@ -1084,6 +1196,8 @@ private struct SalesPolicyCard: View {
             HStack {
                 Text("Keep for my fleet: \(Fmt.pct(s.semi.keepShare, decimals: 0))").font(.callout).frame(width: 200, alignment: .leading)
                 Slider(value: Binding(get: { s.semi.keepShare }, set: { v in store.mutate { $0.setSemiPolicy(keepShare: (v * 20).rounded() / 20) } }), in: 0...1)
+                    .accessibilityLabel("Share of chips kept for your fleet")
+                    .accessibilityValue(Fmt.pct(s.semi.keepShare, decimals: 0))
             }
             Toggle("Sell to rival labs on the open market", isOn: Binding(get: { s.semi.allowRivals }, set: { v in store.act { $0.setSemiPolicy(allowRivals: v) } }))
             Text("Rival labs are a quarter of the market. Every chip they buy adds to their fleet — and to their next models: \(armed.isEmpty ? "none have bought from you yet" : armed.map { "\($0.def.name) \(Fmt.count(s.semi.buyers[$0.id] ?? 0)) chips" }.joined(separator: ", ")).")
@@ -1091,7 +1205,7 @@ private struct SalesPolicyCard: View {
             Toggle("Sell to sovereign AI funds", isOn: Binding(get: { s.semi.allowSovereigns }, set: { v in store.mutate { $0.setSemiPolicy(allowSovereigns: v) } }))
             Toggle("Sell surplus dies to other packagers (known-good die)", isOn: Binding(get: { !s.semi.holdExcessDies }, set: { v in store.mutate { $0.setSemiPolicy(holdExcessDies: !v) } }))
             Text(rules.china ? "Export controls: no sales to Chinese buyers\(rules.gulfHalf ? "; Gulf sales need licences (half the demand)" : "")." : "No export controls on your chips right now.")
-                .font(.caption).foregroundStyle(rules.china ? .orange : .secondary)
+                .font(.caption).foregroundStyle(rules.china ? Color.orange : Color.secondary)
             if let until = Semis.exclusiveUntil(s) {
                 Label("You promised exclusive supply until \(until.gameShort): no chips to rival labs, on the market or by order.", systemImage: "lock.fill")
                     .font(.caption).foregroundStyle(Theme.warning)
@@ -1178,7 +1292,10 @@ private struct BinSalesRow: View {
             }
             HStack(spacing: 8) {
                 Text("Price").font(.caption)
-                TextField("Price", value: Binding(get: { p }, set: { price = $0 }), format: .number).textFieldStyle(.roundedBorder).frame(width: 100)
+                TextField("Price", value: Binding(get: { p }, set: { price = $0 }), format: .number)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 100)
+                    .accessibilityLabel("\(chip.name) unit price")
                 Button("Set") { store.act("Price set") { $0.setChipPrice(d.id, bin: b, price: p) } }
                 if d.inProduction {
                     Button("−15%") { price = presets.undercut; store.act("Undercut price set") { $0.setChipPrice(d.id, bin: b, price: presets.undercut) } }
@@ -1207,9 +1324,11 @@ private struct BinSalesRow: View {
                 Text("\(Fmt.money(chip.price ?? 0)) server + ~\(Fmt.money(Semis.siliconCost(chip.id, s))) silicon · \(Semis.shipDays)d").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("→ Customers") { store.mutate { $0.moveChipStock(d.id, bin: b, toMine: false) } }.controlSize(.small).help("Move your stock to customer stock")
+                    .accessibilityLabel("Move \(chip.name) stock to customer pool")
                 Button("→ Mine") { store.mutate { $0.moveChipStock(d.id, bin: b, toMine: true) } }.controlSize(.small).help("Move free customer stock to your own")
+                    .accessibilityLabel("Move free \(chip.name) customer stock to your fleet")
             }
-            if avail > 0 || owed > 0 { Text(takeNoteMulti(avail: avail, owed: owed, multi: multi)).font(.caption).foregroundStyle(most < avail ? Theme.warning : .secondary) }
+            if avail > 0 || owed > 0 { Text(takeNoteMulti(avail: avail, owed: owed, multi: multi)).font(.caption).foregroundStyle(most < avail ? Theme.warning : Color.secondary) }
             Why("Demand: \(dem.why), × \(Fmt.pct(open, decimals: 0)) of buyers you sell to. Cost per chip \(Fmt.money(unitCostTotal)) (see Supply chain).")
             Divider()
         }
@@ -1225,7 +1344,7 @@ extension BinSalesRow {
         if multi.breakdown.isEmpty {
             t += " · none of your sites can take \(Int(chip.tdpW)) W parts. Lease a cage or build a datacenter."
         } else if multi.total < avail {
-            t += " · \(Fmt.int(multi.total)) total fit across \(multi.breakdown.count) site\(multi.breakdown.count == 1 ? "" : "s") (\(Fmt.int(multi.readyTotal)) ready now)"
+            t += " · \(Fmt.int(multi.total)) total fit across \(Fmt.plural(multi.breakdown.count, "site")) (\(Fmt.int(multi.readyTotal)) ready now)"
         } else if multi.breakdown.count > 1 && avail > multi.breakdown[0].fits {
             t += " · splits automatically across \(multi.breakdown.count) compatible sites"
         } else if let top = multi.breakdown.first {
@@ -1251,7 +1370,7 @@ private struct ContractsCard: View {
                             Text("\(Semis.customerName(c.customer)): \(Fmt.count(c.units)) × \(designNames[c.designID] ?? "") \(SemiCatalog.binNames[clamp(c.bin, 0, 2)]) at \(Fmt.money(c.price))")
                                 .font(.callout)
                             Spacer()
-                            Text("due \(c.deadline.gameShort)").font(.caption).foregroundStyle(GameCalendar.daysBetween(s.date, c.deadline) < 30 ? .orange : .secondary)
+                            Text("due \(c.deadline.gameShort)").font(.caption).foregroundStyle(GameCalendar.daysBetween(s.date, c.deadline) < 30 ? Color.orange : Color.secondary)
                         }
                         Meter(value: c.delivered / max(1, c.units), tint: .green)
                     }
@@ -1273,7 +1392,7 @@ private struct BuyersCard: View {
                 ForEach(list.indices, id: \.self) { i in
                     let b = list[i]
                     GridRow {
-                        Image(systemName: b.rival ? "flag.2.crossed.fill" : "building.2.fill").foregroundStyle(b.rival ? .orange : .teal)
+                        Image(systemName: b.rival ? "flag.2.crossed.fill" : "building.2.fill").foregroundStyle(b.rival ? Color.orange : Color.teal)
                         Text(b.name).font(.caption)
                         Text(Fmt.pct(b.weight, decimals: 1)).font(.caption.monospacedDigit())
                         Text(Fmt.count(s.semi.buyers[b.id] ?? 0)).font(.caption.monospacedDigit())
@@ -1294,28 +1413,30 @@ private struct SemiHistoryCard: View {
         Card {
             CardHeader("Monthly books", symbol: "tablecells.fill", subtitle: "What the chip business made and cost each month.")
             if rows.isEmpty { Text("The first month closes at the start of next month.").font(.caption).foregroundStyle(.secondary) }
-            Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 3) {
-                if !rows.isEmpty {
-                    GridRow {
-                        ForEach(["Month", "Wafers", "Chips", "Sold", "Kept", "Revenue", "Wafers $", "Pack + HBM", "Team + design", "Fabs", "Held back by"], id: \.self) { h in
-                            Text(h).font(.caption2.weight(.semibold))
+            ScrollView(.horizontal, showsIndicators: false) {
+                Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 3) {
+                    if !rows.isEmpty {
+                        GridRow {
+                            ForEach(["Month", "Wafers", "Chips", "Sold", "Kept", "Revenue", "Wafers $", "Pack + HBM", "Team + design", "Fabs", "Held back by"], id: \.self) { h in
+                                Text(h).font(.caption2.weight(.semibold))
+                            }
                         }
                     }
-                }
-                ForEach(rows.indices, id: \.self) { i in
-                    let m = rows[i]
-                    GridRow {
-                        Text(m.month?.gameMonth ?? "").font(.caption2)
-                        Text(Fmt.count(m.wafers)).font(.caption2.monospacedDigit())
-                        Text(Fmt.count(m.chips)).font(.caption2.monospacedDigit())
-                        Text(Fmt.count(m.sold)).font(.caption2.monospacedDigit())
-                        Text(Fmt.count(m.taken)).font(.caption2.monospacedDigit())
-                        Text(Fmt.money(m.revenue + m.foundryRevenue)).font(.caption2.monospacedDigit())
-                        Text(Fmt.money(m.wafersCost)).font(.caption2.monospacedDigit())
-                        Text(Fmt.money(m.packCost + m.hbmCost)).font(.caption2.monospacedDigit())
-                        Text(Fmt.money(m.teamCost + m.designCost)).font(.caption2.monospacedDigit())
-                        Text(Fmt.money(m.fabCost)).font(.caption2.monospacedDigit())
-                        Text(m.bottleneck.isEmpty ? "—" : m.bottleneck).font(.caption2)
+                    ForEach(rows.indices, id: \.self) { i in
+                        let m = rows[i]
+                        GridRow {
+                            Text(m.month?.gameMonth ?? "").font(.caption2)
+                            Text(Fmt.count(m.wafers)).font(.caption2.monospacedDigit())
+                            Text(Fmt.count(m.chips)).font(.caption2.monospacedDigit())
+                            Text(Fmt.count(m.sold)).font(.caption2.monospacedDigit())
+                            Text(Fmt.count(m.taken)).font(.caption2.monospacedDigit())
+                            Text(Fmt.money(m.revenue + m.foundryRevenue)).font(.caption2.monospacedDigit())
+                            Text(Fmt.money(m.wafersCost)).font(.caption2.monospacedDigit())
+                            Text(Fmt.money(m.packCost + m.hbmCost)).font(.caption2.monospacedDigit())
+                            Text(Fmt.money(m.teamCost + m.designCost)).font(.caption2.monospacedDigit())
+                            Text(Fmt.money(m.fabCost)).font(.caption2.monospacedDigit())
+                            Text(m.bottleneck.isEmpty ? "—" : m.bottleneck).font(.caption2)
+                        }
                     }
                 }
             }
@@ -1369,11 +1490,15 @@ private struct SoftwareStackCard: View {
                 .frame(maxWidth: .infinity)
             }
             HStack {
-                Stepper("Compiler & kernel engineers: \(engineers)", value: $engineers, in: 0...1_500, step: 25)
+                Stepper("Compiler & kernel engineers: \(Fmt.int(engineers))", value: $engineers, in: 0...1_500, step: 25)
                 Spacer()
                 Text("\(Fmt.money(Double(engineers) * Semis.engineerCost(s.year) * 0.9))/yr").font(.caption).foregroundStyle(.secondary)
+                let compilerLocked = !store.derived.bonuses.has(.customSilicon)
                 Button(s.semi.compilerEngineers == 0 ? "Hire" : "Resize") { store.act("Compiler team updated") { $0.setCompilerTeam(engineers: engineers) } }
-                    .disabled(engineers == s.semi.compilerEngineers || !store.derived.bonuses.has(.customSilicon))
+                    .disabled(engineers == s.semi.compilerEngineers || compilerLocked)
+                    .help(compilerLocked ? "Research Custom Accelerator Design first."
+                          : (engineers == s.semi.compilerEngineers ? "Change the headcount to resize your compiler team."
+                             : "Update compiler & kernel team to \(Fmt.plural(engineers, "engineer"))."))
             }
             Why("Now \(s.semi.compilerEngineers) engineers (\(Fmt.money(Semis.compilerCostYear(s)))/yr). 150 engineers close about 45% of the gap a year; growing it helps with diminishing returns (√ of the team).")
         }
@@ -1477,17 +1602,19 @@ struct SemiconductorCard: View {
             if totalReadyMine >= 64, let top = readyOwn.first, let chip = HardwareCatalog.get(top.chipID) {
                 let fits = min(top.count, s.totalFitsAcrossSites(for: chip).total)
                 HStack {
-                    Label("\(Fmt.int(totalReadyMine)) finished own chips ready", systemImage: "shippingbox.fill")
+                    Label("\(Fmt.plural(totalReadyMine, "finished own chip")) ready", systemImage: "shippingbox.fill")
                         .font(.caption.weight(.semibold)).foregroundStyle(.green)
                     Spacer()
                     if fits >= 64 {
                         Button("Deploy \(Fmt.int(fits)) to fleet") {
-                            store.act("Deploying \(Fmt.int(fits)) chips") { $0.orderOwnChipsMultiSite(top.chipID, count: fits) }
+                            store.act("Deploying \(Fmt.plural(fits, "chip"))") { $0.orderOwnChipsMultiSite(top.chipID, count: fits) }
                         }
                         .controlSize(.small)
                         .buttonStyle(.borderedProminent)
+                        .help("Deploy \(Fmt.plural(fits, "finished \(chip.name) chip")) across your compatible sites.")
                     } else {
                         Button("Open Sales") { store.openSemiconductors(.sales) }.controlSize(.small)
+                            .help("Open Semiconductors → Sales to manage pricing, orders, or site space.")
                     }
                 }
             }
@@ -1502,6 +1629,7 @@ struct SemiconductorCard: View {
                             Pill(text: "Held by \(last.bottleneck)", color: .orange, symbol: "exclamationmark.triangle.fill")
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Held back by \(last.bottleneck). Open Supply chain.")
                     }
                 }
             }
@@ -1512,6 +1640,7 @@ struct SemiconductorCard: View {
                     Label("\(sh.title) until \(sh.end.gameShort)", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Supply shock: \(sh.title) until \(sh.end.gameShort). Open Supply chain.")
             }
         }
     }

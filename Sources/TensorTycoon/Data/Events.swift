@@ -366,7 +366,7 @@ enum AchievementCatalog {
         // 3.4: capabilities and milestones
         Achievement(id: "milestone_first", title: "First Past the Post", detail: "Be the first lab to reach an AI milestone.", symbol: "signpost.right.fill"),
         Achievement(id: "milestone_historic", title: "Science Fiction, Then Fact", detail: "Be first to a historic milestone from 2027 on, like an autonomous AI scientist or a household robot.", symbol: "sparkles"),
-        Achievement(id: "renaissance", title: "Renaissance Machine", detail: "Lead every rival in all eleven capability domains at once.", symbol: "circle.hexagongrid.circle.fill"),
+        Achievement(id: "renaissance", title: "Renaissance Machine", detail: "Lead every rival in all sixteen capability domains at once.", symbol: "circle.hexagongrid.circle.fill"),
         // 3.5: post-AdamW frontier & late-2026 wave
         Achievement(id: "muon2_master", title: "Post-AdamW Era", detail: "Finish a frontier-scale training run (100B+ parameters) using the Muon² optimizer.", symbol: "function"),
         Achievement(id: "turbo_served", title: "3.5-Bit Context", detail: "Unlock TurboQuant KV compression and serve over 500M tokens per second.", symbol: "memorychip.fill"),

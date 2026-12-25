@@ -22,7 +22,7 @@ enum Crises {
 
     /// The worst severity (0–1) of a kind under way today.
     static func severity(_ s: GameState, _ kind: CrisisKind) -> Double {
-        s.corp.cycle.active.filter { $0.kind == kind && $0.start <= s.date && $0.end > s.date }.map(\.severity).max() ?? 0
+        s.corp.cycle.active.filter { $0.kind == kind && $0.start <= s.date && $0.end > s.date }.map { clamp($0.severity, 0, 1) }.max() ?? 0
     }
 
     static func crunchSeverity(_ s: GameState) -> Double { severity(s, .crunch) }
@@ -102,10 +102,11 @@ enum Crises {
         s.corp.cycle.bubble = meter(s).total
 
         // A correction the rival economy started on its own (RivalEconomy.marketCycle) is tracked like any other.
+        let multLabel = s.industryMultiple.isFinite ? Int(clamp(s.industryMultiple, 0, 999)) : 0
         if RivalEconomy.inCorrection(s), severity(s, .correction) == 0, let last = s.lastCorrection, let until = s.correctionUntil,
-           GameCalendar.daysBetween(last, today) <= 40 {
+           until > today, GameCalendar.daysBetween(last, today) <= 40 {
             s.corp.cycle.active.append(Crisis(kind: .correction, start: last, end: until, severity: 0.6,
-                                             cause: "Investors balked at paying \(Int(s.industryMultiple))× revenue for AI labs."))
+                                             cause: "Investors balked at paying \(multLabel)× revenue for AI labs."))
         }
 
         for h in history where !s.corp.cycle.scripted.contains(h.id) && h.start <= today && h.end > today {
@@ -130,7 +131,7 @@ enum Crises {
             let months = 8 + Int(roll("correction-len") * 9)
             let m = meter(s)
             let why = m.multiple >= m.hype
-                ? "AI labs traded at \(Int(s.industryMultiple))× revenue against a norm of \(Int(Macro.revenueMultiple(s.year)))×"
+                ? "AI labs traded at \(multLabel)× revenue against a norm of \(Int(Macro.revenueMultiple(s.year)))×"
                 : "Hype ran \(Fmt.pct(s.market.hype / max(0.5, EventCatalog.hypeBase(s.year)) - 1, decimals: 0)) above its usual level"
             begin(&s, Crisis(kind: .correction, start: today, end: GameCalendar.addMonths(today, months), severity: sev,
                              cause: "\(why), and a run of disappointing earnings broke the spell (bubble meter \(Int(bubble))/100)."),
@@ -159,6 +160,9 @@ enum Crises {
 
     /// A crisis begins: its one-off shocks, the market's reaction, and news that explains it.
     static func begin(_ s: inout GameState, _ c: Crisis, headline: String, body: String?) {
+        var c = c
+        c.severity = clamp(c.severity, 0, 1)
+        guard c.severity > 0 else { return }
         s.corp.cycle.active.append(c)
         let sev = c.severity
         var hit: [String] = []
@@ -171,7 +175,7 @@ enum Crises {
             }
             // Past the real timeline the rival labs are marked down with you (before it, their history is fixed).
             if s.year >= RivalHistory.end {
-                for i in s.competitors.indices where !s.competitors[i].acquired { s.competitors[i].valuation *= 1 - 0.35 * sev }
+                for i in s.competitors.indices where s.competitors[i].alive { s.competitors[i].valuation *= 1 - 0.35 * sev }
                 s.correctionUntil = max(s.correctionUntil ?? .distantPast, c.end)
                 s.lastCorrection = c.start
             }
@@ -192,13 +196,14 @@ enum Crises {
             hit.append("loan spreads are \(Fmt.trim(3.5 * sev, 1)) points wider")
             hit.append("banks and bond buyers lend only to strong credits")
             if sev >= 0.5 { hit.append("venture debt has stopped") }
-            hit.append("equity rounds are \(Fmt.pct(0.25 * sev, decimals: 0)) smaller")
+            hit.append("equity rounds are \(Fmt.pct(0.25 * sev, decimals: 0)) smaller and priced lower")
         case .rateShock:
             if s.isPublic {
                 s.sharePrice = max(0.5, s.sharePrice * (1 - 0.08 * sev))
                 s.valuation = s.sharePrice * s.totalShares
             }
-            if !c.historical { hit.append("the policy rate will rise about \(Fmt.trim(1.5 + 2 * sev, 1)) points over the next two months") }
+            let rampMonths = max(1, Int((Double(max(1, GameCalendar.daysBetween(c.start, c.end))) * 0.15 / 30.44).rounded()))
+            if !c.historical { hit.append("the policy rate will rise about \(Fmt.trim(1.5 + 2 * sev, 1)) points over the next \(rampMonths == 1 ? "month" : "\(rampMonths) months")") }
             hit.append("growth multiples are \(Fmt.pct(0.15 * sev, decimals: 0)) lower")
             hit.append("new debt costs more and idle cash earns more")
         }
@@ -240,6 +245,6 @@ enum Crises {
                    kinds: [(.rateShock, 0.6), (.correction, 0.4)],
                    headline: "Tech sell-off as rates climb",
                    body: "The Fed is raising rates at the fastest pace in forty years; growth stocks and late-stage private rounds are being repriced.",
-                   cause: "Inflation hit 9% and the Fed answered with 75-point hikes."),
+                   cause: "Inflation hit 9% and the Fed answered with 75-basis-point hikes."),
     ]
 }

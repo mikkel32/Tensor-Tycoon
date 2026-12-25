@@ -12,6 +12,18 @@ struct DataView: View {
         var id: String { rawValue }
     }
 
+    /// Modern 2024–2027 datasets surfaced prominently across DataView and DataPlanPanel.
+    static let modernFeaturedIDs: Set<String> = [
+        "lean4_proof_corpus", "preprint_fulltext_lic", "verifiable_code_tests",
+        "eu_sovereign_commons", "synth_rl_stem", "multimodal_teleop_v2",
+        "ast_repo_diffs", "sovereign_eu_corpus", "sandbox_swe_traces",
+        "worldsim_av", "closed_loop_wetlab",
+    ]
+
+    static func isModernSource(_ id: String) -> Bool {
+        modernFeaturedIDs.contains(id)
+    }
+
     var body: some View {
         let s = store.game
         let b = store.derived.bonuses
@@ -26,6 +38,7 @@ struct DataView: View {
                 StatTile(title: "Data bill", value: "\(Fmt.money(Economy.dataMonthlyCost(s)))/mo", detail: "Licences, annotation, storage", symbol: "doc.text.fill", tint: .orange)
                 StatTile(title: "Spent on data", value: Fmt.money(s.dataEco.spent), detail: s.dataEco.settlements > 0 ? "Incl. \(Fmt.money(s.dataEco.settlements)) in lawsuit settlements" : "Purchases, jobs, transfers; no settlements", symbol: "dollarsign.circle.fill", tint: .teal)
                 StatTile(title: "Legal risk", value: risk > 0.3 ? "High" : (risk > 0.05 ? "Moderate" : "Low"), detail: "Copyright & provenance", symbol: "exclamationmark.shield.fill", tint: risk > 0.3 ? Tone.bad.color : Tone.good.color)
+                    .help("Aggregated legal risk from active standard sources and low-provenance datasets (<50 provenance).")
             }
             SectionTabs(selection: $tab, options: DataTab.allCases)
             switch tab {
@@ -45,6 +58,11 @@ struct DataView: View {
         let items = DataEconomy.inventory(s)
         let pick = items.first { $0.id == selected } ?? items.first
         HStack(alignment: .top, spacing: 14) {
+            if items.isEmpty {
+                Card {
+                    EmptyStateView(symbol: "externaldrive", title: "No datasets yet", message: "License a standard source or acquire a dataset on the Market tab to build your corpus.", actionTitle: "Market") { tab = .market }
+                }
+            } else {
             Card {
                 CardHeader("Inventory", symbol: "tray.full.fill", subtitle: "Original sources and your datasets. Select one for its quality profile.")
                 LazyVStack(alignment: .leading, spacing: 2) {
@@ -61,15 +79,17 @@ struct DataView: View {
                                 Spacer()
                                 if it.holding?.active == false { Pill(text: "Inactive", color: .secondary) }
                                 Text(Fmt.tokens(it.tokensT)).font(.caption.monospacedDigit())
+                                    .help("Stored size: \(Fmt.tokens(it.tokensT)) tokens (est. \(Fmt.trim(it.tokensT * it.kind.bytesPerToken, 0)) TB).")
                                 Text("Q\(Int(it.quality.effective * 100))").font(.caption.monospacedDigit().weight(.semibold))
                                     .foregroundStyle(it.quality.effective > 0.7 ? Color.green : (it.quality.effective > 0.45 ? Color.primary : Color.orange))
                                     .frame(width: 36, alignment: .trailing)
+                                    .help("Effective quality \(Int(it.quality.effective * 100))/100 (×\(Fmt.trim(DataQuality.weight(it.quality.effective), 2)) value per token vs. raw crawl).")
                             }
                             .padding(.vertical, 3)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .background(pick?.id == it.id ? Color.accentColor.opacity(0.08) : .clear, in: .rect(cornerRadius: 6))
+                        .background(pick?.id == it.id ? Color.accentColor.opacity(0.08) : Color.clear, in: .rect(cornerRadius: 6))
                     }
                 }
             }
@@ -88,6 +108,7 @@ struct DataView: View {
                                 Text("\(Int(dim.1 * 100))").font(.caption.monospacedDigit())
                                     .foregroundStyle((dim.2 ? dim.1 : 1 - dim.1) < 0.4 ? Color.orange : Color.primary)
                             }
+                            .help("\(dim.0): \(Int(dim.1 * 100))/100 (\(dim.2 ? "higher is better" : "lower is better")).")
                         }
                     }
                     let rel = DataEconomy.relevance(DataEconomy.Entry(id: it.id, name: it.name, kind: it.kind, focus: it.holding?.focus, uniqueT: it.tokensT, quality: it.quality, synthetic: false))
@@ -116,17 +137,22 @@ struct DataView: View {
                             }
                         } else if let h = it.holding {
                             if (h.term == .licence || h.term == .perRun) && DataEconomy.renewable(h, s) {
-                                Button(h.active ? "Renew" : "Renew (keeps your processed copy)") { store.act("Renewed \(h.name)") { DataEconomy.renew(&$0, h.id) } }.buttonStyle(.bordered)
+                                Button(h.active ? "Renew" : "Renew (keeps your processed copy)") { store.act("Renewed \(h.name)") { DataEconomy.renew(&$0, h.id) } }
+                                    .buttonStyle(.bordered)
+                                    .help("Renew this dataset licence without re-paying transfer fees or losing processing work.")
                             }
-                            Button(h.term == .licence || h.term == .partnership ? "End it" : "Delete") {
+                            Button(h.term == .licence ? "End licence" : (h.term == .partnership ? "End partnership" : "Delete copy")) {
                                 store.act("Dropped \(h.name)") { DataEconomy.drop(&$0, h.id) }
                             }
                             .buttonStyle(.bordered).tint(.secondary)
+                            .help(h.term == .licence || h.term == .partnership ? "Stop recurring payments and deactivate this holding." : "Remove this dataset copy from your active inventory.")
                         }
                         Spacer()
                         Button("Process…") { tab = .pipeline }.buttonStyle(.link)
+                            .help("Run deduplication, quality filtering, provenance verification, or decontamination.")
                     }
                 }
+            }
             }
         }
         Text("Older saves: your existing data sources are the start of this inventory, with their training effects unchanged until you process them. Runs snapshot their data when they start.")
@@ -150,24 +176,32 @@ struct DataView: View {
                     }
                     Text(src.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 6) {
-                        if src.tokensT(s.year) > 0 { Pill(text: "\(Fmt.tokens(src.tokensT(s.year))) tokens", color: .blue) }
-                        if src.quality > 0 { Pill(text: "+\(Fmt.trim(src.quality, 2)) quality", color: .purple) }
-                        if src.code > 0 { Pill(text: "+code", color: .teal) }
-                        if src.reasoning > 0 { Pill(text: "+reasoning", color: .pink) }
-                        if src.arena > 0 { Pill(text: "+\(Int(src.arena)) Elo", color: .orange) }
-                        if src.legalRisk > 0.1 { Pill(text: "Legal risk", color: .red, symbol: "exclamationmark.triangle.fill") }
+                        if src.tokensT(s.year) > 0 {
+                            Pill(text: "\(Fmt.tokens(src.tokensT(s.year))) tokens", color: .blue)
+                                .help("Unique tokens contributed in \(Int(s.year)).")
+                        }
+                        if src.quality > 0 {
+                            Pill(text: "+\(Fmt.trim(src.quality, 2)) quality", color: .purple)
+                                .help("Direct quality modifier applied to models trained on this source.")
+                        }
+                        if src.code > 0 { Pill(text: "+code", color: .teal).help("Boosts coding performance.") }
+                        if src.reasoning > 0 { Pill(text: "+reasoning", color: .pink).help("Boosts reasoning and math performance.") }
+                        if src.arena > 0 { Pill(text: "+\(Int(src.arena)) Elo", color: .orange).help("Adds preference-alignment / chat Elo strength.") }
+                        if src.legalRisk > 0.1 { Pill(text: "Legal risk", color: .red, symbol: "exclamationmark.triangle.fill").help("Increases copyright lawsuit probability.") }
                     }
                     HStack {
                         Text(src.free ? "Free" : (src.upfront > 0 ? "\(Fmt.money(src.upfront)) one-time" : "\(Fmt.money(src.monthly))/month"))
                             .font(.callout.weight(.semibold))
                         Spacer()
                         if src.id != "web" {
+                            let cantAfford = !on && src.upfront > s.cash
                             Button(on ? "Stop using" : (src.free ? "Use" : "License")) {
                                 store.act(on ? "Removed \(src.name)" : "Added \(src.name)") { $0.toggleData(src.id) }
                             }
                             .buttonStyle(.bordered)
                             .tint(on ? .secondary : .accentColor)
-                            .disabled(!available && !on)
+                            .disabled((!available && !on) || cantAfford)
+                            .help(!available && !on ? "Available from \(Int(src.available))." : (cantAfford ? "Needs \(Fmt.money(src.upfront)) upfront; you have \(Fmt.money(max(0, s.cash)))." : (on ? "Remove this source from future training runs." : "Add this source to your training corpus.")))
                         }
                     }
                 }
@@ -175,47 +209,32 @@ struct DataView: View {
             }
         }
         let marketItems = DataMarketCatalog.market.filter { s.year >= $0.available - 1 }
+        let modernItems = marketItems.filter { Self.isModernSource($0.id) }.sorted { $0.available < $1.available }
+        let classicItems = marketItems.filter { !Self.isModernSource($0.id) }
         let activeHoldingSources = Set(s.dataEco.holdings.filter(\.active).map(\.source))
-        Text("Datasets for sale").font(.headline)
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], spacing: 12) {
-            ForEach(marketItems) { def in
-                let held = activeHoldingSources.contains(def.id)
-                let holder = DataEconomy.exclusiveHolder(s, def.id)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Image(systemName: def.kind.symbol).foregroundStyle(.secondary)
-                        Text(def.name).font(.headline)
-                        Spacer()
-                        if held { Pill(text: "Held", color: .green, symbol: "checkmark") }
-                        else if let holder { Pill(text: "Exclusive to \(holder)", color: .red) }
-                        else if s.year < def.available { Pill(text: "From \(Int(def.available))", color: .secondary) }
-                    }
-                    Text(def.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 6) {
-                        Pill(text: "\(Fmt.tokens(def.tokensT)) \(def.kind.label.lowercased())", color: .blue)
-                        Pill(text: "Quality \(Int(def.quality.effective * 100))", color: .purple)
-                        if def.quality.provenance < 0.5 { Pill(text: "Provenance", color: .red, symbol: "exclamationmark.triangle.fill") }
-                        if def.quality.contamination > 0.5 { Pill("Contamination", tone: .warning) }
-                        if def.rivalValue > 0 { Pill(text: "Rivals use it", color: .teal) }
-                    }
-                    Text("From \(def.seller).").font(.caption2).foregroundStyle(.tertiary)
-                    if !held && holder == nil && s.year >= def.available {
-                        ForEach(def.terms) { term in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 0) {
-                                    Text(term.label).font(.caption.weight(.semibold))
-                                    Text(DataEconomy.termDetail(def, term)).font(.caption2).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button(term == .buy || term == .exclusive ? "Buy" : (term == .partnership ? "Partner" : "License")) {
-                                    store.act("Acquired \(def.name)") { DataEconomy.acquire(&$0, def.id, term: term) }
-                                }
-                                .buttonStyle(.bordered).controlSize(.small)
-                            }
-                        }
-                    }
+        if !modernItems.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles").foregroundStyle(.teal)
+                    Text("2024–2027 modern corpora").font(.headline)
                 }
-                .cardStyle()
+                Text("Verifiable code & test traces, formal Lean 4 proofs, AST repo diffs, closed-loop wet-lab archives, RL trajectories, sovereign corpora, and 3D world captures — priced for both boutique and frontier labs.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], spacing: 12) {
+                ForEach(modernItems) { def in
+                    DatasetMarketCard(def: def, state: s, held: activeHoldingSources.contains(def.id), modern: true)
+                }
+            }
+        }
+        Text("Datasets for sale").font(.headline)
+        if classicItems.isEmpty {
+            Text("No classic datasets available right now.").font(.callout).foregroundStyle(.secondary)
+        } else {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], spacing: 12) {
+                ForEach(classicItems) { def in
+                    DatasetMarketCard(def: def, state: s, held: activeHoldingSources.contains(def.id), modern: false)
+                }
             }
         }
         Card {
@@ -227,7 +246,7 @@ struct DataView: View {
             if s.dataEco.auctionsWon + s.dataEco.auctionsLost > 0 {
                 Text("Auctions: \(s.dataEco.auctionsWon) won, \(s.dataEco.auctionsLost) lost. Winning bids pay the transfer on top.").font(.caption)
             }
-            ForEach(gains, id: \.1) { g in Text("\(g.0) bought \(g.1).").font(.caption).foregroundStyle(.secondary) }
+            ForEach(Array(gains.enumerated()), id: \.offset) { _, g in Text("\(g.0) bought \(g.1).").font(.caption).foregroundStyle(.secondary) }
         }
     }
 
@@ -252,6 +271,13 @@ struct DataView: View {
         }
         let targets = DataEconomy.targets(s)
         let runningTargets = Set(s.dataEco.jobs.map(\.target))
+        let queueFull = s.dataEco.jobs.count >= 4
+        if targets.isEmpty {
+            Card {
+                Text("No datasets available to process yet. Enable a standard source or acquire a dataset on the Market tab.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
         LazyVStack(spacing: Theme.gap) {
             ForEach(targets, id: \.id) { t in
                 let appliedSet = s.dataEco.applied[t.id, default: []]
@@ -262,25 +288,34 @@ struct DataView: View {
                         Text(t.name).font(.headline)
                         Spacer()
                         Text("\(Fmt.tokens(t.tokensT)) · Q\(Int(t.quality.effective * 100))").font(.caption.monospacedDigit())
+                            .help("Effective quality \(Int(t.quality.effective * 100))/100 (×\(Fmt.trim(DataQuality.weight(t.quality.effective), 2)) value per token). \(Self.signalLine(t.quality))")
                     }
                     HStack(spacing: 8) {
                         ForEach(DataStage.allCases) { st in
                             let doneAlready = appliedSet.contains(st.rawValue)
+                            let reqName = st.research.flatMap { ResearchCatalog.byID[$0]?.name ?? $0 }
                             let locked = st.research.map { !s.researched.contains($0) } ?? false
                             let c = DataEconomy.jobCost(s, tokensT: t.tokensT, stage: st)
+                            let cantAfford = c.cost > s.cash
+                            let reason: String = doneAlready ? "Already applied to this dataset."
+                                : (running ? "A processing job is already running on this dataset."
+                                : (locked ? "Research \(reqName ?? "prerequisite") first."
+                                : (queueFull ? "All 4 processing slots are busy."
+                                : (cantAfford ? "Needs \(Fmt.money(c.cost)) cash; you have \(Fmt.money(max(0, s.cash)))." : ""))))
                             Button {
                                 store.act("\(st.label) started on \(t.name)") { DataEconomy.startJob(&$0, target: t.id, stage: st) }
                             } label: {
                                 VStack(spacing: 1) {
                                     Text(st.label).font(.caption.weight(.semibold))
-                                    Text(doneAlready ? "Done" : (locked ? "Needs research" : "\(Fmt.money(c.cost)) · \(c.days)d"))
+                                    Text(doneAlready ? "Done" : (locked ? "Needs \(reqName ?? "research")" : "\(Fmt.money(c.cost)) · \(c.days)d"))
                                         .font(.caption2).foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                 }
                                 .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.bordered)
-                            .disabled(doneAlready || running || locked)
-                            .help(st.detail + " ~\(Fmt.count(c.gpuHours)) H100-hours.")
+                            .disabled(doneAlready || running || locked || queueFull || cantAfford)
+                            .help(st.detail + " ~\(Fmt.count(c.gpuHours)) H100-hours." + (reason.isEmpty ? "" : " " + reason))
                         }
                     }
                 }
@@ -320,6 +355,7 @@ struct DataView: View {
                     Text(v.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Text("\(Fmt.money(v.monthly))/mo per tier · \(Fmt.tokens(v.throughputT)) a month · quality \(Int(v.quality.effective * 100))\(produced > 0 ? " · delivered \(Fmt.tokens(produced))" : "")")
                         .font(.caption2).foregroundStyle(.secondary)
+                        .help("Base tier costs \(Fmt.money(v.monthly))/mo for \(Fmt.tokens(v.throughputT))/mo; effective quality \(Int(v.quality.effective * 100))/100 (×\(Fmt.trim(DataQuality.weight(v.quality.effective), 2)) value per token).")
                     Picker("Tier", selection: Binding(get: { contract?.tier ?? 0 },
                                                       set: { t in store.act(t == 0 ? "Contract ended" : "Contract updated") { DataEconomy.setAnnotation(&$0, vendor: v.id, tier: t) } })) {
                         Text("Off").tag(0)
@@ -327,6 +363,7 @@ struct DataView: View {
                     }
                     .pickerStyle(.segmented)
                     .disabled(s.year < v.available)
+                    .help(s.year < v.available ? "Vendor opens in \(Int(v.available))." : "Select monthly annotation output tier.")
                 }
                 .cardStyle()
             }
@@ -376,6 +413,9 @@ struct DataView: View {
         Card {
             CardHeader("Benchmark-contamination detection", symbol: "magnifyingglass.circle.fill", subtitle: "Fewer contamination incidents in your runs. Risky datasets raise them; decontaminated ones lower them.")
             ForEach(Array(DataEconomy.detectionLevels.enumerated()), id: \.offset) { i, lvl in
+                let needsResearch = i == 3 && !s.researched.contains("decontamination")
+                let upgradeCost = i > s.dataEco.detection ? max(0, lvl.setup - DataEconomy.detectionLevels[s.dataEco.detection].setup) : 0
+                let cantAfford = upgradeCost > s.cash
                 HStack {
                     Image(systemName: s.dataEco.detection == i ? "largecircle.fill.circle" : "circle").foregroundStyle(Color.accentColor)
                     VStack(alignment: .leading, spacing: 1) {
@@ -384,14 +424,19 @@ struct DataView: View {
                     }
                     Spacer()
                     Text(i == 0 ? "Free" : "\(Fmt.money(lvl.setup)) + \(Fmt.money(lvl.monthly))/mo").font(.caption.monospacedDigit())
-                    Button("Use") { store.act("Detection: \(lvl.name)") { DataEconomy.setDetection(&$0, i) } }
-                        .buttonStyle(.bordered).controlSize(.small).disabled(s.dataEco.detection == i)
+                    Button(s.dataEco.detection == i ? "Active" : "Use") { store.act("Detection: \(lvl.name)") { DataEconomy.setDetection(&$0, i) } }
+                        .buttonStyle(.bordered).controlSize(.small)
+                        .disabled(s.dataEco.detection == i || needsResearch || cantAfford)
+                        .help(s.dataEco.detection == i ? "Currently active detection level." : (needsResearch ? "Research Benchmark Decontamination first." : (cantAfford ? "Upgrade costs \(Fmt.money(upgradeCost)); you have \(Fmt.money(max(0, s.cash)))." : (upgradeCost > 0 ? "Pay \(Fmt.money(upgradeCost)) setup difference plus \(Fmt.money(lvl.monthly))/mo." : "Switch to this detection level."))))
                 }
             }
         }
         let activeRivals = Array(s.competitors.filter { !$0.acquired && !$0.bankrupt && $0.exitNote.isEmpty }.prefix(10))
         Card {
             CardHeader("Rivals' data access", symbol: "person.2.wave.2.fill", subtitle: "Bigger labs license more. Your exclusive contracts cut them off; rare data they win helps them. The effect on their models is small: at most −0.05 / +0.04 log-compute.")
+            if activeRivals.isEmpty {
+                Text("No active rival labs right now.").font(.callout).foregroundStyle(.secondary)
+            }
             ForEach(activeRivals) { c in
                 let a = DataEconomy.rivalAccess(s, c.id)
                 let dc = DataEconomy.rivalC(s, c.id)
@@ -401,6 +446,7 @@ struct DataView: View {
                     Text("\(Int(a * 100))%").font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
                     Text(abs(dc) < 0.0005 ? "—" : String(format: "%+.3f", dc)).font(.caption.monospacedDigit())
                         .foregroundStyle(dc < 0 ? Color.green : (dc > 0 ? Color.orange : Color.secondary)).frame(width: 56, alignment: .trailing)
+                        .help("Estimated log-compute effect from data access (negative means your exclusives hurt them).")
                 }
             }
         }
@@ -446,15 +492,22 @@ private struct SyntheticCard: View {
                 let c = DataEconomy.synthCost(s, model: m, tokensT: size, verified: verified)
                 let dup = DataEconomy.synthDuplication(tokensT: size, verified: verified)
                 let room = DataEconomy.synthRoom(s)
+                let jobsFull = s.dataEco.synth.count >= 3
+                let cantAfford = c.cost > s.cash
+                let blockReason: String = size > room.room ? "Exceeds room before synthetic data outgrows your real corpus (\(Fmt.tokens(room.room)) left)."
+                    : (jobsFull ? "All 3 synthetic generation slots are busy."
+                    : (cantAfford ? "Needs \(Fmt.money(c.cost)) cash; you have \(Fmt.money(max(0, s.cash)))." : ""))
                 HStack {
                     Text(Self.jobLine(quality: q, duplication: dup, cost: c.cost, days: c.days)).font(.callout.monospacedDigit())
+                        .help("Estimated quality \(Int(q * 100))/100 (×\(Fmt.trim(DataQuality.weight(q), 2)) token weight), near-duplicate share, compute cost, and duration.")
                     Spacer()
                     Button("Generate") {
                         let id = m.id, f = focus, t = size, v = verified
                         store.act("Generation started") { DataEconomy.startSynth(&$0, model: id, focus: f, tokensT: t, verified: v) }
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(size > room.room)
+                    .disabled(size > room.room || jobsFull || cantAfford)
+                    .help(blockReason.isEmpty ? "Generate \(Fmt.tokens(size)) of \(focus.label.lowercased()) synthetic data with \(m.name)." : blockReason)
                 }
                 Text(Self.reachLine(m, focus: focus, verified: verified, room: room.room))
                     .font(.caption).foregroundStyle(size > room.room ? Tone.warning.color : Color.secondary).fixedSize(horizontal: false, vertical: true)
@@ -472,7 +525,7 @@ private struct SyntheticCard: View {
 
     static func jobLine(quality q: Double, duplication dup: Double, cost: Double, days: Int) -> String {
         var t = "Quality ~\(Int(q * 100)) · \(Int(dup * 100))% near-duplicates"
-        t += " · \(Fmt.money(cost)) · \(days) days"
+        t += " · \(Fmt.money(cost)) · \(Fmt.plural(days, "day"))"
         return t
     }
 
@@ -497,6 +550,74 @@ private struct SyntheticCard: View {
         var t = "Synthetic data held: \(Fmt.tokens(held.tokensT)) unique (\(Int(held.share * 100))% of your corpus before the Model Lab's slider; "
         t += "collapse starts at \(Int(DataEconomy.collapseStart * 100))% of slider and datasets together)"
         return t
+    }
+}
+
+/// One market dataset card with cost, token, quality tooltips and modern 2024–2027 styling.
+private struct DatasetMarketCard: View {
+    @Environment(GameStore.self) private var store
+    let def: DatasetDef
+    let state: GameState
+    let held: Bool
+    let modern: Bool
+
+    var body: some View {
+        let s = state
+        let holder = DataEconomy.exclusiveHolder(s, def.id)
+        let hasLapsedCopy = s.dataEco.holdings.contains { $0.source == def.id && !$0.active && DataEconomy.renewable($0, s) }
+        let moving = hasLapsedCopy ? 0 : DataEconomy.transferCost(def, s)
+        let tb = def.tokensT * def.kind.bytesPerToken
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: def.kind.symbol).foregroundStyle(modern ? Color.teal : Color.secondary)
+                Text(def.name).font(.headline)
+                Spacer()
+                if held { Pill(text: "Held", color: .green, symbol: "checkmark") }
+                else if let holder { Pill(text: "Exclusive to \(holder)", color: .red) }
+                else if s.year < def.available { Pill(text: "From \(Int(def.available))", color: .secondary) }
+                else if modern { Pill(text: "Modern · \(Int(def.available))", color: .teal, symbol: "sparkles") }
+            }
+            Text(def.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Pill(text: "\(Fmt.tokens(def.tokensT)) \(def.kind.label.lowercased())", color: .blue)
+                    .help("Dataset size: \(Fmt.tokens(def.tokensT)) tokens (est. \(Fmt.trim(tb, tb < 10 ? 1 : 0)) TB stored; \(moving > 0 ? "transfer ~\(Fmt.money(moving))" : "no transfer fee to renew lapsed copy")).")
+                Pill(text: "Quality \(Int(def.quality.effective * 100))", color: .purple)
+                    .help("Effective quality \(Int(def.quality.effective * 100))/100 (×\(Fmt.trim(DataQuality.weight(def.quality.effective), 2)) value per token vs. raw crawl). \(DataView.signalLine(def.quality))")
+                if let focus = def.focus { Pill(text: focus.short, color: .indigo).help("Primary specialist domain: \(focus.label).") }
+                if def.quality.provenance < 0.5 { Pill(text: "Provenance", color: .red, symbol: "exclamationmark.triangle.fill").help("Low provenance (<50) raises copyright lawsuit risk.") }
+                if def.quality.contamination > 0.5 { Pill("Contamination", tone: .warning).help("High benchmark-overlap risk (>50). Decontaminate after acquiring.") }
+                if def.rivalValue > 0 { Pill(text: "Rivals use it", color: .teal).help("An exclusive contract denies rival labs access to this dataset.") }
+            }
+            Text("From \(def.seller)\(moving > 0 && !held && holder == nil && s.year >= def.available ? " · transfer \(Fmt.money(moving))" : "").")
+                .font(.caption2).foregroundStyle(.tertiary)
+            if !held && holder == nil && s.year >= def.available {
+                ForEach(def.terms) { term in
+                    let p = DataEconomy.price(def, term)
+                    let upfrontTotal = p.upfront + moving
+                    let cantAfford = upfrontTotal > s.cash
+                    HStack {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(term.label).font(.caption.weight(.semibold))
+                            Text(DataEconomy.termDetail(def, term)).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(term == .buy || term == .exclusive ? "Buy" : (term == .partnership ? "Partner" : "License")) {
+                            store.act("Acquired \(def.name)") { DataEconomy.acquire(&$0, def.id, term: term) }
+                        }
+                        .buttonStyle(.bordered).controlSize(.small)
+                        .disabled(cantAfford)
+                        .help(cantAfford
+                              ? "Needs \(Fmt.money(upfrontTotal)) upfront\(moving > 0 ? " (incl. \(Fmt.money(moving)) transfer)" : ""); you have \(Fmt.money(max(0, s.cash)))."
+                              : "\(DataEconomy.termDetail(def, term))\(moving > 0 ? " Transfer: \(Fmt.money(moving)) one-time." : "")")
+                    }
+                }
+            }
+        }
+        .cardStyle()
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.corner)
+                .strokeBorder(modern && !held && holder == nil ? Color.teal.opacity(0.35) : Color.clear, lineWidth: 1)
+        )
     }
 }
 

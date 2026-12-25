@@ -69,10 +69,11 @@ enum APISegment: Int, CaseIterable, Identifiable, Sendable {
         var w = [Double](repeating: 0, count: allCases.count)
         w[APISegment.coding.rawValue] = interpolate([(2017, 0.1), (2021, 0.18), (2023, 0.27), (2025, 0.34), (2030, 0.35)], at: y)
         w[APISegment.agents.rawValue] = interpolate([(2022, 0.01), (2024, 0.05), (2026, 0.13), (2030, 0.2)], at: y)
-        w[APISegment.languages.rawValue] = Capabilities.multilingualShare(s)
+        w[APISegment.languages.rawValue] = max(0, Capabilities.multilingualShare(s))
         w[APISegment.media.rawValue] = interpolate([(2017, 0.03), (2023, 0.07), (2026, 0.11), (2030, 0.13)], at: y)
         w[APISegment.general.rawValue] = max(0.15, 1 - w.reduce(0, +))
         let total = w.reduce(0, +)
+        guard total > 0, total.isFinite else { return [Double](repeating: 1.0 / Double(allCases.count), count: allCases.count) }
         return w.map { $0 / total }
     }
 
@@ -108,12 +109,16 @@ enum Market {
 
     static func attraction(c: Double, price: Double, refPrice: Double, tps: Double, brand: Double,
                            frontier: Double, elasticity: Double, floor: Double = 0) -> Double {
-        let quality = exp(1.5 * (c - frontier))
-        let ref = max(refPrice, 0.0001)
-        let priceFactor = pow(max(price, ref * floor, 0.0001) / ref, -elasticity)
-        let speed = pow(max(tps, 1) / 60, 0.15)
-        let brandF = pow(max(brand, 3) / 50, 0.7)
-        return quality * priceFactor * speed * brandF
+        let safeC = c.isFinite ? c : frontier
+        let safeFrontier = frontier.isFinite ? frontier : safeC
+        let quality = exp(clamp(1.5 * (safeC - safeFrontier), -40, 40))
+        let ref = refPrice.isFinite ? max(refPrice, 0.0001) : 1
+        let safePrice = price.isFinite ? price : ref
+        let priceFactor = pow(max(safePrice, ref * max(0, floor), 0.0001) / ref, -elasticity)
+        let speed = pow(max(tps.isFinite ? tps : 60, 1) / 60, 0.15)
+        let brandF = pow(max(brand.isFinite ? brand : 3, 3) / 50, 0.7)
+        let out = quality * priceFactor * speed * brandF
+        return out.isFinite ? out : 0
     }
 
     /// Builds the product landscape and market shares for today.
@@ -123,17 +128,18 @@ enum Market {
         let frontier = Macro.frontier(y)
         let chatOn = s.chatMoment != nil
         var snap = MarketSnapshot()
-        let size = Macro.marketSize(y) * s.market.hype * s.difficulty.demandMultiplier * Nations.demandFactor(s)   // 3.4 overhaul: regional recessions
+        let size = max(0, Macro.marketSize(y) * max(0, s.market.hype) * max(0, s.difficulty.demandMultiplier) * max(0, Nations.demandFactor(s)))   // 3.4 overhaul: regional recessions
         let split = Macro.segmentSplit(y, chatMoment: chatOn)
         snap.marketSize = size
         snap.apiRevenuePool = size * split.api / 365
-        let avgPrice = Macro.frontierPrice(y) * 0.35 * s.market.apiPricePressure
+        let avgPrice = max(0.0001, Macro.frontierPrice(y) * 0.35 * max(0, s.market.apiPricePressure))
         snap.apiTokenPool = snap.apiRevenuePool / avgPrice * 1e6
-        snap.consumerUsersPool = chatOn ? Macro.chatUsers(y, chatMoment: s.chatMoment) * sqrt(s.market.hype) * s.difficulty.demandMultiplier : 0
+        let hypeRoot = max(0, s.market.hype).squareRoot()
+        snap.consumerUsersPool = chatOn ? max(0, Macro.chatUsers(y, chatMoment: s.chatMoment) * hypeRoot * s.difficulty.demandMultiplier) : 0
         snap.enterprisePool = size * split.enterprise
         snap.consumerRevenuePool = size * split.consumer / 365
-        snap.agentSeatsPool = Macro.agentSeats(y) * sqrt(s.market.hype) * s.difficulty.demandMultiplier
-        snap.agentSeatBudget = 100 * max(1, agentPriceLevel(y))
+        snap.agentSeatsPool = max(0, Macro.agentSeats(y) * hypeRoot * s.difficulty.demandMultiplier)
+        snap.agentSeatBudget = max(1, 100 * max(1, agentPriceLevel(y)))
         snap.agentRevenuePool = snap.agentSeatsPool * snap.agentSeatBudget / 30.4
         let agentFrontier = frontier + 0.87
         let ref = Capabilities.reference(y)
@@ -145,11 +151,11 @@ enum Market {
             // 3.8: specialisations that change what a lab sells: smaller, cheaper models; its own (cheaper) chips.
             let lean = specialistRamp(s, comp.id, .efficient, years: 1)
             let silicon = specialistRamp(s, comp.id, .hardware, years: 2)
-            let price = m.price * (1 - comp.priceCut) * (1 - 0.35 * lean) * (1 - 0.12 * silicon)
+            let price = max(0.0001, m.price * max(0, 1 - comp.priceCut) * (1 - 0.35 * lean) * (1 - 0.12 * silicon))
             let dc = -0.1 * lean
             let scores = s.domainScores[m.id.uuidString]
             snap.api.append(MarketProduct(id: "\(comp.id)-flag", lab: comp.id, labName: def.name, name: m.name, c: m.c + dc, price: price,
-                                          tps: m.tps * (1 + 0.3 * lean), brand: comp.brand, open: m.open, reasoning: m.reasoning, isPlayer: false,
+                                          tps: max(1, m.tps * (1 + 0.3 * lean)), brand: comp.brand, open: m.open, reasoning: m.reasoning, isPlayer: false,
                                           scores: shifted(scores, dc)))
             if (comp.models.count >= 2 && y >= 2023) || (lean > 0 && y >= 2021) {
                 let miniGap = 0.55 - 0.1 * lean
@@ -213,7 +219,7 @@ enum Market {
             let refPrice = Macro.referencePrice(c: p.c, y: y) * s.market.apiPricePressure
             var pull = attraction(c: frontier, price: p.price, refPrice: refPrice, tps: p.tps, brand: p.brand, frontier: frontier, elasticity: 1.4,
                                   floor: p.isPlayer ? priceFloorFactor : 0)
-            if p.isPlayer { pull *= (1 + b.apiDemand) * s.reliability * max(0.3, 1 + s.traits.api) * Stakeholders.demandFactor(s, .api) * Launches.demandFactor(s, p.modelID) * eco }   // 3.7: launch curve; 3.8: developer ecosystem
+            if p.isPlayer { pull *= max(0.1, 1 + b.apiDemand) * s.reliability * max(0.3, 1 + s.traits.api) * Stakeholders.demandFactor(s, .api) * Launches.demandFactor(s, p.modelID) * eco }   // 3.7: launch curve; 3.8: developer ecosystem
             if p.open { pull *= 1.15 }
             for k in segs.indices { seg[i][k] = pull * segmentQuality(p, segs[k], frontier: frontier, ref: ref) }
         }
@@ -252,7 +258,7 @@ enum Market {
         // they buy fewer tokens from everyone, so the API market never earns more than its pool.
         let shareTotal = snap.api.reduce(0) { $0 + $1.share }
         let billed = snap.api.reduce(0) { $0 + $1.share * $1.price } + max(0, 1 - shareTotal) * avgPrice
-        if billed > avgPrice {
+        if billed > avgPrice && billed.isFinite {
             snap.apiBudgetScale = avgPrice / billed
             snap.apiTokenPool *= snap.apiBudgetScale
         }
@@ -275,11 +281,12 @@ enum Market {
         let frontierSeat = 100 * agentPriceLevel(y)
         for i in snap.agents.indices {
             var p = snap.agents[i]
-            let quality = exp(1.8 * (p.c - agentFrontier))
+            let quality = p.c.isFinite ? exp(clamp(1.8 * (p.c - agentFrontier), -40, 40)) : 0
             // Buyers weigh a seat's price against what the agent is worth: yours by its own agentic skill
             // (agentWTP), rivals' fixed list prices against a frontier agent's worth (their skill is in `quality`).
-            let worth = p.isPlayer ? agentWTP(x: p.c, y: y) : frontierSeat
-            p.attraction = quality * wtpDemand(p.price / worth) * pow(max(p.tps, 1) / 60, 0.2) * pow(max(p.brand, 3) / 50, 0.6)
+            let worth = max(1, p.isPlayer ? agentWTP(x: p.c, y: y) : frontierSeat)
+            let raw = quality * wtpDemand(p.price / worth) * pow(max(p.tps, 1) / 60, 0.2) * pow(max(p.brand, 3) / 50, 0.6)
+            p.attraction = raw.isFinite ? raw : 0
             if p.isPlayer { p.attraction *= s.reliability * max(0.3, 1 + s.traits.agentSeats) * Stakeholders.demandFactor(s, .agents) }
             snap.agents[i] = p
             totalG += p.attraction
@@ -304,9 +311,10 @@ enum Market {
     /// field's published know-how. A product not scored yet is judged on `c` alone.
     static func segmentQuality(_ p: MarketProduct, _ seg: APISegment, frontier: Double, ref: DomainScores) -> Double {
         let general = 1.5 * (p.c - frontier)
-        guard let v = p.scores else { return exp(general) }
+        guard let v = p.scores else { return general.isFinite ? exp(clamp(general, -40, 40)) : 1 }
         let domain = APISegment.premium * (v.mix(seg.mix) - ref.mix(seg.mix))
-        return exp(seg == .general ? 0.5 * general + 0.5 * domain : domain)
+        let exponent = seg == .general ? 0.5 * general + 0.5 * domain : domain
+        return exponent.isFinite ? exp(clamp(exponent, -40, 40)) : 1
     }
 
     /// 3.8: an agent seat's effective capability: its agentic skill (as before), plus the agents know-how it has beyond
@@ -340,15 +348,17 @@ enum Market {
         guard let p = snap.api.first(where: { $0.modelID == id }) else { return [] }
         return APISegment.allCases.compactMap { k in
             k.rawValue < p.segShares.count && p.segShares[k.rawValue] > 0.001 ? (k, p.segShares[k.rawValue]) : nil
-        }.sorted { $0.share > $1.share }
+        }.sorted { $0.share != $1.share ? $0.share > $1.share : $0.segment.rawValue < $1.segment.rawValue }
     }
 
     /// Fixed budgets: the factor that keeps your spending share of a market within its pool. `natural` is what you'd
     /// bill at today's prices, `others` what everyone else bills (per day). 1 while the market has room; otherwise you
     /// get your share of the pool, `pool × natural ÷ (natural + others)`, and never more than the pool.
     static func budgetFactor(_ natural: Double, pool: Double, others: Double) -> Double {
-        guard natural > 0, natural + others > pool else { return 1 }
-        return max(0, pool) / (natural + others)
+        guard natural > 0, natural.isFinite, pool.isFinite, others.isFinite else { return 1 }
+        let denom = natural + max(0, others)
+        guard denom > pool, denom > 0 else { return 1 }
+        return max(0, pool) / denom
     }
 
     /// Seats your agent product settles at for `price`: your share of the seat pool, squeezed to your slice of the seat budget.
@@ -369,7 +379,9 @@ enum Market {
     static func wtpDemand(_ x: Double) -> Double {
         let e = wtpElasticity
         let a = 1 / (e - 1)
-        return (1 + a) / (1 + a * pow(max(0, x), e))
+        guard x.isFinite else { return x == -.infinity ? 1 + a : 0 }
+        let p = pow(max(0, x), e)
+        return p.isFinite ? (1 + a) / (1 + a * p) : 0
     }
 
     /// What a typical user would pay a month for your chat app: $20 for a frontier model, less the further
@@ -377,20 +389,24 @@ enum Market {
     static func chatWTP(_ s: GameState) -> Double {
         let m = s.chatModelID.flatMap { id in s.models.first { $0.id == id && $0.released && !$0.retired } }
             ?? s.releasedModels.max { $0.c < $1.c }
-        guard let m else { return 20 }
-        return clamp(20 * exp(0.5 * (m.c - Macro.frontier(s.year))), 5, 60)
+        guard let m, m.c.isFinite else { return 20 }
+        return clamp(20 * exp(clamp(0.5 * (m.c - Macro.frontier(s.year)), -20, 20)), 5, 60)
     }
 
     /// Seat prices follow what agent labor earns (Swarms.wage): 1 in 2026, when a frontier agent seat lists at $100.
-    static func agentPriceLevel(_ y: Double) -> Double { Swarms.wage(y) / Swarms.wage(2026) }
+    static func agentPriceLevel(_ y: Double) -> Double {
+        let base = Swarms.wage(2026)
+        return base > 0 ? max(0, Swarms.wage(y) / base) : 1
+    }
 
     /// What a month of an agent seat with agentic capability `x` is worth to a buyer: the wage of the work it
     /// does (Swarms.wage × its researcher-equivalents, Swarms.quality). A frontier agent seat is worth what the
     /// market charges ($100 × the wage level). A seat is one person's agent, so a stronger or weaker agent is worth
     /// more or less with the square root of the work it does, not in proportion (0.25–4×).
     static func agentWTP(x: Double, y: Double) -> Double {
+        guard x.isFinite else { return 100 * agentPriceLevel(y) }
         let frontierX = Macro.frontier(y) + 0.87
-        let workRatio = exp(1.1 * (x - frontierX))   // Swarms.quality(x) ÷ Swarms.quality(frontier agent)
+        let workRatio = exp(clamp(1.1 * (x - frontierX), -20, 20))   // Swarms.quality(x) ÷ Swarms.quality(frontier agent)
         return 100 * agentPriceLevel(y) * clamp(workRatio.squareRoot(), 0.25, 4)
     }
 
@@ -406,6 +422,7 @@ enum Market {
     /// tier everyone who stays pays. No floor: at a silly price almost nobody pays.
     static func paidConversion(price: Double, freeTier: Bool, wtp: Double = 20) -> Double {
         guard freeTier else { return 1.0 }
-        return min(0.3, 0.05 * wtpDemand(price / max(wtp, 1)))
+        let safePrice = price.isFinite ? max(0, price) : wtp
+        return clamp(0.05 * wtpDemand(safePrice / max(wtp, 1)), 0, 0.3)
     }
 }

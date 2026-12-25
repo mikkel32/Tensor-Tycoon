@@ -27,7 +27,11 @@ struct RunReportSheet: View {
             content(s, d, run, model)
                 .familySheet($familySheet)
         } else {
-            Text("Run not found").padding(40)
+            EmptyStateView(symbol: "doc.questionmark", title: "Run not found",
+                           message: "This training run is no longer available in your history.",
+                           actionTitle: "Close") { close() }
+                .padding(32)
+                .frame(width: 480, height: 280)
         }
     }
 
@@ -54,6 +58,10 @@ struct RunReportSheet: View {
                         Label(verdict.text, systemImage: verdict.symbol)
                             .font(.title3.weight(.semibold))
                             .foregroundStyle(verdict.color)
+                        if model == nil {
+                            Label("Model record unavailable — showing training telemetry and ops notes only.", systemImage: "info.circle")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
                         if let results { planVsReality(run, results) }
                         if let results, !results.firsts.isEmpty { firstsStrip(results.firsts) }
                         if let model, let fc = run.forecast, results?.disappointing ?? false {
@@ -166,7 +174,7 @@ struct RunReportSheet: View {
                 if stage >= 2 {
                     Text(rank == 1 ? "NEW WORLD #1" : "#\(rank) worldwide")
                         .font(.system(size: rank == 1 ? 40 : 30, weight: .heavy))
-                        .foregroundStyle(rank == 1 ? .yellow : .white)
+                        .foregroundStyle(rank == 1 ? Color.yellow : Color.white)
                         .transition(.scale.combined(with: .opacity))
                     if rank == 1, let top {
                         Text("Ahead of \(top.lab)'s \(top.model) (\(Fmt.score(top.index)))").font(.title3).foregroundStyle(.white.opacity(0.7))
@@ -209,7 +217,7 @@ struct RunReportSheet: View {
                     Text(dsg.name).font(.system(size: 34, weight: .heavy)).foregroundStyle(.white)
                     Text("\(Fmt.params(dsg.paramsB)) params\(dsg.isMoE ? " (\(Fmt.params(dsg.activeParamsB)) active, \(arch.experts) experts)" : "") · \(arch.layers) layers · \(dsg.attention.rawValue) · \(dsg.contextK >= 1000 ? "1M" : "\(dsg.contextK)K") context")
                         .font(.callout).foregroundStyle(.white.opacity(0.85))
-                    Text("\(Fmt.tokens(dsg.tokensT)) tokens · \(Fmt.flops(run.flopsTotal + run.postTrainFlops)) FLOPs · \(Fmt.int(dsg.chips))× \(accel?.name ?? "?") · \(days) days · \(Fmt.money(run.cost))")
+                    Text("\(Fmt.tokens(dsg.tokensT)) tokens · \(Fmt.flops(run.flopsTotal + run.postTrainFlops)) FLOPs · \(Fmt.int(dsg.chips))× \(accel?.name ?? "chips") · \(Fmt.plural(days, "day")) · \(Fmt.money(run.cost))")
                         .font(.callout).foregroundStyle(.white.opacity(0.75))
                     if !dsg.blurb.isEmpty { Text(dsg.blurb).font(.caption).foregroundStyle(.white.opacity(0.7)) }
                 }
@@ -220,7 +228,7 @@ struct RunReportSheet: View {
                         .font(.system(size: 54, weight: .black).monospacedDigit())
                         .foregroundStyle(.white)
                         .contentTransition(.numericText(value: shownIndex))
-                    Text("#\(rank) worldwide").font(.headline).foregroundStyle(rank == 1 ? .yellow : .white)
+                    Text("#\(rank) worldwide").font(.headline).foregroundStyle(rank == 1 ? Color.yellow : Color.white)
                 }
             }
             .padding(20)
@@ -255,20 +263,18 @@ struct RunReportSheet: View {
             compare("Cost", planned: r.plannedCost.map { Fmt.money($0) }, actual: Fmt.money(r.cost),
                     delta: r.plannedCost.map { (r.cost - $0) / max($0, 1) }, unit: "%", higherIsBetter: false, note: nil)
             compare("Rank", planned: r.expectedRank.map { "#\($0)" }, actual: "#\(r.rank)",
-                    delta: r.expectedRank.map { Double($0 - r.rank) }, unit: "", higherIsBetter: true, note: "forecast vs the board at launch")
+                    delta: r.expectedRank.map { Double($0 - r.rank) }, unit: "", higherIsBetter: true, note: "vs the leaderboard at launch")
         }
     }
 
     private func compare(_ title: String, planned: String?, actual: String, delta: Double?, unit: String, higherIsBetter: Bool, note: String?) -> some View {
-        let good = delta.map { higherIsBetter ? $0 >= -0.001 : $0 <= 0.05 } ?? true
-        let deltaText: String? = delta.map { v in
-            unit == "%" ? "\(v >= 0 ? "+" : "−")\(Int((abs(v) * 100).rounded()))%" : (unit.isEmpty ? (v == 0 ? "as forecast" : "\(v > 0 ? "+" : "−")\(Int(abs(v)))") : "\(v >= 0 ? "+" : "−")\(Fmt.trim(abs(v), 1))\(unit)")
-        }
+        let good = delta.map { !$0.isFinite || (higherIsBetter ? $0 >= -0.001 : $0 <= 0.05) } ?? true
+        let deltaText: String? = delta.map { signedDelta($0, unit: unit) }
         return VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             Text(actual).font(.title3.weight(.bold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
             Text(planned.map { "planned \($0)" } ?? "no plan recorded").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-            if let deltaText { Text(deltaText).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(good ? .green : .orange) }
+            if let deltaText { Text(deltaText).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(good ? Color.green : Color.orange) }
             if let note { Text(note).font(.caption2).foregroundStyle(.tertiary).lineLimit(1) }
         }
         .padding(10)
@@ -313,7 +319,7 @@ struct RunReportSheet: View {
             DomainGrid(scores: r.domains, compare: rival, columns: 4)
             HStack(alignment: .top, spacing: 16) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(ahead ? "Strengths" : "Closest to the leaders").font(.caption.weight(.semibold)).foregroundStyle(ahead ? .green : .secondary)
+                    Text(ahead ? "Strengths" : "Closest to the leaders").font(.caption.weight(.semibold)).foregroundStyle(ahead ? Color.green : Color.secondary)
                     ForEach(Array(strengths.enumerated()), id: \.offset) { _, m in
                         Text("\(m.domain.label): \(Int(m.score.rounded())) — \(margin(m.score - m.rival)) vs \(m.lab.isEmpty ? "the field" : m.lab)").font(.caption)
                     }
@@ -333,21 +339,24 @@ struct RunReportSheet: View {
         .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
     }
 
-    private func margin(_ v: Double) -> String { (v >= 0 ? "+" : "−") + Fmt.trim(abs(v), 1) }
+    private func margin(_ v: Double) -> String { signedClean(v, 1) }
 
+    @ViewBuilder
     private func yourModels(_ s: GameState, _ d: Derived, model: AIModel, index: Double) -> some View {
         let rows: [(model: AIModel, score: Double)] = s.models
             .filter { !$0.preview && $0.created <= model.created }
             .suffix(6)
             .map { m in (m, m.id == model.id ? index : (d.entry(m.id)?.index ?? m.index)) }
         let hi = max(index, rows.map(\.score).max() ?? 1, 1)
-        return VStack(alignment: .leading, spacing: 4) {
-            Text("Your models").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            ForEach(rows, id: \.model.id) { row in
-                HStack(spacing: 6) {
-                    Text(row.model.name).font(.caption.weight(row.model.id == model.id ? .bold : .regular)).frame(width: 120, alignment: .leading).lineLimit(1)
-                    Meter(value: row.score / hi, tint: row.model.id == model.id ? .purple : .gray, height: 6)
-                    Text(Fmt.score(row.score)).font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Your models").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                ForEach(rows, id: \.model.id) { row in
+                    HStack(spacing: 6) {
+                        Text(row.model.name).font(.caption.weight(row.model.id == model.id ? .bold : .regular)).frame(width: 120, alignment: .leading).lineLimit(1)
+                        Meter(value: row.score.isFinite ? row.score / hi : 0, tint: row.model.id == model.id ? .purple : .gray, height: 6)
+                        Text(Fmt.score(row.score)).font(.caption.monospacedDigit()).frame(width: 40, alignment: .trailing)
+                    }
                 }
             }
         }
@@ -367,23 +376,26 @@ struct RunReportSheet: View {
     /// Everything that went wrong (or surprisingly right) on the way.
     private func problemsCard(_ run: TrainingRun, _ s: GameState) -> some View {
         var rows: [(String, String, Color)] = []
-        if run.interruptions > 0 { rows.append(("bolt.trianglebadge.exclamationmark", "\(run.interruptions) hardware interruptions cost \(Fmt.trim(run.lostHours, 0)) cluster-hours", .orange)) }
-        if run.spikes > 0 { rows.append(("waveform.path.ecg", "\(run.spikes) loss spike\(run.spikes == 1 ? "" : "s")", .orange)) }
+        if run.interruptions > 0 { rows.append(("bolt.trianglebadge.exclamationmark", "\(Fmt.plural(run.interruptions, "hardware interruption")) cost \(Fmt.trim(run.lostHours, 0)) cluster-hours", .orange)) }
+        if run.spikes > 0 { rows.append(("waveform.path.ecg", Fmt.plural(run.spikes, "loss spike"), .orange)) }
         if run.bugIgnored {
             rows.append(("ladybug.fill", "A silent bug was found, and shipped anyway", .red))
         } else if run.bugPenalty > 0 || run.bugFound {
-            rows.append(("ladybug.fill", run.bugFound ? (run.penaltyBug > 0 ? "A silent bug was hot-fixed; the damage already done stayed" : "A silent bug was found and fixed") : "A silent bug was never found",
+            rows.append(("ladybug.fill", run.bugFound ? (run.penaltyBug > 0 ? "A silent bug was hot-fixed; the damage already done stayed" : "A silent bug was found and fixed") : "A silent bug went undetected",
                          run.bugFound ? (run.penaltyBug > 0 ? .orange : .secondary) : .red))
         }
-        if run.contaminated { rows.append(("drop.triangle.fill", "Benchmark contamination left in: scores flatter it", .red)) }
-        if run.sycophantic { rows.append(("hand.thumbsup.fill", "Shipped sycophantic: preference tuning made it a flatterer", .red)) }
-        if run.rewardHacked { rows.append(("exclamationmark.lock.fill", "Reward-hacked reasoning RL", .red)) }
-        if run.sdcMissed >= 1 { rows.append(("exclamationmark.octagon.fill", "\(Int(run.sdcMissed)) nodes silently corrupted gradients unnoticed", .red)) }
-        if run.prevented >= 1 { rows.append(("shield.checkered", "Ops agents prevented \(Int(run.prevented)) failures and caught \(Int(run.sdcCaught)) corrupt nodes", .green)) }
-        if run.ledger.tracked && run.ledger.rewound > 0 {
-            rows.append(("arrow.uturn.backward", "\(Fmt.pct(run.ledger.rewound / run.ledger.peak, decimals: 1)) of peak compute thrown away by rollbacks and redone stages", .orange))
+        if run.contaminated { rows.append(("drop.triangle.fill", "Benchmark contamination left in: headline scores are inflated", .red)) }
+        if run.sycophantic { rows.append(("hand.thumbsup.fill", "Shipped sycophantic: preference tuning made it too eager to agree", .red)) }
+        if run.rewardHacked { rows.append(("exclamationmark.lock.fill", "Reward-hacked reasoning RL: policy gamed its graders", .red)) }
+        if run.sdcMissed >= 1 { rows.append(("exclamationmark.octagon.fill", "\(Fmt.plural(Int(run.sdcMissed), "node")) silently corrupted gradients unnoticed", .red)) }
+        if run.prevented >= 1 { rows.append(("shield.checkered", "Ops agents prevented \(Fmt.plural(Int(run.prevented), "failure")) and caught \(Fmt.plural(Int(run.sdcCaught), "corrupt node"))", .green)) }
+        if run.ledger.tracked && run.ledger.peak > 0 && run.ledger.rewound > 0 {
+            rows.append(("arrow.uturn.backward", "\(Fmt.pct(run.ledger.rewound / run.ledger.peak, decimals: 1)) of peak compute discarded by rollbacks and redone stages", .orange))
         }
-        if !run.emerged.isEmpty { rows.append(("sparkles", "\(run.emerged.count) emergent abilit\(run.emerged.count == 1 ? "y" : "ies") between checkpoints", .green)) }
+        if !run.emerged.isEmpty { rows.append(("sparkles", "\(Fmt.plural(run.emerged.count, "emergent ability", "emergent abilities")) surfaced between checkpoints", .green)) }
+        if run.kind == .full && run.status == .done {
+            rows.append(("lightbulb.fill", "Empirical results fed bonus RP into your research queue (or banked them if empty)", .pink))
+        }
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label("What happened along the way", systemImage: "list.bullet.clipboard").font(.headline)
@@ -400,7 +412,7 @@ struct RunReportSheet: View {
                 Text("Where the cluster's peak compute went\(run.ledger.since > 0.005 ? " (tracked from \(Fmt.pct(run.ledger.since, decimals: 0)))" : "")")
                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ComputeBar(slices: actual).equatable()
-                Text("Energy used: \(energyText(run.ledger.energyMWh)).").font(.caption).foregroundStyle(.secondary)
+                Text("Energy used: \(run.ledger.energyMWh.isFinite ? energyText(run.ledger.energyMWh) : "—").").font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(12)
@@ -419,10 +431,14 @@ struct RunReportSheet: View {
                     store.open(.models)
                     close()
                 }
+                .help("Inspect serving deployments, pricing and product assignments for \(model.name)")
                 // 3.4: the other ways to put a new model to work, besides a public launch.
                 Menu("Put it to work") {
                     Button("Distil a cheaper, faster tier…") { familySheet = .distill(model.id) }
                     Button("Post-train it: reasoning, agents or a specialisation…") { familySheet = .postTrain(model.id) }
+                    Divider()
+                    Button("Design next run (Model Lab)") { store.open(.lab); close() }
+                    Button("Spend run RP (Research)") { store.researchTab = .tree; store.open(.research); close() }
                     Divider()
                     Button("Offer it to enterprise customers (Market)") { store.focusModelID = model.id; store.open(.market); close() }
                     Button("Bid on government programmes with it (Advanced Projects)") { store.open(.advancedProjects); close() }
@@ -430,7 +446,7 @@ struct RunReportSheet: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help("Distil it, post-train it, sell it to enterprises, use it for government work or as agents")
+                .help("Distil, post-train, return to Model Lab or Research, or deploy to enterprise, government and agent swarms")
                 if !model.released {
                     LaunchPlanButton(plan: Binding(get: { launchPlan ?? s.launchDefault }, set: { launchPlan = $0 }), state: s, rank: d.rank(model.id))
                         .frame(maxWidth: 260)
@@ -449,6 +465,10 @@ struct RunReportSheet: View {
                     Button("Done") { close() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 }
             } else {
+                Button("Model Lab") { store.open(.lab); close() }
+                    .help("Return to the Model Lab to design another run")
+                Button("Research") { store.researchTab = .tree; store.open(.research); close() }
+                    .help("Open the Research tree to spend bonus RP from finished runs")
                 Button("Done") { close() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
         }
@@ -481,14 +501,14 @@ struct RunReportSheet: View {
 
     private func verdict(rank: Int, index: Double, top: Double, prevBest: Double, first: Bool) -> (text: String, symbol: String, color: Color) {
         if rank == 1 { return ("New world #1. Every lab is reading your release notes.", "crown.fill", .yellow) }
-        if rank <= 3 { return ("Top 3 in the world — frontier-class.", "flame.fill", .orange) }
-        if !first && index > prevBest + 5 { return ("Your best model yet by a wide margin.", "arrow.up.forward.circle.fill", .green) }
-        if index >= top - 10 { return ("Within striking distance of the frontier.", "scope", .blue) }
-        if !first && index < prevBest { return ("Weaker than your previous best — useful as a cheap, fast model.", "tortoise.fill", .secondary) }
-        return ("A solid start. Scale compute and research to close the gap.", "chart.line.uptrend.xyaxis", .blue)
+        if rank <= 3 { return ("Top 3 worldwide — squarely at the frontier.", "flame.fill", .orange) }
+        if !first && index > prevBest + 5 { return ("Your strongest model yet by a wide margin.", "arrow.up.forward.circle.fill", .green) }
+        if index >= top - 10 { return ("Close behind the frontier — one focused push away.", "scope", .blue) }
+        if !first && index < prevBest { return ("Smaller than your best — ideal as a fast, low-cost serving tier or draft model.", "tortoise.fill", .secondary) }
+        return ("A solid baseline. Scale compute, data and research to close the gap.", "chart.line.uptrend.xyaxis", .blue)
     }
 
-    private func signed(_ v: Double) -> String { (v >= 0 ? "+" : "") + Fmt.trim(v, 1) }
+    private func signed(_ v: Double) -> String { signedClean(v, 1) }
 }
 
 /// Why the model landed where it did: the pre-run forecast, the run's luck, bugs and post-training surprises.
@@ -539,8 +559,8 @@ private struct ForecastVerdict: View {
             HStack(spacing: 10) {
                 ReportStat(label: "Forecast at launch", value: "\(Fmt.score(forecast.index)) (\(Fmt.score(forecast.indexLow))–\(Fmt.score(forecast.indexHigh)))", symbol: "chart.bar.doc.horizontal")
                 ReportStat(label: "Expected on today's evals", value: Fmt.score(expected), symbol: "list.number")
-                ReportStat(label: "Actual", value: "\(Fmt.score(index)) (\(delta >= 0 ? "+" : "")\(Fmt.trim(delta, 1)))", symbol: "flag.checkered")
-                ReportStat(label: "Surprise", value: abs(z) < 0.5 ? "Typical" : "\(Fmt.trim(abs(z), 1))σ \(z > 0 ? "lucky" : "unlucky")", symbol: "dice.fill")
+                ReportStat(label: "Actual", value: "\(Fmt.score(index)) (\(signedClean(delta, 1)))", symbol: "flag.checkered")
+                ReportStat(label: "Surprise", value: !z.isFinite || abs(z) < 0.5 ? "Typical" : "\(Fmt.trim(abs(z), 1))σ \(z > 0 ? "lucky" : "unlucky")", symbol: "dice.fill")
             }
             HStack(alignment: .top, spacing: 16) {
                 VStack(alignment: .leading, spacing: 5) {
@@ -591,7 +611,10 @@ private struct ForecastVerdict: View {
 
     private var factors: [Factor] {
         var out: [Factor] = []
-        func compute(_ v: Double) -> String { "×\(Fmt.trim(pow(10, v), 2)) compute" }
+        func compute(_ v: Double) -> String {
+            let mult = pow(10, v)
+            return mult.isFinite ? "×\(Fmt.trim(mult, 2)) compute" : "—"
+        }
         let luck = run.epsilon
         out.append(Factor(id: "Run luck", detail: "Seed, data order and how well the hyperparameters transferred to full scale",
                           value: compute(luck), good: abs(luck) < 0.01 ? nil : luck > 0))
@@ -606,11 +629,11 @@ private struct ForecastVerdict: View {
         // Older saves only kept the total; the part nobody itemised shows as instabilities, as it did before.
         let other = run.qualityPenalty - run.penaltySpikes - run.penaltyBug - run.penaltySDC
         if run.penaltySpikes > 0.001 || other > 0.001 {
-            out.append(Factor(id: "Instabilities", detail: "\(run.spikes) loss spike\(run.spikes == 1 ? "" : "s") you trained through left scars",
+            out.append(Factor(id: "Instabilities", detail: "\(Fmt.plural(run.spikes, "loss spike")) you trained through left scars",
                               value: compute(-(run.penaltySpikes + max(0, other))), good: false))
         }
         if run.penaltySDC > 0.001 {
-            out.append(Factor(id: "Silent data corruption", detail: "\(Int(run.sdcMissed)) nodes quietly corrupted gradients before anyone caught them",
+            out.append(Factor(id: "Silent data corruption", detail: "\(Fmt.plural(Int(run.sdcMissed), "node")) quietly corrupted gradients before anyone caught them",
                               value: compute(-run.penaltySDC), good: false))
         }
         let sched = run.lrCreditTo > 0 ? run.lrCredit : run.schedule.qualityBonus
@@ -621,14 +644,15 @@ private struct ForecastVerdict: View {
         let surprises = post.filter { abs($0.1) > 0.005 }
         if !surprises.isEmpty {
             let net = surprises.reduce(0) { $0 + $1.1 }
-            out.append(Factor(id: "Post-training surprises", detail: surprises.map { "\($0.1 > 0 ? "+" : "−")\(Fmt.trim(abs($0.1), 2)) \($0.0)" }.joined(separator: " · "),
-                              value: net >= 0 ? "net +" : "net −", good: net >= 0))
+            let netLabel = abs(net) < 0.005 ? "net 0" : (net > 0 ? "net +" : "net −")
+            out.append(Factor(id: "Post-training surprises", detail: surprises.map { "\(signedClean($0.1, 2)) \($0.0)" }.joined(separator: " · "),
+                              value: netLabel, good: abs(net) < 0.005 ? nil : net > 0))
         }
         if run.rewardHacked { out.append(Factor(id: "Reward hacking", detail: "The RL policy learned to game its graders", value: "−reasoning", good: false)) }
         if run.sycophantic { out.append(Factor(id: "Sycophancy", detail: "Preference tuning made it too eager to agree", value: "−chat", good: false)) }
         if run.contaminated { out.append(Factor(id: "Contaminated evals", detail: "Benchmark questions leaked into training data — scores flatter it", value: "tuned", good: false)) }
         if run.interruptions > 0 {
-            out.append(Factor(id: "Hardware failures", detail: "\(run.interruptions) interruptions, \(Fmt.trim(run.lostHours, 0)) cluster-hours lost (cost time, not quality)", value: "\(run.interruptions)×", good: nil))
+            out.append(Factor(id: "Hardware failures", detail: "\(Fmt.plural(run.interruptions, "interruption")), \(Fmt.trim(run.lostHours, 0)) cluster-hours lost (cost time, not quality)", value: "\(run.interruptions)×", good: nil))
         }
         if !run.emerged.isEmpty {
             let names = run.emerged.compactMap { id in set.first { $0.id == id }?.name ?? BenchmarkCatalog.real.first { $0.id == id }?.name }.sorted()
@@ -694,7 +718,8 @@ private struct LeaderboardPlacement: View {
                 )
             )
             for m in marks {
-                let x = w * CGFloat(min(1, max(0, m.score / 100)))
+                let scoreFrac = m.score.isFinite ? min(1, max(0, m.score / 100)) : 0
+                let x = w * CGFloat(scoreFrac)
                 let tick = 14 + CGFloat(m.row) * 13
                 ctx.fill(Path(CGRect(x: x - 1, y: 22, width: 2, height: tick)), with: .color(m.color))
                 let label = ctx.resolve(Text(m.lab).font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary))
@@ -702,7 +727,7 @@ private struct LeaderboardPlacement: View {
                 let lx = min(max(x, lw / 2), max(lw / 2, w - lw / 2))
                 ctx.draw(label, at: CGPoint(x: lx, y: 22 + tick + 6), anchor: .center)
             }
-            let px = w * CGFloat(min(1, max(0, index / 100)))
+            let px = w * CGFloat(index.isFinite ? min(1, max(0, index / 100)) : 0)
             let youLabel = ctx.resolve(Text("You \(Fmt.score(index))").font(.caption.weight(.bold)).foregroundStyle(playerColor))
             let ylw = youLabel.measure(in: size).width
             let ylx = min(max(px, ylw / 2), max(ylw / 2, w - ylw / 2))
@@ -729,7 +754,7 @@ private struct LeaderboardPlacement: View {
         var marks = sorted
         var rowEnd: [CGFloat] = [-.infinity, -.infinity, -.infinity]
         for i in marks.indices {
-            let x = w * CGFloat(min(1, max(0, marks[i].score / 100)))
+            let x = w * CGFloat(marks[i].score.isFinite ? min(1, max(0, marks[i].score / 100)) : 0)
             let half = CGFloat(marks[i].lab.count) * 2.7 + 4
             let row = rowEnd.firstIndex { x - half > $0 } ?? (rowEnd.indices.min { rowEnd[$0] < rowEnd[$1] } ?? 0)
             marks[i].row = row
@@ -737,4 +762,27 @@ private struct LeaderboardPlacement: View {
         }
         return marks
     }
+}
+
+/// Zero-safe signed decimal formatting with true minus (`−`) and never `−0` or `+0`.
+private func signedClean(_ v: Double, _ decimals: Int = 1) -> String {
+    guard v.isFinite else { return "—" }
+    let t = Fmt.trim(abs(v), decimals)
+    if t == "0" { return "0" }
+    return (v > 0 ? "+" : "−") + t
+}
+
+/// Zero-safe signed delta formatting for `planVsReality` comparisons.
+private func signedDelta(_ v: Double, unit: String) -> String {
+    guard v.isFinite else { return "—" }
+    if unit == "%" {
+        let pct = Int((abs(v) * 100).rounded())
+        return pct == 0 ? "0%" : "\(v > 0 ? "+" : "−")\(pct)%"
+    }
+    if unit.isEmpty {
+        let r = Int(abs(v).rounded())
+        return r == 0 ? "as forecast" : "\(v > 0 ? "+" : "−")\(r)"
+    }
+    let t = Fmt.trim(abs(v), 1)
+    return t == "0" ? "0\(unit)" : "\(v > 0 ? "+" : "−")\(t)\(unit)"
 }

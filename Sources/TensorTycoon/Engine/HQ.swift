@@ -76,7 +76,7 @@ enum PartnershipKind: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var effect: String {
         switch self {
-        case .computeCentre: "Priority GPU hours worth 40% of the stake over three years, standing +4 with that government, grant offers ×1.3 if it's home, and the country's compute subsidies and sovereign programme pushed up at the next January review."
+        case .computeCentre: "Priority GPU hours worth 40% of the stake over three years, standing +4 with that government, grant offers ×1.3 if it's at home, and the country's compute subsidies and sovereign programme pushed up at the next January review."
         case .universityChair: "That city's candidate pool +30% and its researchers +3 skill for five years, researchers' respect +2, standing +2, and the country's talent visas pushed up at the next January review."
         }
     }
@@ -186,7 +186,7 @@ enum HQ {
             net = tax - relief + minimumTaxDue(&s, tax: tax - relief)   // 3.4 overhaul: Romania's minimum turnover tax
             s.hq.rdCredits += relief
             // A loss surrendered for Denmark's tax credit is paid out, so it isn't carried forward as well.
-            if pre < 0 && c.rdScheme == .lossRefund && relief > 0 {
+            if pre < 0 && c.rdScheme == .lossRefund && relief > 0 && c.corporateTax > 0 {
                 s.corp.lossPool = max(0, s.corp.lossPool - relief / c.corporateTax)
             }
         }
@@ -236,7 +236,7 @@ enum HQ {
             return used
         case .payrollOffset:
             // Set against taxes and employer contributions on the home payroll (F24 compensation).
-            let contributions = spend / (1 + c.employerCost) * c.socialContributions
+            let contributions = (1 + c.employerCost > 0) ? spend / (1 + c.employerCost) * c.socialContributions : 0
             let avail = s.hq.rdCarry + credit
             let used = min(avail, tax + contributions)
             s.hq.rdCarry = avail - used
@@ -493,7 +493,7 @@ enum HQ {
 
     /// Records the home incentive on a phase you just paid for.
     static func noteIncentive(_ s: inout GameState, gross: Double, net: Double) {
-        guard gross > net else { return }
+        guard gross.isFinite, net.isFinite, gross > net else { return }
         s.hq.rebates += gross - net
     }
 
@@ -588,7 +588,7 @@ enum HQ {
         let market = pow(c.homeMarket / 0.03, 0.75)
         let state = 0.03 * c.homeMarket * Macro.marketSize(s.year) / 12
         let sized = max(3e6 * scale(s.year) * market, min(Economy.runRate(s) * 0.02 * market, state))
-        return (sized / 1_000).rounded() * 1_000
+        return sized.isFinite ? max(0, (sized / 1_000).rounded() * 1_000) : 0
     }
 
     /// Grants and allocations grow with the era (public AI budgets did).
@@ -718,7 +718,7 @@ extension GameState {
     mutating func openSatellite(country: String, city: String) -> String? {
         guard let c = CountryCatalog.byID[country], c.cities.contains(where: { $0.id == city }) else { return "Pick a city." }
         if country == hqCountry && city == hqCity { return "That's your headquarters." }
-        if officeLevel < 1 { return "Move out of the garage first: a satellite needs a real company behind it." }
+        if officeLevel < 1 { return isPublicProgram ? "Upgrade your headquarters first before opening a satellite office." : "Move out of the garage first: a satellite needs a real company behind it." }
         if hq.satellites.contains(where: { $0.country == country && $0.city == city }) { return "You already have an office in \(c.city(city).name)." }
         if hq.satellites.count >= 6 { return "Six satellite offices is the most one company can run well." }
         let cost = HQ.satelliteOpenCost(self, country: country, city: city)
@@ -728,7 +728,7 @@ extension GameState {
         hq.satellites.append(SatelliteOffice(country: country, city: city, seats: HQ.satelliteStartSeats, opened: date))
         let name = c.city(city).name
         Sim.news(&self, "Office opened in \(name)",
-                 "\(HQ.satelliteStartSeats) desks in \(name), \(c.name): local hiring at \(Fmt.pct(c.pay(c.city(city)), decimals: 0)) of San Francisco pay plus \(c.name)'s employer contributions, rent \(Fmt.money(Double(HQ.satelliteStartSeats) * HQ.seatRent(country: country, city: city)))/month. Set-up \(Fmt.money(cost)).\(country == hqCountry ? "" : " Staff there don't count for the home R&D relief.")",
+                 "\(HQ.satelliteStartSeats) desks in \(name), \(c.name): local hiring at \(Fmt.pct(c.pay(c.city(city)), decimals: 0)) of San Francisco pay plus \(c.name)'s employer contributions, rent \(Fmt.money(Double(HQ.satelliteStartSeats) * HQ.seatRent(country: country, city: city)))/month. Set-up \(Fmt.money(cost)).\(country == hqCountry ? "" : " Staff there don't qualify for home R&D tax relief.")",
                  .company, image: c.city(city).image, good: true)
         People.refreshCandidates(&self)
         return nil
@@ -738,7 +738,7 @@ extension GameState {
     mutating func expandSatellite(_ id: UUID) -> String? {
         guard let i = hq.satellites.firstIndex(where: { $0.id == id }) else { return "Not found." }
         let o = hq.satellites[i]
-        if o.seats >= HQ.satelliteMaxSeats { return "\(Int(HQ.satelliteMaxSeats)) desks is as big as a satellite gets. Open another office." }
+        if o.seats >= HQ.satelliteMaxSeats { return "\(HQ.satelliteMaxSeats) desks is as big as a satellite gets. Open another office." }
         let cost = HQ.satelliteExpandCost(o)
         if cost > cash { return "Expanding costs \(Fmt.money(cost))." }
         cash -= cost
@@ -753,7 +753,7 @@ extension GameState {
         let key = id.uuidString
         let staff = employees.filter { $0.office == key }
         let severance = staff.reduce(0) { $0 + $1.salary * 0.25 }
-        if severance > cash { return "Letting the \(staff.count) people there go costs \(Fmt.money(severance)) in severance." }
+        if severance > cash { return "Letting the \(staff.count) \(staff.count == 1 ? "person" : "people") there go costs \(Fmt.money(severance)) in severance." }
         // 3.9: one morale hit for the whole layoff, sized by the share of the company let go (2 points per person, unclamped,
         // used to drive everyone to zero when a big office closed).
         for e in staff { letGo(e.id) }
@@ -762,7 +762,7 @@ extension GameState {
         candidates.removeAll { $0.office == key }
         let name = HQ.officeName(self, key)
         hq.satellites.remove(at: i)
-        Sim.news(&self, "Office closed: \(name)", staff.isEmpty ? "The desks are handed back." : "\(staff.count) people let go, \(Fmt.money(severance)) in severance.", .company, good: staff.isEmpty ? nil : false)
+        Sim.news(&self, "Office closed: \(name)", staff.isEmpty ? "The desks are handed back." : "\(staff.count) \(staff.count == 1 ? "person" : "people") let go, \(Fmt.money(severance)) in severance.", .company, good: staff.isEmpty ? nil : false)
         return nil
     }
 

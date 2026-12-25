@@ -85,12 +85,17 @@ struct StageLadder: View {
                             .foregroundStyle(st == cur ? Color.orange : (done ? Color.accentColor : Color.secondary.opacity(0.5)))
                             .frame(height: 26)
                         Text(st.title).font(.caption.weight(st == cur ? .bold : .regular))
-                            .foregroundStyle(done ? .primary : .secondary)
+                            .foregroundStyle(done ? Color.primary : Color.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                         Text(reached(st)).font(.caption2).foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
                     .background(st == cur ? Color.orange.opacity(0.12) : Color.clear, in: .rect(cornerRadius: 8))
+                    .help("\(st.title): \(st.blurb)")
                     .accessibilityElement(children: .combine)
                     if st != CompanyStage.allCases.last {
                         Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary).padding(.top, 8)
@@ -115,54 +120,84 @@ struct NextStageCard: View {
     var body: some View {
         let s = state
         let crit = Progression.criteria(s, for: next, rank: s.progression.rank == 0 ? nil : s.progression.rank)
+        let classicMet = crit.filter(\.met).count
+        let classicReady = !crit.isEmpty && classicMet == crit.count
         let lean = Progression.leanCriteria(s, target: next)
+        let leanMet = lean.filter(\.met).count
+        let leanReady = !lean.isEmpty && leanMet == lean.count
         let cp = Progression.promotionCP(next)
         Card {
-            CardHeader(title: "Next: \(next.title)", symbol: next.symbol, subtitle: "All four criteria, checked weekly. Revenue and compute are shares of the AI market and of the industry's compute, so the bar rises with the years.") {
+            CardHeader(title: "Next: \(next.title)", symbol: next.symbol,
+                       subtitle: lean.isEmpty
+                           ? "All four criteria, checked weekly. Revenue and compute scale with the AI market and industry compute."
+                           : "Complete EITHER path below — you only need one (checked weekly). Revenue and compute scale with the AI market.") {
+                if classicReady || leanReady {
+                    Pill("Ready next check!", tone: .good)
+                }
                 if cp > 0 {
                     Pill(text: "+\(cp) CP", color: .purple, symbol: "sparkles")
                 }
             }
-            ForEach(crit) { c in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Image(systemName: c.met ? "checkmark.circle.fill" : "circle").foregroundStyle(c.met ? Theme.good : .secondary)
-                            .accessibilityLabel(c.met ? "Met" : "Not yet")
-                        Text(c.label).font(.callout.weight(.semibold))
+            VStack(alignment: .leading, spacing: 8) {
+                if !lean.isEmpty {
+                    HStack(spacing: 6) {
+                        Pill(text: "Path A", color: classicReady ? Theme.good : .accentColor)
+                        Text("Classic scale path — meet all \(crit.count)").font(.callout.weight(.semibold))
                         Spacer()
-                        Text("\(c.have)  /  \(c.need)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Pill(text: "\(classicMet)/\(crit.count) met", color: classicReady ? Theme.good : .secondary)
                     }
-                    Meter(value: c.progress, tint: c.met ? .green : .accentColor, height: 6)
                 }
-                .accessibilityElement(children: .combine)
+                ForEach(crit) { c in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Image(systemName: c.met ? "checkmark.circle.fill" : "circle").foregroundStyle(c.met ? Theme.good : Color.secondary)
+                                .accessibilityLabel(c.met ? "Met" : "Not yet")
+                            Text(c.label).font(.callout.weight(.semibold))
+                            Spacer()
+                            Text("\(c.have)  /  \(c.need)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        Meter(value: c.progress, tint: c.met ? .green : .accentColor, height: 6)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
             }
+            .padding(lean.isEmpty ? 0 : 10)
+            .background(lean.isEmpty ? Color.clear : (classicReady ? Theme.good.opacity(0.06) : Theme.insetFill), in: .rect(cornerRadius: Theme.Radius.inset))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(lean.isEmpty ? Color.clear : (classicReady ? Theme.good.opacity(0.35) : Theme.hairline), lineWidth: lean.isEmpty ? 0 : 0.7))
+
             if !lean.isEmpty {
-                Divider()
+                HStack(spacing: 10) {
+                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                    Pill(text: "OR — only need one", color: .teal)
+                    Rectangle().fill(Theme.hairline).frame(height: 1)
+                }
+                .padding(.vertical, 2)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        Image(systemName: "bolt.horizontal.circle.fill").foregroundStyle(.teal)
-                        Text("Alternative Lean / Specialist Path").font(.callout.weight(.semibold))
+                        Pill(text: "Path B", color: leanReady ? Theme.good : .teal)
+                        Image(systemName: "bolt.horizontal.circle.fill").foregroundStyle(leanReady ? Theme.good : Color.teal)
+                        Text("Lean / Specialist path — meet all \(lean.count)").font(.callout.weight(.semibold))
                         Spacer()
-                        let metCount = lean.filter(\.met).count
-                        Pill(text: "\(metCount)/\(lean.count) met", color: metCount == lean.count ? .green : .teal)
+                        Pill(text: leanReady ? "Ready!" : "\(leanMet)/\(lean.count) met", color: leanReady ? Theme.good : .teal)
                     }
-                    Text("Or promote by meeting every lean criterion below — built for agile boutique labs without hyperscaler headcount or compute.")
+                    Text("Built for agile boutique labs without hyperscaler headcount or compute. Completing this skips Path A completely.")
                         .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     ForEach(lean) { item in
                         HStack(spacing: 8) {
                             Image(systemName: item.met ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(item.met ? Theme.good : .secondary)
+                                .foregroundStyle(item.met ? Theme.good : Color.secondary)
                                 .accessibilityLabel(item.met ? "Met" : "Not yet")
                             Text(item.label).font(.caption.weight(.semibold))
                             Spacer()
-                            Text(item.value).font(.caption.monospacedDigit()).foregroundStyle(item.met ? Theme.good : .secondary)
+                            Text(item.value).font(.caption.monospacedDigit()).foregroundStyle(item.met ? Theme.good : Color.secondary)
                         }
                         .accessibilityElement(children: .combine)
                     }
                 }
                 .padding(10)
-                .background(Color.teal.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.inset))
-                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(Color.teal.opacity(0.28), lineWidth: 0.7))
+                .background(leanReady ? Theme.good.opacity(0.08) : Color.teal.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.inset))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(leanReady ? Theme.good.opacity(0.4) : Color.teal.opacity(0.28), lineWidth: 0.7))
             }
             if let p = Progression.power(next) {
                 Label("Unlocks \(p.title): \(p.text)", systemImage: p.symbol).font(.caption).foregroundStyle(.secondary)
@@ -197,29 +232,49 @@ struct SmallLabBannerCard: View {
             KPIRow(minWidth: 165) {
                 MetricTile(label: "Research agility", value: agilityPct > 0 ? "+\(agilityPct)%" : "1.0×",
                            symbol: "hare.fill", tint: agilityPct > 0 ? .teal : .secondary, style: .plain)
-                MetricTile(label: "Indie & Efficiency track", value: "\(s.indieContestWins) win\(s.indieContestWins == 1 ? "" : "s")",
+                MetricTile(label: "Indie & Efficiency track", value: Fmt.plural(s.indieContestWins, "win"),
                            symbol: "trophy.fill", tint: .orange, style: .plain)
-                MetricTile(label: "Paper credit grants", value: "\(s.boutiqueCreditsClaimed)/8",
-                           symbol: "doc.text.fill", tint: .purple, style: .plain)
+                MetricTile(label: "Paper credit grants", value: s.boutiqueCreditsClaimed >= 8 ? "8/8 (Max)" : "\(s.boutiqueCreditsClaimed)/8",
+                           symbol: "doc.text.fill", tint: s.boutiqueCreditsClaimed >= 8 ? Theme.good : .purple, style: .plain)
                 MetricTile(label: "Startup credit buffer", value: "1.25×",
                            symbol: "cloud.fill", tint: .blue, style: .plain)
             }
-            if canUpgradeGarage {
+            if let garage {
                 Divider()
-                HStack(spacing: 10) {
-                    Image(systemName: "powerplug.fill").foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Garage circuit: \(Int(max(4, garage?.capacityKW ?? 4))) kW → 16 kW").font(.callout.weight(.semibold))
-                        Text("Install a 240 V subpanel ($45K capex) for room to run a serious starter rig.").font(.caption).foregroundStyle(.secondary)
+                if canUpgradeGarage {
+                    let curKW = Int(max(4, garage.capacityKW))
+                    HStack(spacing: 10) {
+                        Image(systemName: "powerplug.fill").foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Garage circuit: \(curKW) kW → 16 kW").font(.callout.weight(.semibold))
+                            Text(s.cash >= 45_000
+                                 ? "Install a 240 V subpanel ($45K capex) for room to run a serious starter rig."
+                                 : "Install a 240 V subpanel ($45K capex). Need \(Fmt.money(45_000 - s.cash)) more cash.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Upgrade Garage · $45K") {
+                            store.act("Garage upgraded to 16 kW") { $0.upgradeGaragePower() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .tint(.orange)
+                        .disabled(s.cash < 45_000)
+                        .help(s.cash >= 45_000
+                              ? "Spend $45K capex to upgrade your garage power circuit from \(curKW) kW to 16 kW."
+                              : "Requires $45K cash (short by \(Fmt.money(45_000 - s.cash))).")
                     }
-                    Spacer()
-                    Button("Upgrade Garage · $45K") {
-                        store.act("Garage upgraded to 16 kW") { $0.upgradeGaragePower() }
+                } else {
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.good)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Garage circuit: 16 kW upgraded").font(.callout.weight(.semibold))
+                            Text("240 V subpanel installed — ready for a full starter rig.").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Hardware Store") { store.open(.hardware) }.buttonStyle(.link).font(.caption)
+                        Button("Datacenters") { store.open(.datacenters) }.buttonStyle(.link).font(.caption)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .tint(.orange)
-                    .disabled(s.cash < 45_000)
                 }
             }
         }
@@ -235,43 +290,84 @@ struct SmallLabPlaybookCard: View {
         let s = state
         let indie = Contests.nextIndieContest(s)
         let activeContract = s.founding.contracts.first { $0.status.live } ?? s.founding.contracts.first { $0.status == .offered }
+        let completedGrant = Progression.hasCompletedGrant(s)
+        let nextLean = s.progression.current.next.map { Progression.leanCriteria(s, target: $0) } ?? []
+        let leanReady = !nextLean.isEmpty && nextLean.allSatisfy(\.met)
+        let creditsMaxed = s.boutiqueCreditsClaimed >= 8
         Card {
             CardHeader(title: "Small-Lab Playbook", symbol: "map.fill",
-                       subtitle: "Fastest levers to build traction, earn credits, and qualify for the Lean promotion path.") {
+                       subtitle: leanReady
+                           ? "All Lean path criteria are met — promotion happens on the next weekly check!"
+                           : "Fastest levers to build traction, earn credits, and qualify for the Lean promotion path.") {
                 HStack(spacing: 8) {
+                    if leanReady {
+                        Pill("Lean ready!", tone: .good)
+                    }
                     Button("Model Lab · LoRA fine-tune") { store.open(.lab) }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
+                        .help("Open Model Lab to train or LoRA fine-tune a lean model")
                     Button("Research") {
                         store.researchTab = .tree
                         store.open(.research)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .help("Open the research tree to queue quick papers and unlocks")
                 }
             }
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "trophy.circle.fill").foregroundStyle(.orange).frame(width: 20)
+                    Image(systemName: s.indieContestWins >= 2 ? "checkmark.seal.fill" : "trophy.circle.fill")
+                        .foregroundStyle(s.indieContestWins >= 2 ? Theme.good : Color.orange)
+                        .frame(width: 20)
                     VStack(alignment: .leading, spacing: 1) {
                         if let indie {
-                            Text("Next Indie contest: \(indie.name)").font(.callout.weight(.semibold))
-                            Text("\(indie.domain) focus · in \(indie.daysAway == 0 ? "today" : "\(indie.daysAway) day\(indie.daysAway == 1 ? "" : "s")"). Win for prize cash + $250K cloud credits.")
+                            HStack(spacing: 6) {
+                                Text("Next Indie contest: \(indie.name)").font(.callout.weight(.semibold))
+                                if s.indieContestWins >= 2 {
+                                    Pill("Scale-up proof met", tone: .good)
+                                } else if s.indieContestWins >= 1 {
+                                    Pill("Startup proof met", tone: .good)
+                                }
+                            }
+                            let whenText = indie.daysAway == 0 ? "today" : "in \(Fmt.plural(indie.daysAway, "day"))"
+                            Text("\(indie.domain) focus · \(whenText). Win for prize cash + $250K cloud credits.")
                                 .font(.caption).foregroundStyle(.secondary)
                         } else {
-                            Text("Indie & Efficiency contest track open").font(.callout.weight(.semibold))
-                            Text("Enter lean models on Events & Records for prize cash and $250K cloud credits.").font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                Text("Indie & Efficiency contest track open").font(.callout.weight(.semibold))
+                                if s.indieContestWins >= 2 {
+                                    Pill("Scale-up proof met", tone: .good)
+                                } else if s.indieContestWins >= 1 {
+                                    Pill("Startup proof met", tone: .good)
+                                }
+                            }
+                            Text("Enter lean models on Events & Records for prize cash and $250K cloud credits.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     Spacer()
                     Button("Events") { store.open(.events) }.buttonStyle(.link).font(.caption)
                 }
                 HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "cloud.fill").foregroundStyle(.blue).frame(width: 20)
+                    Image(systemName: creditsMaxed ? "checkmark.circle.fill" : "cloud.fill")
+                        .foregroundStyle(creditsMaxed ? Theme.good : Color.blue)
+                        .frame(width: 20)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Cloud credits: \(Fmt.money(s.cloudCredits))").font(.callout.weight(.semibold))
-                        Text("Publish a paper → +$150K–$300K credits (\(s.boutiqueCreditsClaimed)/8 claimed).")
-                            .font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Text("Cloud credits: \(Fmt.money(s.cloudCredits))").font(.callout.weight(.semibold))
+                            if creditsMaxed {
+                                Pill("8/8 claimed", tone: .good)
+                            }
+                        }
+                        if creditsMaxed {
+                            Text("All 8 boutique paper credit grants claimed! Keep publishing for reputation, talent, and Lean proof.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("Publish a paper → +$150K–$300K credits (\(s.boutiqueCreditsClaimed)/8 claimed).")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
                     Button("Research") {
@@ -285,6 +381,17 @@ struct SmallLabPlaybookCard: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Founding contract: \(fc.agencyShort) \(fc.programme) (\(fc.status.title))").font(.callout.weight(.semibold))
                             Text("\(fc.title) — completing your founding award counts toward Startup traction proof.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Dashboard") { store.open(.dashboard) }.buttonStyle(.link).font(.caption)
+                    }
+                } else if completedGrant {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "checkmark.seal.fill").foregroundStyle(Theme.good).frame(width: 20)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Founding grant completed!").font(.callout.weight(.semibold))
+                            Text("Your completed founding award already satisfies the Startup Lean traction proof.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -310,8 +417,8 @@ struct PowersCard: View {
                 let on = Progression.has(state, st)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        Image(systemName: st.symbol).foregroundStyle(on ? Color.accentColor : .secondary).frame(width: 20).accessibilityHidden(true)
-                        Text(st.title).font(.callout.weight(.bold)).foregroundStyle(on ? .primary : .secondary)
+                        Image(systemName: st.symbol).foregroundStyle(on ? Color.accentColor : Color.secondary).frame(width: 20).accessibilityHidden(true)
+                        Text(st.title).font(.callout.weight(.bold)).foregroundStyle(on ? Color.primary : Color.secondary)
                         if on { Pill("Reached", tone: .good) } else { Pill("Locked", tone: .neutral) }
                         Spacer()
                         Text("\(Progression.slots(st)) subsidiaries").font(.caption).foregroundStyle(.secondary)
@@ -348,10 +455,10 @@ private struct UnlockRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: open ? symbol : "lock.fill").foregroundStyle(open ? Color.accentColor : .secondary).frame(width: 20)
+            Image(systemName: open ? symbol : "lock.fill").foregroundStyle(open ? Color.accentColor : Color.secondary).frame(width: 20)
                 .accessibilityLabel(open ? "Open" : "Locked")
             VStack(alignment: .leading, spacing: 1) {
-                Text(heading).font(.callout.weight(.semibold)).foregroundStyle(open ? .primary : .secondary)
+                Text(heading).font(.callout.weight(.semibold)).foregroundStyle(open ? Color.primary : Color.secondary)
                 Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
@@ -392,6 +499,16 @@ struct ProgressionCard: View {
             }
             if let next = cur.next {
                 let crit = Progression.criteria(s, for: next, rank: s.progression.rank == 0 ? nil : s.progression.rank)
+                let lean = Progression.leanCriteria(s, target: next)
+                if !lean.isEmpty {
+                    let metCount = lean.filter(\.met).count
+                    let ready = metCount == lean.count
+                    HStack(spacing: 6) {
+                        Text("Either Classic (below) or").font(.caption2).foregroundStyle(.secondary)
+                        Pill(text: ready ? "Lean ready!" : "Lean \(metCount)/\(lean.count)", color: ready ? Theme.good : .teal, symbol: ready ? "checkmark.circle.fill" : "bolt.horizontal.circle.fill")
+                            .help("You only need ONE path to promote to \(next.title). Open Progression to inspect both.")
+                    }
+                }
                 HStack(spacing: 8) {
                     ForEach(crit) { c in
                         VStack(alignment: .leading, spacing: 2) {

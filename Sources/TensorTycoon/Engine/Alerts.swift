@@ -98,9 +98,19 @@ enum Alerts {
         let k = "\(kind.rawValue)|\(key)"
         if let last = s.alertKeys[k], GameCalendar.daysBetween(last, s.date) < cooldown { return }
         s.alertKeys[k] = s.date
-        s.alerts.insert(GameAlert(date: s.date, kind: kind.rawValue, title: title, body: body, screen: screen.rawValue,
-                                  critical: critical, celebrate: celebrate), at: 0)
-        if s.alerts.count > 40 { s.alerts.removeLast(s.alerts.count - 40) }
+        // Refresh an identical unread alert in place instead of stacking duplicate banners.
+        if let i = s.alerts.firstIndex(where: { !$0.seen && $0.kind == kind.rawValue && $0.title == title }) {
+            var existing = s.alerts.remove(at: i)
+            existing.date = s.date
+            existing.body = body
+            existing.screen = screen.rawValue
+            existing.critical = existing.critical || critical
+            s.alerts.insert(existing, at: 0)
+        } else {
+            s.alerts.insert(GameAlert(date: s.date, kind: kind.rawValue, title: title, body: body, screen: screen.rawValue,
+                                      critical: critical, celebrate: celebrate), at: 0)
+            if s.alerts.count > 40 { s.alerts.removeLast(s.alerts.count - 40) }
+        }
         if s.alertKeys.count > 400 {
             let cutoff = GameCalendar.addDays(s.date, -365)
             s.alertKeys = s.alertKeys.filter { $0.value > cutoff }
@@ -122,28 +132,36 @@ enum Alerts {
     static func daily(_ s: inout GameState) {
         let today = s.date
         // Money
-        if s.cash < 0 && s.daysNegativeCash == 1 {
-            raise(&s, .cashNegative, title: "You're out of cash",
-                  body: s.isPublicProgram ? "In 14 days the oversight committee covers it with an emergency appropriation (oversight −15 and probation; a second within a year ends the programme). Cut costs, deliver a mission or ask for funding first."
-                                          : "Raise money, borrow, sell hardware or cut costs. Bankruptcy in 60 days if cash stays negative.",
+        if s.cash < 0 && s.daysNegativeCash >= 1 {
+            raise(&s, .cashNegative, title: s.isPublicProgram ? "You're out of reserves" : "You're out of cash",
+                  body: s.isPublicProgram ? "In \(max(0, 14 - s.daysNegativeCash)) days the oversight committee covers it with an emergency appropriation (oversight −15 and probation; a second within a year ends the programme). Cut costs, deliver a mission or ask for funding first."
+                                          : "Raise money, borrow, sell hardware or cut costs. Bankruptcy in \(max(0, 60 - s.daysNegativeCash)) days if cash stays negative.",
+                  screen: s.isPublicProgram ? .publicFunding : .funding, critical: true, cooldown: 20)
+        }
+        if s.cash < 0 && s.isPublicProgram && s.daysNegativeCash >= 7 {
+            raise(&s, .bankruptcySoon, key: "pub7", title: "7 days to emergency appropriation",
+                  body: "Reserves have been negative for a week. Cut costs, deliver a mission or request committee funding before probation hits.",
+                  screen: .publicFunding, critical: true, cooldown: 10)
+        }
+        if s.cash < 0 && s.daysNegativeCash >= 30 && !s.isPublicProgram {
+            let left = max(0, 60 - s.daysNegativeCash)
+            raise(&s, .bankruptcySoon, key: "bankrupt", title: "\(left) day\(left == 1 ? "" : "s") to bankruptcy", body: "Cash has been negative for \(s.daysNegativeCash) days. Creditors take everything at day 60.",
                   screen: .funding, critical: true, cooldown: 20)
         }
-        if s.cash < 0 && s.daysNegativeCash == 30 && !s.isPublicProgram {
-            raise(&s, .bankruptcySoon, title: "30 days to bankruptcy", body: "Cash has been negative for a month. Creditors take everything in 30 days.",
-                  screen: .funding, critical: true, cooldown: 20)
-        }
-        for o in s.raiseOffers where GameCalendar.daysBetween(today, o.expires) == 3 {
-            raise(&s, .offerExpiring, key: o.id.uuidString, title: "A term sheet expires in 3 days", body: "\(o.investor) offers \(Fmt.money(o.amount)) at \(Fmt.money(o.preMoney)) pre-money.",
-                  screen: .funding, cooldown: 30)
+        for o in s.raiseOffers where (1...3).contains(GameCalendar.daysBetween(today, o.expires)) {
+            let left = GameCalendar.daysBetween(today, o.expires)
+            raise(&s, .offerExpiring, key: o.id.uuidString, title: "A term sheet expires in \(left) day\(left == 1 ? "" : "s")", body: "\(o.investor) offers \(Fmt.money(o.amount)) at \(Fmt.money(o.preMoney)) pre-money.",
+                  screen: .funding, critical: true, cooldown: 30)
         }
         // Reserved capacity that ends soon (shortage rebalancing will pull chips from your models and runs).
         // 3.8: two weeks' notice, naming what runs on those chips.
         for r in s.rentals where r.end.map({ (1...14).contains(GameCalendar.daysBetween(today, $0)) }) ?? false {
+            let days = GameCalendar.daysBetween(today, r.end ?? today)
             let name = HardwareCatalog.get(r.accelID)?.name ?? r.accelID
             let users = chipUsers(s, r.accelID)
             let pool = Economy.pool(s, r.accelID)
             let short = (pool?.allocated ?? 0) > (pool?.total ?? 0) - r.count
-            raise(&s, .rentalExpiring, key: r.id.uuidString, title: "\(Fmt.int(r.count))× \(name) reservation ends in \(GameCalendar.daysBetween(today, r.end ?? today)) days",
+            raise(&s, .rentalExpiring, key: r.id.uuidString, title: "\(Fmt.int(r.count))× \(name) reservation ends in \(days) day\(days == 1 ? "" : "s")",
                   body: short && s.ops.autoRenew ? "Those chips are in use (\(users.isEmpty ? "your work runs on them" : users)), so the renewals delegate renews it just before it ends at that day's rate."
                       : short ? "When it ends those chips leave your fleet and \(users.isEmpty ? "what runs on them" : users) get cut back. Renew it on the Compute page, turn on the renewals delegate or buy hardware."
                               : "You have enough other \(name) to cover it, so nothing is cut back. Renew it only if you need the extra chips.",
@@ -152,7 +170,8 @@ enum Alerts {
         // 3.8: decisions with real money in them that are about to resolve on their own.
         for d in s.decisions where !isUrgent(d) && moneyKinds.contains(d.kind) && d.amount >= max(5e6, max(0, s.cash) * 0.002) {
             guard let dl = d.deadline, (1...3).contains(GameCalendar.daysBetween(today, dl)), !d.options.isEmpty else { continue }
-            raise(&s, .offerExpiring, key: "inbox|\(d.id.uuidString)", title: "Expires in \(GameCalendar.daysBetween(today, dl)) days: \(d.title)",
+            let left = GameCalendar.daysBetween(today, dl)
+            raise(&s, .offerExpiring, key: "inbox|\(d.id.uuidString)", title: "Expires in \(left) day\(left == 1 ? "" : "s"): \(d.title)",
                   body: "About \(Fmt.money(d.amount)) is at stake. If you don't answer it resolves as \"\(d.options[inboxDefault(d, s)].label)\". Open the inbox on the Dashboard.",
                   screen: .dashboard, critical: true, cooldown: 365)
         }
@@ -167,10 +186,12 @@ enum Alerts {
                   screen: .datacenters, critical: rent > rev * 0.5, cooldown: 365)
         }
         runway(&s)
-        // Bills you haven't taken a side on
-        for b in s.bills where b.stance == 0 && GameCalendar.daysBetween(today, b.vote) == 14 {
+        // Bills you haven't taken a side on (1–14 day window so newly introduced bills never miss their warning).
+        for b in s.bills where b.stance == 0 && (1...14).contains(GameCalendar.daysBetween(today, b.vote)) {
+            let days = GameCalendar.daysBetween(today, b.vote)
+            let when = days == 14 ? "in two weeks" : "in \(days) day\(days == 1 ? "" : "s")"
             let title = PolicyCatalog.byID[b.id]?.title ?? b.id
-            raise(&s, .billVote, key: b.id, title: "Vote on the \(title) in two weeks", body: "You haven't picked a side. Back it, oppose it or stay out on the Security & Policy page.",
+            raise(&s, .billVote, key: b.id, title: "Vote on the \(title) \(when)", body: "You haven't picked a side. Back it, oppose it or stay out on the Security & Policy page.",
                   screen: .security, cooldown: 60)
         }
         // Enterprise SLAs: one alert for every contract in trouble (they usually share a model, so they breach together).
@@ -208,8 +229,11 @@ enum Alerts {
                   screen: .models, cooldown: 30)
         }
         if let sw = s.swarms.filter({ !$0.paused && $0.alignmentMeasured < 40 }).min(by: { $0.alignmentMeasured < $1.alignmentMeasured }) {
-            raise(&s, .swarmAlignment, key: sw.id.uuidString, title: "\(sw.name) alignment at \(Int(sw.alignmentMeasured))",
-                  body: "Collusion and escapes get likely below 30. Raise oversight, audit or purge.", screen: .swarms, critical: sw.alignmentMeasured < 25, cooldown: 30)
+            let crit = sw.alignmentMeasured < 25
+            raise(&s, .swarmAlignment, key: crit ? "crit|\(sw.id.uuidString)" : sw.id.uuidString,
+                  title: "\(sw.name) alignment at \(Int(sw.alignmentMeasured))",
+                  body: "Collusion and escapes get likely below 30. Raise oversight, audit or purge.",
+                  screen: .swarms, critical: crit, cooldown: 30, pauseCooldown: 30)
         }
     }
 
@@ -264,9 +288,16 @@ enum Alerts {
         let tranche = Treasury.trancheRentDue(s)
         if tranche > 0 { lines.append(("lease tranches due soon", tranche)) }
         let top = lines.sorted { $0.1 > $1.1 }.prefix(3).filter { $0.1 > 0 }.map { "\($0.0) \(Fmt.money($0.1))/mo" }.joined(separator: ", ")
-        raise(&s, .bankruptcySoon, key: "runway", title: "About \(Int(days)) days of cash left",
-              body: "You lose about \(Fmt.money(burn)) a month net and hold \(Fmt.money(s.cash)). Biggest costs: \(top). Raise money, cut costs or defer lease tranches.",
-              screen: .funding, critical: true, cooldown: 30, pauseCooldown: 30)
+        let costLine = top.isEmpty ? "" : " Biggest costs: \(top)."
+        if s.isPublicProgram {
+            raise(&s, .bankruptcySoon, key: "runway", title: "About \(Int(days)) days of reserves left",
+                  body: "You spend about \(Fmt.money(burn)) a month net and hold \(Fmt.money(s.cash)).\(costLine) Request committee funding, deliver a mission or cut costs.",
+                  screen: .publicFunding, critical: true, cooldown: 30, pauseCooldown: 30)
+        } else {
+            raise(&s, .bankruptcySoon, key: "runway", title: "About \(Int(days)) days of cash left",
+                  body: "You lose about \(Fmt.money(burn)) a month net and hold \(Fmt.money(s.cash)).\(costLine) Raise money, cut costs or defer lease tranches.",
+                  screen: .funding, critical: true, cooldown: 30, pauseCooldown: 30)
+        }
     }
 
     // MARK: Decision inbox

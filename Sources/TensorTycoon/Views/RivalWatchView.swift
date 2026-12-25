@@ -19,13 +19,14 @@ struct RivalWatchTab: View {
         LazyVStack(alignment: .leading, spacing: 18) {
             WatchHero(rows: rows, mine: mine)
             KPIRow {
-                StatTile(title: "In pre-training", value: "\(pretrainingCount) of \(rows.count) labs",
+                StatTile(title: "In pre-training", value: "\(Fmt.int(pretrainingCount)) of \(Fmt.plural(rows.count, "lab"))",
                          detail: "Burning compute right now", symbol: "flame.fill", tint: .orange)
                 StatTile(title: "Next launch", value: rows.first?.project.name ?? "—",
                          detail: rows.first.map { "\($0.lab) · \(RivalIntel.windowText($0.outlook))" } ?? "Nothing rumoured",
                          symbol: "calendar.badge.clock", tint: .indigo)
-                StatTile(title: "Threats", value: "\(threatCount)",
-                         detail: "Forecast above your best model", symbol: "exclamationmark.triangle.fill", tint: .red)
+                StatTile(title: "Threats", value: Fmt.int(threatCount),
+                         detail: threatCount == 1 ? "Run forecast above your best model" : "Runs forecast above your best model",
+                         symbol: "exclamationmark.triangle.fill", tint: .red)
                 StatTile(title: "Intel quality", value: Fmt.pct(q, decimals: 0), detail: RivalIntel.qualityLabel(q),
                          symbol: "binoculars.fill", tint: .teal)
             }
@@ -161,13 +162,20 @@ private struct ReleaseRadarCard: View {
                 RadarLane(label: r.lab, sublabel: "\(r.project.name) · \(r.outlook.phase.rawValue)", color: Theme.competitorColor(r.color),
                           spans: spans(r, frac: frac), markers: markers(r, start: start, frac: frac), today: today)
             }
-            HStack(spacing: 14) {
-                Legend(text: "Pre-training", style: .pretrain)
-                Legend(text: "Post-training", style: .posttrain)
-                Legend(text: "Rumoured launch window", style: .window)
-                Legend(text: "No intel on the run", style: .unknown)
-                Label("Shipped", systemImage: "checkmark.seal.fill").font(.caption2).foregroundStyle(.secondary)
-                Label("Today", systemImage: "line.diagonal").font(.caption2).foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Legend(text: "Pre-training", style: .pretrain, help: "Known pre-training run burning compute")
+                    Legend(text: "Post-training", style: .posttrain, help: "RL, alignment and safety testing before release")
+                    Legend(text: "Launch window", style: .window, help: "Rumoured launch date range (narrows as release approaches)")
+                    Legend(text: "No intel", style: .unknown, help: "Training is under way, but start date and cluster are unknown")
+                    Legend(text: "Your run", style: .yours, color: Theme.logoColor(s.logoColor), help: "Your active full training run")
+                }
+                HStack(spacing: 8) {
+                    RadarMarkerLegend(symbol: "circle.fill", text: "Likeliest date", color: .secondary, help: "Center of the rumoured launch window")
+                    RadarMarkerLegend(symbol: "checkmark.seal.fill", text: "Shipped", color: .secondary, help: "Model released within the last month")
+                    RadarMarkerLegend(symbol: "shippingbox.fill", text: "Ready to ship", color: Theme.logoColor(s.logoColor), help: "A finished model waiting on your launch decision")
+                    RadarMarkerLegend(symbol: "line.diagonal", text: "Today", color: .red, help: "Current game date marker")
+                }
             }
         }
     }
@@ -264,6 +272,7 @@ private struct RadarAxis: View {
                 }
             }
             .frame(height: 14)
+            .accessibilityHidden(true)
         }
     }
 }
@@ -277,7 +286,8 @@ private struct RadarLane: View {
     let today: Double
 
     var body: some View {
-        let helpText = (spans.map(\.help) + markers.map(\.help)).joined(separator: "\n")
+        let details = spans.map(\.help) + markers.map(\.help)
+        let helpText = details.isEmpty ? "No active run in this 12-month window" : details.joined(separator: "\n")
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(label).font(.caption.weight(.semibold)).lineLimit(1)
@@ -328,6 +338,8 @@ private struct RadarLane: View {
             .frame(height: 26)
             .help(helpText)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label), \(sublabel). \(helpText.replacingOccurrences(of: "\n", with: ". "))")
     }
 }
 
@@ -356,12 +368,42 @@ private struct SpanShape: View {
 private struct Legend: View {
     let text: String
     let style: LaneSpan.Style
+    var color: Color = .indigo
+    var help: String = ""
 
     var body: some View {
         HStack(spacing: 5) {
-            SpanShape(style: style, color: .indigo).frame(width: 22, height: style == .window ? 12 : 8)
-            Text(text).font(.caption2).foregroundStyle(.secondary)
+            SpanShape(style: style, color: color).frame(width: 20, height: style == .window ? 11 : 7)
+                .accessibilityHidden(true)
+            Text(text).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Theme.insetFill, in: .capsule)
+        .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.5))
+        .help(help)
+    }
+}
+
+private struct RadarMarkerLegend: View {
+    let symbol: String
+    let text: String
+    let color: Color
+    let help: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(color)
+                .accessibilityHidden(true)
+            Text(text).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(color.opacity(0.08), in: .capsule)
+        .overlay(Capsule().strokeBorder(color.opacity(0.18), lineWidth: 0.5))
+        .help(help)
     }
 }
 
@@ -381,13 +423,15 @@ private struct StrategyBoardCard: View {
             CardHeader("What the labs are playing at", symbol: "brain.head.profile",
                        subtitle: "Every few months each lab reads its position — gap to the leader, share, cash, your lead — and picks a strategy")
             if labs.isEmpty {
-                Text("Strategies start once there's a market to fight over (late 2022).").font(.callout).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "brain.head.profile", title: "No strategies yet",
+                               message: "Strategies start once there's a market to fight over (late 2022).", compact: true)
             }
             ForEach(labs) { c in
                 let play = RivalStrategy.play(c)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Circle().fill(Theme.competitorColor(c.def.color)).frame(width: 9, height: 9)
+                            .accessibilityHidden(true)
                         Button(c.def.name) { open(c.id) }
                             .buttonStyle(.plain)
                             .font(.callout.weight(.semibold))
@@ -396,12 +440,14 @@ private struct StrategyBoardCard: View {
                         if let play {
                             Label(play.title, systemImage: play.symbol)
                                 .font(.callout.weight(.semibold))
-                                .foregroundStyle(play.threat >= 2 ? .red : (play.threat == 1 ? .orange : .secondary))
+                                .foregroundStyle(play.threat >= 2 ? Color.red : (play.threat == 1 ? Color.orange : Color.secondary))
                         }
                         Spacer()
                         if let since = c.playSince { Text("since \(since.gameMonth)").font(.caption).foregroundStyle(.tertiary) }
                         Button(expanded == c.id ? "Hide history" : "History") { expanded = expanded == c.id ? nil : c.id }
                             .buttonStyle(.borderless).font(.caption)
+                            .help(expanded == c.id ? "Hide past strategy shifts" : "Show past strategy shifts")
+                            .accessibilityLabel(expanded == c.id ? "Hide \(c.def.name) strategy history" : "Show \(c.def.name) strategy history")
                     }
                     Text("\(c.playReason)\(play.map { " \($0.effect)" } ?? "")").font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -436,12 +482,14 @@ private struct ForecastChartCard: View {
             CardHeader(title: "Who leads when", symbol: "chart.dots.scatter",
                        subtitle: "Forecast Intelligence Index of each lab's next model at its likeliest launch date (80% band), against your models") { HelpButton(term: .forecastBand) }
             if shown.isEmpty && next == nil {
-                Text("Nothing rumoured for the next 12 months.").font(.callout).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "chart.dots.scatter", title: "Quiet horizon",
+                               message: "Nothing rumoured to launch in the next 12 months.", compact: true)
                     .frame(maxWidth: .infinity, minHeight: 200)
             } else {
                 RivalForecastScatterChart(shown: shown, mine: mine, next: next, today: today, horizon: horizon)
                     .equatable()
                     .frame(height: 270)
+                    .accessibilityLabel("Capability forecast scatter chart showing \(Fmt.plural(shown.count, "rival launch")) over the next 12 months")
             }
         }
     }
@@ -523,6 +571,8 @@ private struct IntelDeskCard: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .accessibilityLabel("Monthly intel budget")
+            .help("Monthly spend on analysts, supply-chain checks and leaks")
             HStack {
                 Text("Intel quality").font(.caption).foregroundStyle(.secondary)
                 Spacer()
@@ -534,10 +584,12 @@ private struct IntelDeskCard: View {
             SpecRow(label: "Your model as analyst", value: "+\(Fmt.pct(RivalIntel.osint(s), decimals: 0))")
             if !s.acquiredLabs.isEmpty {
                 SpecRow(label: "Staff from acquired labs", value: "+\(Fmt.pct(min(0.08, Double(s.acquiredLabs.count) * 0.03), decimals: 0))")
+                    .help("Insider knowledge from acquired teams (+3% per lab, capped at +8%).")
             }
             Divider()
-            SpecRow(label: "Launch dates, 60 days out", value: "± \(Int(RivalIntel.windowDays60(s).rounded())) days")
-            SpecRow(label: "Capability forecasts now", value: rows.isEmpty ? "—" : "± \(Fmt.trim(band, 1)) index points")
+            SpecRow(label: "Launch dates, 60 days out", value: "± \(Fmt.plural(Int(RivalIntel.windowDays60(s).rounded()), "day"))")
+            let bandStr = Fmt.trim(band, 1)
+            SpecRow(label: "Capability forecasts now", value: rows.isEmpty ? "—" : "± \(bandStr) index \(bandStr == "1" ? "point" : "points")")
             Text("Better intel brings leaked evals, earlier word of new training runs (cluster, compute, site) and fewer false rumours. A smarter model of yours reads the signals better too.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -574,10 +626,21 @@ private struct RivalRunCard: View {
             }
             HStack(spacing: 6) {
                 Pill(text: o.phase.rawValue, color: color, symbol: o.phase.symbol)
+                    .help("Estimated phase of the run")
                 Pill(text: row.threat.rawValue, color: RivalWatchView.threatColor(row.threat), symbol: RivalWatchView.threatSymbol(row.threat))
-                if p.delays > 0 { Pill(text: p.delays == 1 ? "Delayed" : "Delayed ×\(p.delays)", color: .orange, symbol: "clock.badge.exclamationmark") }
-                if p.rushed { Pill(text: "Rushed", color: .red, symbol: "hare.fill") }
-                if p.evalLeak != nil { Pill(text: "Evals leaked", color: .purple, symbol: "doc.text.magnifyingglass") }
+                    .help("Forecast relative to your best released model")
+                if p.delays > 0 {
+                    Pill(text: p.delays == 1 ? "Delayed" : "Delayed ×\(p.delays)", color: .orange, symbol: "clock.badge.exclamationmark")
+                        .help("Rumoured schedule slips on this run (\(Fmt.plural(p.delays, "delay")))")
+                }
+                if p.rushed {
+                    Pill(text: "Rushed", color: .red, symbol: "hare.fill")
+                        .help("Rival accelerated this release under code-red pressure")
+                }
+                if p.evalLeak != nil {
+                    Pill(text: "Evals leaked", color: .purple, symbol: "doc.text.magnifyingglass")
+                        .help("Internal evaluation results leaked, narrowing the capability band")
+                }
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -599,7 +662,7 @@ private struct RivalRunCard: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Label("Strategy: \(play.title)", systemImage: play.symbol)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(play.threat >= 2 ? .red : (play.threat == 1 ? .orange : .secondary))
+                        .foregroundStyle(play.threat >= 2 ? Color.red : (play.threat == 1 ? Color.orange : Color.secondary))
                     Text(row.playReason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(8)
@@ -615,6 +678,7 @@ private struct RivalRunCard: View {
                 Button("\(row.lab) profile") { open(row.id) }
                     .buttonStyle(.link)
                     .font(.caption)
+                    .help("Open \(row.lab)'s full profile")
             }
         }
     }
@@ -642,7 +706,12 @@ private struct RumorFeedCard: View {
         let s = state
         let labs = s.competitors.filter { RivalIntel.isActive($0, s) }
         let compsByID = Dictionary(uniqueKeysWithValues: s.competitors.map { ($0.id, $0) })
-        let items = Array(s.rumors.filter { lab == "all" || $0.labID == lab }.prefix(40))
+        let filtered = s.rumors.filter { lab == "all" || $0.labID == lab }
+        let items = Array(filtered.prefix(40))
+        let exposedCount = items.filter { r in
+            let c = compsByID[r.labID]
+            return r.wrong && ((c?.releaseCount ?? 0) > r.count || GameCalendar.daysBetween(r.date, s.date) > 60)
+        }.count
         let lastID = items.last?.id
         Card {
             CardHeader(title: "Rumour mill", symbol: "antenna.radiowaves.left.and.right",
@@ -653,13 +722,31 @@ private struct RumorFeedCard: View {
                 }
                 .labelsHidden()
                 .frame(width: 190)
+                .accessibilityLabel("Filter rumours by lab")
+                .help("Filter the rumour mill to one rival lab")
+            }
+            HStack(spacing: 6) {
+                if !items.isEmpty {
+                    Pill(text: filtered.count > items.count ? "Latest \(items.count) of \(Fmt.int(filtered.count))" : Fmt.plural(items.count, "rumour"), color: .secondary)
+                }
+                if exposedCount > 0 {
+                    Pill(text: "\(Fmt.int(exposedCount)) false", color: .red, symbol: "xmark")
+                        .help("Rumours exposed as false after launch or 60+ days uncorroborated")
+                }
+                Spacer(minLength: 4)
+                Pill(text: "Confirmed", color: .green).help("Verified by multiple sources or filings")
+                Pill(text: "Credible", color: .blue).help("Plausible supply-chain or insider report")
+                Pill(text: "Speculative", color: .orange).help("Single-source whisper — treat with caution")
             }
             if items.isEmpty {
-                Text("No rumours yet. They start once a lab begins its next run.").font(.callout).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "antenna.radiowaves.left.and.right",
+                               title: lab == "all" ? "No rumours yet" : "No rumours for this lab",
+                               message: lab == "all" ? "Leaks, supply-chain notes and analyst calls start once a lab begins its next run." : "Try another lab or switch back to All labs.",
+                               compact: true)
             }
             LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
                 ForEach(items) { r in
-                    RumorRow(rumor: r, comp: compsByID[r.labID], today: s.date)
+                    RumorRow(rumor: r, comp: compsByID[r.labID], today: s.date, showLab: lab == "all")
                     if r.id != lastID { Divider() }
                 }
             }
@@ -671,6 +758,7 @@ private struct RumorRow: View {
     let rumor: RivalRumor
     let comp: CompetitorState?
     let today: Date
+    var showLab = true
 
     var body: some View {
         let r = rumor
@@ -679,20 +767,30 @@ private struct RumorRow: View {
         let exposed = r.wrong && ((comp?.releaseCount ?? 0) > r.count || GameCalendar.daysBetween(r.date, today) > 60)
         HStack(alignment: .top, spacing: 10) {
             Circle().fill(color).frame(width: 8, height: 8).padding(.top, 5)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(r.title).font(.callout.weight(.semibold))
-                    Spacer()
-                    Text(r.date.gameShort).font(.caption2).foregroundStyle(.tertiary)
+                    Spacer(minLength: 4)
+                    Text(r.date.gameShort).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
                 }
                 Text(r.body).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
+                    if showLab, let comp {
+                        Pill(text: Cast.short(comp.id), color: color)
+                            .help(comp.def.name)
+                    }
                     Pill(text: r.reliability.rawValue, color: reliabilityColor(r.reliability))
-                    if exposed { Pill(text: "Turned out false", color: .red, symbol: "xmark") }
+                        .help(reliabilityHelp(r.reliability))
+                    if exposed {
+                        Pill(text: "Turned out false", color: .red, symbol: "xmark")
+                            .help("Contradicted by what shipped, or uncorroborated after 60 days.")
+                    }
                 }
             }
         }
         .opacity(exposed ? 0.6 : 1)
+        .accessibilityElement(children: .combine)
     }
 
     private func reliabilityColor(_ r: RivalRumor.Reliability) -> Color {
@@ -700,6 +798,14 @@ private struct RumorRow: View {
         case .confirmed: .green
         case .credible: .blue
         case .speculative: .orange
+        }
+    }
+
+    private func reliabilityHelp(_ r: RivalRumor.Reliability) -> String {
+        switch r {
+        case .confirmed: "Verified by multiple sources or filings"
+        case .credible: "Plausible supply-chain or insider report"
+        case .speculative: "Single-source whisper — treat with caution"
         }
     }
 }
@@ -725,23 +831,40 @@ private struct TrackRecordCard: View {
         let miss = stats.miss
         let days = stats.days
         let recent = Array(calls.prefix(10))
+        let hitRate = Double(hits) / Double(max(1, calls.count))
         Card {
-            CardHeader("Track record", symbol: "target", subtitle: "The rumour mill's call six weeks out vs what shipped")
+            CardHeader(title: "Track record", symbol: "target", subtitle: "Six-week rumour calls vs what shipped") {
+                if !calls.isEmpty {
+                    Pill(text: "\(Fmt.pct(hitRate, decimals: 0)) hit", color: hitRate >= 0.7 ? .green : (hitRate >= 0.5 ? .orange : .red))
+                        .help("Share of launches that landed inside the 80% forecast band (80% is well calibrated).")
+                }
+            }
             if calls.isEmpty {
-                Text("No launches scored yet.").font(.callout).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "target", title: "No launches scored yet",
+                               message: "Once a rival ships, the rumour mill's six-week forecast is graded against the actual launch here.",
+                               compact: true)
             } else {
-                SpecRow(label: "Inside the 80% band", value: "\(hits) of \(calls.count)")
-                SpecRow(label: "Average capability miss", value: "\(Fmt.trim(miss, 1)) points")
-                SpecRow(label: "Average date miss", value: "\(Int(days.rounded())) days")
+                VStack(alignment: .leading, spacing: 4) {
+                    SpecRow(label: "Inside the 80% band", value: "\(Fmt.int(hits)) of \(Fmt.int(calls.count))")
+                    Meter(value: hitRate, tint: hitRate >= 0.7 ? Color.green : (hitRate >= 0.5 ? Color.orange : Color.red), height: 6)
+                }
+                let missStr = Fmt.trim(miss, 1)
+                SpecRow(label: "Average capability miss", value: "\(missStr) \(missStr == "1" ? "point" : "points")")
+                SpecRow(label: "Average date miss", value: Fmt.plural(Int(days.rounded()), "day"))
                 Divider()
                 ForEach(recent) { c in
+                    let errLabel = c.dateError == 0 ? "on the day" : "\(Fmt.plural(abs(c.dateError), "day")) \(c.dateError > 0 ? "late" : "early")"
                     HStack(spacing: 8) {
                         Image(systemName: c.hit ? "checkmark.circle.fill" : "xmark.circle.fill")
-                            .foregroundStyle(c.hit ? .green : .orange)
+                            .foregroundStyle(c.hit ? Color.green : Color.orange)
+                            .accessibilityHidden(true)
                         Text(c.model).font(.caption.weight(.semibold)).lineLimit(1)
-                        Spacer()
+                        Spacer(minLength: 4)
                         Text("called \(Fmt.score(c.forecast)) · got \(Fmt.score(c.actual))").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
+                    .help("\(c.model): \(c.hit ? "inside" : "outside") the 80% band · shipped \(errLabel)")
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(c.model): \(c.hit ? "inside" : "outside") 80% band, called \(Fmt.score(c.forecast)), got \(Fmt.score(c.actual)), shipped \(errLabel)")
                 }
             }
         }
@@ -759,25 +882,37 @@ struct RivalWatchMiniCard: View {
         let rows = Array(store.derived.watch.prefix(4))
         Card {
             CardHeader(title: "Rival Watch", symbol: "binoculars.fill", subtitle: "Next launches, as the rumour mill sees them") {
-                Button("Open") { store.open(.rivalWatch) }.buttonStyle(.link)
+                Button("Open") { store.open(.rivalWatch) }
+                    .buttonStyle(.link)
+                    .help("Open Rival Watch in the Rivals hub")
             }
             if rows.isEmpty {
-                Text("No rival runs to watch yet.").font(.callout).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "binoculars", title: "No rival runs yet",
+                               message: "Upcoming launches appear once rivals begin training.", compact: true)
             }
             ForEach(rows) { r in
                 HStack(spacing: 8) {
                     Circle().fill(Theme.competitorColor(r.color)).frame(width: 8, height: 8)
-                    VStack(alignment: .leading, spacing: 0) {
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
                         Text(r.project.name).font(.callout.weight(.semibold)).lineLimit(1)
                         Text("\(r.lab) · \(r.outlook.phase.rawValue)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 0) {
+                    Spacer(minLength: 6)
+                    VStack(alignment: .trailing, spacing: 1) {
                         Text(RivalIntel.windowText(r.outlook)).font(.caption.monospacedDigit())
-                        Text("~\(Fmt.score(r.outlook.index))").font(.caption.weight(.bold).monospacedDigit())
-                            .foregroundStyle(RivalWatchView.threatColor(r.threat))
+                        HStack(spacing: 3) {
+                            Image(systemName: RivalWatchView.threatSymbol(r.threat))
+                                .font(.caption2)
+                                .accessibilityHidden(true)
+                            Text("~\(Fmt.score(r.outlook.index))").font(.caption.weight(.bold).monospacedDigit())
+                        }
+                        .foregroundStyle(RivalWatchView.threatColor(r.threat))
                     }
                 }
+                .help("\(r.lab): \(r.project.name) · \(r.threat.rawValue) · rumoured \(RivalIntel.windowText(r.outlook))")
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(r.project.name) from \(r.lab), \(r.outlook.phase.rawValue), rumoured \(RivalIntel.windowText(r.outlook)), forecast \(Fmt.score(r.outlook.index)), \(r.threat.rawValue)")
             }
         }
     }

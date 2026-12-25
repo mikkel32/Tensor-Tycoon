@@ -9,17 +9,17 @@ import Foundation
 /// The stream is only used on the main thread, where the game runs; anything built off the main thread
 /// (save summaries decoded in the background) gets an ordinary random UUID and never disturbs the stream.
 enum StableID {
-    /// SplitMix64 position of the stream; 0 = not seeded (random UUIDs).
+    /// SplitMix64 position of the stream; 0 = not seeded (random UUIDs). Main thread only.
     nonisolated(unsafe) private static var position: UInt64 = 0
     /// IDs come from the stream only while the game itself runs: simulating a day, creating or migrating a game, or
     /// carrying out the player's actions (`drawing`). Anything else built on the main thread — the previews screens
     /// compute while they draw (a distilled tier, a chip project, an organisation) — gets a random UUID, so how often
-    /// a screen redraws can't change the game.
+    /// a screen redraws can't change the game. Main thread only.
     nonisolated(unsafe) private static var drawDepth = 0
-    /// Headless harnesses: every ID is the game's.
+    /// Headless harnesses: every ID is the game's. Set on the main thread before headless runs.
     nonisolated(unsafe) static var alwaysDraw = false
 
-    /// Where the stream stands (saved with the game so a loaded game continues it).
+    /// Where the stream stands (saved with the game so a loaded game continues it). Call on the main thread.
     static var current: UInt64 { position }
 
     /// Starts the stream for a new game from its seed.
@@ -36,15 +36,17 @@ enum StableID {
 
     /// Runs `body` with IDs drawn from the stream (the game simulating or acting).
     static func drawing<T>(_ body: () throws -> T) rethrows -> T {
-        drawDepth += 1
-        defer { drawDepth -= 1 }
+        let onMain = Thread.isMainThread
+        if onMain { drawDepth += 1 }
+        defer { if onMain { drawDepth -= 1 } }
         return try body()
     }
 
     /// Runs `body` without moving the stream (what-if simulations on copies of the game).
     static func isolated<T>(_ body: () throws -> T) rethrows -> T {
-        let saved = position
-        defer { if Thread.isMainThread { position = saved } }
+        let onMain = Thread.isMainThread
+        let saved = onMain ? position : 0
+        defer { if onMain { position = saved } }
         return try body()
     }
 

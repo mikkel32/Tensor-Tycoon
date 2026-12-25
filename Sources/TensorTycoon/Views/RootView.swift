@@ -42,6 +42,9 @@ private struct ToastHost: View {
                     .padding(.bottom, 24)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .onTapGesture { store.toast = nil }
+                    .help("Click to dismiss")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("Dismisses this notification")
             }
         }
         .animation(.spring(duration: 0.35), value: store.toast)
@@ -240,50 +243,68 @@ struct Sidebar: View {
         let selection = Binding(get: { store.screen }, set: { store.open($0) })
         let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
         let hasActiveStrip = sb.activeRunName != nil || sb.activeDesignName != nil || sb.readyChipsToDeploy >= 64 || sb.inboxCount > 0
+        let visibleSections: [(name: String, items: [Screen])] = Self.searchIndex.compactMap { section in
+            let sectionMatches = !q.isEmpty && section.lowerName.contains(q)
+            let visible: [Screen] = section.items.compactMap { item in
+                guard shown(item.screen, isPublic: sb.isPublicProgram) else { return nil }
+                if q.isEmpty || sectionMatches || item.lowerTitle.contains(q) { return item.screen }
+                return nil
+            }
+            return visible.isEmpty ? nil : (section.name, visible)
+        }
         return List(selection: selection) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
                     CompanyLogo(symbol: sb.logoSymbol, color: Theme.logoColor(sb.logoColor), size: 34)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(sb.companyName).font(.headline).lineLimit(1)
-                        Text("CEO \(sb.founderName)").font(.caption).foregroundStyle(.secondary)
+                        Text("CEO \(sb.founderName)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 HStack(spacing: 5) {
-                    Image(systemName: "magnifyingglass").font(.caption2).foregroundStyle(.secondary)
+                    Image(systemName: "magnifyingglass").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
                     TextField("Filter screens…", text: $filter)
                         .textFieldStyle(.plain)
                         .font(.caption)
+                        .accessibilityLabel("Filter sidebar screens")
+                        .help("Filter screens by name or section")
                     if !filter.isEmpty {
                         Button { filter = "" } label: {
                             Image(systemName: "xmark.circle.fill").font(.caption2).foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
+                        .help("Clear filter")
                         .accessibilityLabel("Clear filter")
                     }
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
                 .background(Color.primary.opacity(0.06), in: .rect(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.hairline, lineWidth: 0.5))
                 if hasActiveStrip && q.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         if let run = sb.activeRunName {
-                            activePill(symbol: "chart.line.downtrend.xyaxis", text: "\(run) · \(sb.activeRunPct)%", tint: .purple) {
+                            SidebarActivePill(symbol: "chart.line.downtrend.xyaxis", text: "\(run) · \(sb.activeRunPct)%", tint: .purple,
+                                              help: "Open Training Runs — \(run) is \(sb.activeRunPct)% complete") {
                                 store.open(.training)
                             }
                         }
                         if let chip = sb.activeDesignName {
-                            activePill(symbol: "pencil.and.ruler.fill", text: "\(chip) · \(sb.activeDesignPhase ?? "Design")", tint: .indigo) {
+                            let phase = sb.activeDesignPhase ?? "Design"
+                            SidebarActivePill(symbol: "pencil.and.ruler.fill", text: "\(chip) · \(phase)", tint: .indigo,
+                                              help: "Open Semiconductors Design — \(chip) (\(phase))") {
                                 store.openSemiconductors(.design)
                             }
                         }
                         if sb.readyChipsToDeploy >= 64 {
-                            activePill(symbol: "shippingbox.fill", text: "\(Fmt.int(sb.readyChipsToDeploy)) chips ready", tint: .green) {
+                            SidebarActivePill(symbol: "shippingbox.fill", text: "\(Fmt.int(sb.readyChipsToDeploy)) chips ready", tint: .green,
+                                              help: "Open Semiconductors Sales — \(Fmt.int(sb.readyChipsToDeploy)) custom chips ready to deploy") {
                                 store.openSemiconductors(.sales)
                             }
                         }
                         if sb.inboxCount > 0 {
-                            activePill(symbol: "tray.full.fill", text: "\(sb.inboxCount) in inbox", tint: .blue) {
+                            SidebarActivePill(symbol: "tray.full.fill", text: "\(sb.inboxCount) in inbox", tint: .blue,
+                                              help: "Open Dashboard — \(Fmt.plural(sb.inboxCount, "offer")) waiting in your inbox") {
                                 store.open(.dashboard)
                             }
                         }
@@ -293,24 +314,30 @@ struct Sidebar: View {
             .padding(.vertical, 4)
             .selectionDisabled()
 
-            ForEach(Self.searchIndex, id: \.name) { section in
-                let sectionMatches = !q.isEmpty && section.lowerName.contains(q)
-                let visible: [Screen] = section.items.compactMap { item in
-                    guard shown(item.screen, isPublic: sb.isPublicProgram) else { return nil }
-                    if q.isEmpty || sectionMatches || item.lowerTitle.contains(q) { return item.screen }
-                    return nil
+            if visibleSections.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("No screens match \"\(filter)\".")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Clear filter") { filter = "" }
+                        .buttonStyle(.link)
+                        .font(.caption)
                 }
-                if !visible.isEmpty {
+                .padding(.vertical, 8)
+                .selectionDisabled()
+            } else {
+                ForEach(visibleSections, id: \.name) { section in
                     Section(section.name) {
-                        ForEach(visible) { screen in
+                        ForEach(section.items) { screen in
                             let count = sb.badges[screen] ?? 0
                             if screen == .publicFunding {
                                 // 3.10: the government's money tab is lit in purple.
                                 Label(screen.title, systemImage: screen.symbol)
-                                    .foregroundStyle(.purple).fontWeight(.semibold)
+                                    .foregroundStyle(Color.purple).fontWeight(.semibold)
                                     .listItemTint(.purple)
                                     .listRowBackground(RoundedRectangle(cornerRadius: 6).fill(Color.purple.opacity(0.16)).padding(.horizontal, 6))
                                     .badge(count)
+                                    .help(sidebarTooltip(screen, count: count))
                                     .tag(screen)
                             } else {
                                 Label {
@@ -320,6 +347,7 @@ struct Sidebar: View {
                                         .foregroundStyle(screen.sectionColor)
                                 }
                                 .badge(count)
+                                .help(sidebarTooltip(screen, count: count))
                                 .tag(screen)
                             }
                         }
@@ -330,19 +358,36 @@ struct Sidebar: View {
         .listStyle(.sidebar)
     }
 
-    private func activePill(symbol: String, text: String, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(tint)
-                Text(text).font(.caption2.weight(.medium)).lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(tint.opacity(0.11), in: .rect(cornerRadius: 6))
-            .contentShape(.rect(cornerRadius: 6))
+    private func sidebarShortcut(_ screen: Screen) -> String? {
+        switch screen {
+        case .dashboard: "⌥⌘1"
+        case .lab: "⌥⌘2"
+        case .training: "⌥⌘3"
+        case .models: "⌥⌘4"
+        case .research: "⌥⌘5"
+        case .strategy: "⌥⌘6"
+        case .semiconductors: "⌥⌘7"
+        case .silicon: "⌥⌘8"
+        case .finance: "⌥⌘9"
+        case .leaderboard: "⌥⌘0"
+        case .help: "⌘?"
+        default: nil
         }
-        .buttonStyle(.plain)
+    }
+
+    private func sidebarTooltip(_ screen: Screen, count: Int) -> String {
+        let base = sidebarShortcut(screen).map { "\(screen.title) (\($0))" } ?? screen.title
+        guard count > 0 else { return base }
+        switch screen {
+        case .strategy: return "\(base) — \(Fmt.plural(count, "Culture Point")) to spend"
+        case .dashboard: return "\(base) — \(Fmt.plural(count, "inbox item or unread briefing", "inbox items or unread briefings"))"
+        case .news: return "\(base) — \(Fmt.plural(count, "unread headline"))"
+        case .training: return "\(base) — \(Fmt.plural(count, "active run"))"
+        case .models: return "\(base) — \(Fmt.plural(count, "unreleased model"))"
+        case .funding: return "\(base) — \(Fmt.plural(count, "term sheet"))"
+        case .research: return "\(base) — queue empty or signature ready"
+        default: return "\(base) — \(count)"
+        }
     }
 
     private func shown(_ screen: Screen, isPublic: Bool) -> Bool {
@@ -351,6 +396,37 @@ struct Sidebar: View {
         case .funding: !isPublic
         default: true
         }
+    }
+}
+
+private struct SidebarActivePill: View {
+    let symbol: String
+    let text: String
+    let tint: Color
+    let help: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .accessibilityHidden(true)
+                Text(text).font(.caption2.weight(.medium)).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(tint.opacity(hovering ? 0.19 : 0.11), in: .rect(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(tint.opacity(hovering ? 0.42 : 0.18), lineWidth: 0.5))
+            .contentShape(.rect(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -377,8 +453,11 @@ struct GameToolbar: ToolbarContent {
                 .controlSize(.small)
                 Image(systemName: "calendar")
                     .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 Text(tb.dateText)
                     .font(.headline.monospacedDigit())
+                    .lineLimit(1)
+                    .help("Current in-game date")
             }
             .padding(.horizontal, 8)
         }
@@ -393,7 +472,8 @@ struct GameToolbar: ToolbarContent {
                         .frame(width: 26)
                 }
                 .help(i == 0 ? "Pause (⇧⌘P)" : "\(GameStore.speeds[i].label): \(Fmt.trim(GameStore.speeds[i].daysPerSecond, 1)) days per second (⌘\(i))")
-                .foregroundStyle(store.speed == i ? Color.accentColor : .secondary)
+                .foregroundStyle(store.speed == i ? Color.accentColor : Color.secondary)
+                .accessibilityValue(store.speed == i ? "Selected" : "")
             }
             Button { store.step() } label: { Label("Advance one day", systemImage: "forward.frame.fill").labelStyle(.iconOnly) }
                 .help("Advance one day (⌘→)")
@@ -407,10 +487,12 @@ struct GameToolbar: ToolbarContent {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(Color.orange.opacity(0.15), in: .capsule)
-                        .foregroundStyle(.orange)
+                        .overlay(Capsule().strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.5))
+                        .foregroundStyle(Color.orange)
                 }
                 .buttonStyle(.plain)
                 .help("The game paused itself: \(reason). Click to resume.")
+                .accessibilityLabel("Paused: \(reason). Click to resume.")
             }
         }
         if updater.updateAvailable {
@@ -424,33 +506,38 @@ struct GameToolbar: ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
             HStack(spacing: 12) {
                 Button { store.open(.leaderboard) } label: {
-                    ToolbarStat(label: "Rank", value: tb.rankText, tint: tb.rankText == "#1" ? .orange : .primary)
+                    ToolbarStat(label: "Rank", value: tb.rankText, tint: tb.rankText == "#1" ? Color.orange : Color.primary)
                 }
                 .buttonStyle(.plain)
-                .help("Open Leaderboard")
+                .help("Open Leaderboard (⌥⌘0)")
+                .accessibilityLabel("Rank \(tb.rankText)")
                 Button { store.open(.finance) } label: {
-                    ToolbarStat(label: "Cash", value: tb.cashText, tint: tb.cashNegative ? .red : .primary,
+                    ToolbarStat(label: "Cash", value: tb.cashText, tint: tb.cashNegative ? Color.red : Color.primary,
                                 sub: tb.netFlowText, subTint: tb.netFlowPositive ? Theme.good : Theme.warning)
                 }
                 .buttonStyle(.plain)
-                .help("Open Finance")
+                .help("Open Finance (⌥⌘9)")
+                .accessibilityLabel("Cash \(tb.cashText)\(tb.netFlowText.map { ", \($0)" } ?? "")")
                 if let credits = tb.creditsText {
                     Button { store.open(.partners) } label: {
-                        ToolbarStat(label: "Credits", value: credits, tint: .teal)
+                        ToolbarStat(label: "Credits", value: credits, tint: Color.teal)
                     }
                     .buttonStyle(.plain)
                     .help("Open Compute Partners")
+                    .accessibilityLabel("Cloud credits \(credits)")
                 }
                 Button { store.open(.market) } label: {
-                    ToolbarStat(label: "Run-rate", value: tb.runRateText, tint: .primary)
+                    ToolbarStat(label: "Run-rate", value: tb.runRateText, tint: Color.primary)
                 }
                 .buttonStyle(.plain)
                 .help("Open Market & Products")
+                .accessibilityLabel("Revenue run-rate \(tb.runRateText)")
                 Button { store.open(tb.isPublicProgram ? .publicFunding : .funding) } label: {
-                    ToolbarStat(label: "Valuation", value: tb.valuationText, tint: .primary)
+                    ToolbarStat(label: "Valuation", value: tb.valuationText, tint: Color.primary)
                 }
                 .buttonStyle(.plain)
                 .help(tb.isPublicProgram ? "Open Funding & Commissions" : "Open Funding & Equity")
+                .accessibilityLabel("Valuation \(tb.valuationText)")
             }
             .padding(.horizontal, 8)
         }
@@ -481,9 +568,9 @@ struct ToolbarStat: View {
                 if let sub {
                     Text(sub).font(.system(size: 8.5, weight: .semibold).monospacedDigit()).foregroundStyle(subTint)
                 }
-                Text(label).font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).textCase(.uppercase)
+                Text(label).font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).textCase(.uppercase).lineLimit(1)
             }
-            Text(value).font(.callout.weight(.semibold).monospacedDigit()).foregroundStyle(tint)
+            Text(value).font(.callout.weight(.semibold).monospacedDigit()).foregroundStyle(tint).lineLimit(1)
         }
         .contentShape(.rect)
     }
@@ -509,7 +596,8 @@ struct DecisionSheet: View {
             }
             VStack(alignment: .leading, spacing: 14) {
                 if inbox {
-                    Label("From your inbox\(left.map { " · \(max(0, $0)) day\($0 == 1 ? "" : "s") left" } ?? "")", systemImage: "tray.full.fill")
+                    let leftText = left.map { $0 <= 0 ? " · today is the last day" : " · \(Fmt.plural($0, "day")) left" } ?? ""
+                    Label("From your inbox\(leftText)", systemImage: "tray.full.fill")
                         .font(.caption.weight(.semibold)).foregroundStyle(.blue)
                 } else {
                     Label("Decision required", systemImage: "exclamationmark.bubble.fill")
@@ -556,6 +644,7 @@ struct DecisionSheet: View {
                     if inbox {
                         Button("Decide later") { store.openDecisionID = nil }
                             .keyboardShortcut(.cancelAction)
+                            .help("Keep in your inbox and decide later (Esc)")
                     }
                 }
             }
@@ -604,7 +693,7 @@ struct GameOverSheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(s.gameOver ?? "").font(.title3)
                 Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 6) {
-                    GridRow { Text("Days in business").foregroundStyle(.secondary); Text("\(GameCalendar.daysBetween(s.startDate, s.date))") }
+                    GridRow { Text("Days in business").foregroundStyle(.secondary); Text(Fmt.int(GameCalendar.daysBetween(s.startDate, s.date))).monospacedDigit() }
                     GridRow { Text("Lifetime revenue").foregroundStyle(.secondary); Text(Fmt.money(s.lifetimeRevenue)) }
                     GridRow { Text("Best model").foregroundStyle(.secondary); Text(s.bestModel.map { "\($0.name) (index \(Fmt.score($0.index)))" } ?? "—") }
                     GridRow { Text("Compute used").foregroundStyle(.secondary); Text("\(Fmt.flops(s.lifetimeFLOPs)) FLOPs") }
@@ -615,7 +704,7 @@ struct GameOverSheet: View {
                     if s.founderCash > 0 {
                         GridRow { Text("Cashed out before").foregroundStyle(.secondary); Text(Fmt.money(s.founderCash)) }
                     }
-                    GridRow { Text("Legacy score").foregroundStyle(.secondary); Text("\(Victory.legacyScore(s))").bold() }
+                    GridRow { Text("Legacy score").foregroundStyle(.secondary); Text(Fmt.int(Victory.legacyScore(s))).bold().monospacedDigit() }
                     if !s.victories.isEmpty {
                         GridRow { Text("Victories").foregroundStyle(.secondary); Text(s.victories.compactMap { VictoryPath(rawValue: $0)?.title }.sorted().joined(separator: ", ")) }
                     }
@@ -627,6 +716,7 @@ struct GameOverSheet: View {
                 HStack {
                     Button("Main Menu") { store.quitToMenu() }
                         .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
                     Spacer()
                 }
                 .padding(.top, 8)

@@ -68,12 +68,14 @@ struct ComputeView: View {
                                     store.mobilizeFleet(recallLeased: true, freeResearch: false)
                                 }
                                 .controlSize(.small)
+                                .help("Recall every leased-out chip back to your idle pool.")
                             }
                             if totalResearch > 0 {
                                 Button("Free research chips (\(Fmt.int(totalResearch)))") {
                                     store.mobilizeFleet(recallLeased: false, freeResearch: true)
                                 }
                                 .controlSize(.small)
+                                .help("Return chips assigned to research back to your idle pool.")
                             }
                         }
                     }
@@ -86,6 +88,7 @@ struct ComputeView: View {
                             }
                             .controlSize(.small)
                             .buttonStyle(.bordered)
+                            .help("Order or rent more \(p.accel.name) chips in the Hardware Store.")
                         }
                     }
                     LazyVGrid(columns: Theme.columns(min: 130, spacing: 10), alignment: .leading, spacing: 4) {
@@ -105,33 +108,37 @@ struct ComputeView: View {
                 Card {
                     CardHeader("Cloud rentals", symbol: "cloud")
                     if s.rentals.isEmpty { NextStep("Nothing rented. Rent cloud chips by the hour, or reserve them for a year or three at a discount.", action: "Hardware Store", screen: .hardware) }
-                    ForEach(s.rentals) { r in RentalRow(rental: r, state: s) }
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(s.rentals) { r in RentalRow(rental: r, state: s) }
+                    }
                 }
                 Card {
                     CardHeader("Owned hardware", symbol: "shippingbox")
                     if s.owned.isEmpty && s.orders.isEmpty { NextStep("You don't own any accelerators. Bought chips need a site with power; renting is the quick start.", action: "Hardware Store", screen: .hardware) }
-                    ForEach(s.orders) { o in
-                        if let a = HardwareCatalog.get(o.accelID) {
-                            HStack {
-                                Image(systemName: "shippingbox.and.arrow.backward").foregroundStyle(.orange).frame(width: 44)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("\(Fmt.int(o.count))× \(a.name)").font(.callout.weight(.semibold))
-                                    if o.made != nil {
-                                        Text("From your fab line · \(Fmt.int(o.delivered ?? 0)) delivered so far, next chips \(AlienFab.nextShipment(o, s).gameShort), the rest by \(o.arrives.gameShort)")
-                                            .font(.caption).foregroundStyle(.orange)
-                                    } else {
-                                        Text("In transit · arrives \(o.arrives.gameShort)").font(.caption).foregroundStyle(.orange)
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(s.orders) { o in
+                            if let a = HardwareCatalog.get(o.accelID) {
+                                HStack {
+                                    Image(systemName: "shippingbox.and.arrow.backward").foregroundStyle(.orange).frame(width: 44)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("\(Fmt.int(o.count))× \(a.name)").font(.callout.weight(.semibold))
+                                        if o.made != nil {
+                                            Text("From your fab line · \(Fmt.int(o.delivered ?? 0)) delivered so far, next chips \(AlienFab.nextShipment(o, s).gameShort), the rest by \(o.arrives.gameShort)")
+                                                .font(.caption).foregroundStyle(.orange)
+                                        } else {
+                                            Text("In transit · arrives \(o.arrives.gameShort)").font(.caption).foregroundStyle(.orange)
+                                        }
                                     }
-                                }
-                                Spacer()
-                                if o.made != nil {
-                                    Button("Cancel rest…") { store.act("Order cut short") { $0.cancelOwnChipOrder(o.id) } }
-                                        .help("Ship what's already made and refund \(Fmt.money(AlienFab.toMake(o) * o.unitCost)) for the chips not made yet.")
+                                    Spacer()
+                                    if o.made != nil {
+                                        Button("Cancel rest…") { store.act("Order cut short") { $0.cancelOwnChipOrder(o.id) } }
+                                            .help("Ship what's already made and refund \(Fmt.money(AlienFab.toMake(o) * o.unitCost)) for the chips not made yet.")
+                                    }
                                 }
                             }
                         }
+                        ForEach(s.owned) { bt in OwnedRow(batch: bt, state: s) }
                     }
-                    ForEach(s.owned) { bt in OwnedRow(batch: bt, state: s) }
                 }
             }
         }
@@ -155,9 +162,9 @@ private struct PoolRow: View, Equatable {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(p.accel.name).font(.callout.weight(.semibold))
-                    Text("\(Fmt.int(p.total)) chips · \(Fmt.int(p.owned)) owned · \(Fmt.int(p.rented)) rented").font(.caption).foregroundStyle(.secondary)
+                    Text("\(Fmt.plural(p.total, "chip")) · \(Fmt.int(p.owned)) owned · \(Fmt.int(p.rented)) rented").font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Text("\(Fmt.int(p.free)) idle").font(.caption.monospacedDigit()).foregroundStyle(p.free > 0 ? .orange : .secondary)
+                    Text("\(Fmt.int(p.free)) idle").font(.caption.monospacedDigit()).foregroundStyle(p.free > 0 ? Color.orange : Color.secondary)
                 }
                 Canvas { ctx, size in
                     let parts: [(Int, Color)] = [
@@ -177,6 +184,8 @@ private struct PoolRow: View, Equatable {
                     }
                 }
                 .frame(height: 10)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(p.accel.name) allocation: \(Fmt.int(p.training)) training, \(Fmt.int(p.inference)) inference, \(Fmt.int(p.research)) research, \(Fmt.int(p.rsi)) self-improvement, \(Fmt.int(p.swarm)) agent swarms, \(Fmt.int(p.leased)) leased out, \(Fmt.int(p.free)) idle")
             }
         }
         .padding(.vertical, 2)
@@ -214,7 +223,7 @@ private struct RentalRow: View {
                 Button("Break it and pay \(Fmt.money(penalty))", role: .destructive) { store.act("Rental cancelled") { $0.cancelRental(r.id) } }
                 Button("Keep it", role: .cancel) {}
             } message: {
-                Text("\(Fmt.int(r.count)) chips reserved until \(r.end?.gameShort ?? "—"). Breaking it now costs half the rent left: \(Fmt.money(penalty)), paid at once\(penalty > state.cash ? " (you have \(Fmt.money(state.cash)))" : ""). Letting it run out costs nothing extra.")
+                Text("\(Fmt.plural(r.count, "chip")) reserved until \(r.end?.gameShort ?? "—"). Breaking it now costs half the rent left: \(Fmt.money(penalty)), paid at once\(penalty > state.cash ? " (you have \(Fmt.money(max(0, state.cash))))" : ""). Letting it run out costs nothing extra.")
             }
         }
     }
@@ -250,19 +259,21 @@ private struct OwnedRow: View {
                 }
                 Spacer()
                 Button("Sell…") { sellQty = min(max(1, sellQty), max(1, sellable)); confirming = true }
+                    .help(sellable == 0 ? "All chips of this type are currently busy. Click for details." : "Sell up to \(Fmt.plural(sellable, "idle chip")) for \(Fmt.money(unit)) each.")
             }
             .popover(isPresented: $confirming) {
                 // 3.9: only idle chips can be sold (sellHardware), so the picker stops there and says so.
                 let n = min(sellQty, sellable)
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Sell \(a.name)").font(.headline)
-                    Text(sellable >= batch.count ? "All \(Fmt.int(batch.count)) are idle and can be sold."
-                         : "\(Fmt.int(sellable)) of these \(Fmt.int(batch.count)) are idle. Busy chips can't be sold: free them up on the Compute page first.")
+                    Text(sellable >= batch.count
+                         ? (batch.count == 1 ? "This chip is idle and can be sold." : "All \(Fmt.int(batch.count)) are idle and can be sold.")
+                         : "\(Fmt.int(sellable)) of \(Fmt.plural(batch.count, "chip")) \(sellable == 1 ? "is" : "are") idle. Busy chips can't be sold: pause runs, recall leased chips, or free research chips first.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if sellable > 0 {
                         QuantityPicker(value: $sellQty, range: 1...max(1, sellable))
                         Text("You'd get \(Fmt.money(unit * Double(n)))").font(.callout)
-                        Button("Sell \(Fmt.int(n))") {
+                        Button("Sell \(Fmt.plural(n, "chip"))") {
                             store.act("Sold") { $0.sellHardware(batchID: batch.id, count: n) }
                             confirming = false
                         }

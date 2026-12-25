@@ -94,6 +94,8 @@ private struct RivalsTabBar: View {
                     Label("All labs", systemImage: "chevron.left")
                 }
                 .buttonStyle(.link)
+                .help("Return to the list of rival labs")
+                .accessibilityLabel("Back to all labs")
             }
         }
     }
@@ -154,10 +156,12 @@ struct RivalFeedRow: View {
                     .foregroundStyle(RivalsStyle.color(item.labID))
                     .frame(width: 18)
                     .padding(.top, 2)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(item.title).font(.callout.weight(.semibold)).foregroundStyle(item.tone == .neutral ? Color.primary : RivalsStyle.tone(item.tone))
-                        Spacer()
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
                         Text(item.date.gameShort).font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
                     }
                     Text(item.detail).font(.caption).foregroundStyle(.secondary).lineLimit(3)
@@ -168,6 +172,8 @@ struct RivalFeedRow: View {
         }
         .buttonStyle(.plain)
         .disabled(open == nil)
+        .help(open == nil ? item.title : "Open \(CompetitorCatalog.def(item.labID).name)'s profile")
+        .accessibilityHint(open == nil ? "" : "Opens \(CompetitorCatalog.def(item.labID).name)'s profile")
     }
 }
 
@@ -232,9 +238,9 @@ private struct FieldHero: View {
         let rivals = field.filter { !$0.isPlayer }.count
         let founded = s.customLabs.count
         let gone = s.competitors.filter { !$0.exitNote.isEmpty }.count
-        var parts = ["\(rivals) rival lab\(rivals == 1 ? "" : "s") in business"]
-        if founded > 0 { parts.append("\(founded) founded since October 2026") }
-        if gone > 0 { parts.append("\(gone) gone") }
+        var parts = ["\(Fmt.plural(rivals, "rival lab")) in business"]
+        if founded > 0 { parts.append("\(Fmt.int(founded)) founded since October 2026") }
+        if gone > 0 { parts.append("\(Fmt.int(gone)) gone") }
         return parts.joined(separator: " · ")
     }
 }
@@ -250,8 +256,8 @@ private struct FieldTiles: View {
         let revenue = rivals.reduce(0) { $0 + $1.revenue }
         let value = rivals.reduce(0) { $0 + $1.valuation }
         KPIRow {
-            StatTile(title: "Labs in the race", value: "\(rivals.count)",
-                     detail: "\(state.customLabs.count) new since Oct 2026 · \(state.competitors.filter { !$0.exitNote.isEmpty }.count) gone",
+            StatTile(title: "Labs in the race", value: Fmt.int(rivals.count),
+                     detail: "\(Fmt.int(state.customLabs.count)) new since Oct 2026 · \(Fmt.int(state.competitors.filter { !$0.exitNote.isEmpty }.count)) gone",
                      symbol: "building.2.fill", tint: .indigo)
             StatTile(title: "Best model", value: leader.map { Fmt.score($0.index) } ?? "—",
                      detail: leader.map { "\($0.flagship) · \($0.isPlayer ? "you" : $0.name)" } ?? "No models yet",
@@ -290,13 +296,14 @@ private struct FieldHeaderRow: View {
             Text("Index").frame(width: 50, alignment: .trailing).help("Best released model on today's Intelligence Index")
             Text("12 mo").frame(width: 56, alignment: .trailing).help("Change in that index over the last 12 months")
             Text("Behind").frame(width: 60, alignment: .trailing).help("How far the lab's best model trails the world's best, in months of frontier progress")
-            Text("Valuation").frame(width: 80, alignment: .trailing)
+            Text("Valuation").frame(width: 80, alignment: .trailing).help("Latest known valuation or market capitalisation")
             Text("Revenue").frame(width: 80, alignment: .trailing).help("Annualised revenue")
             Text("H100e").frame(width: 66, alignment: .trailing).help("Compute in H100-equivalents: each chip counted as its BF16 speed over an H100's")
-            Text("Strategy").frame(width: 150, alignment: .leading)
+            Text("Strategy").frame(width: 150, alignment: .leading).help("Current strategic play or operating status")
         }
         .font(.caption.weight(.semibold))
         .foregroundStyle(.secondary)
+        .lineLimit(1)
     }
 }
 
@@ -307,13 +314,20 @@ private struct FieldRow: View {
     let open: (String) -> Void
 
     var body: some View {
-        Button {
-            if !row.isPlayer { open(row.id) }
-        } label: {
+        if row.isPlayer {
             content
+                .help("Your best released model")
+                .accessibilityElement(children: .combine)
+        } else {
+            Button {
+                open(row.id)
+            } label: {
+                content
+            }
+            .buttonStyle(.plain)
+            .help("Open \(row.name)'s profile")
+            .accessibilityHint("Opens \(row.name)'s profile")
         }
-        .buttonStyle(.plain)
-        .help(row.isPlayer ? "Your best released model" : "Open \(row.name)'s profile")
     }
 
     private var content: some View {
@@ -332,6 +346,7 @@ private struct FieldRow: View {
                 .foregroundStyle((row.play?.threat ?? 0) >= 2 ? Color.red : Color.secondary)
                 .lineLimit(1)
                 .frame(width: 150, alignment: .leading)
+                .help(row.isPlayer ? "Your lab" : (row.play.map { "\($0.title): \($0.effect)" } ?? row.status))
         }
         .font(.callout.monospacedDigit())
         .padding(.vertical, 3)
@@ -406,12 +421,14 @@ private struct FieldMomentumCard: View {
             CardHeader("Momentum", symbol: "chart.line.uptrend.xyaxis",
                        subtitle: "Best Intelligence Index of the top six labs over three years, against yours")
             if points.isEmpty {
-                Text("No models yet.").font(.callout).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "chart.line.uptrend.xyaxis", title: "No models yet",
+                               message: "The momentum chart fills in as frontier models ship.", compact: true)
                     .frame(maxWidth: .infinity, minHeight: 200)
             } else {
                 RivalsMomentumChart(points: points, names: scale.names, colors: scale.colors)
                     .equatable()
                     .frame(height: 240)
+                    .accessibilityLabel("Momentum chart of the top six labs against your lab over the last three years")
             }
         }
     }
@@ -461,10 +478,13 @@ private struct FieldNextUpCard: View {
         Card {
             CardHeader(title: "Next launches", symbol: "binoculars.fill", subtitle: "As the rumour mill sees them") {
                 HelpButton(term: .forecastBand)
-                Button("Watch") { show(.watch) }.buttonStyle(.link)
+                Button("Watch") { show(.watch) }
+                    .buttonStyle(.link)
+                    .help("Open the Watch tab for the release radar, forecasts and rumour mill")
             }
             if rows.isEmpty {
-                Text("No rival runs to watch yet.").font(.callout).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "binoculars", title: "No rival runs yet",
+                               message: "Upcoming runs appear here once rival labs begin training.", compact: true)
             }
             ForEach(rows) { r in
                 Button {
@@ -472,20 +492,28 @@ private struct FieldNextUpCard: View {
                 } label: {
                     HStack(spacing: 8) {
                         Circle().fill(Theme.competitorColor(r.color)).frame(width: 8, height: 8)
-                        VStack(alignment: .leading, spacing: 0) {
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 1) {
                             Text(r.project.name).font(.callout.weight(.semibold)).lineLimit(1)
                             Text("\(r.lab) · \(r.outlook.phase.rawValue)").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 0) {
+                        Spacer(minLength: 6)
+                        VStack(alignment: .trailing, spacing: 1) {
                             Text(RivalIntel.windowText(r.outlook)).font(.caption.monospacedDigit())
-                            Text("~\(Fmt.score(r.outlook.index))").font(.caption.weight(.bold).monospacedDigit())
-                                .foregroundStyle(RivalWatchView.threatColor(r.threat))
+                            HStack(spacing: 3) {
+                                Image(systemName: RivalWatchView.threatSymbol(r.threat))
+                                    .font(.caption2)
+                                    .accessibilityHidden(true)
+                                Text("~\(Fmt.score(r.outlook.index))").font(.caption.weight(.bold).monospacedDigit())
+                            }
+                            .foregroundStyle(RivalWatchView.threatColor(r.threat))
                         }
                     }
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .help("\(r.lab): \(r.project.name) · \(r.threat.rawValue) · rumoured \(RivalIntel.windowText(r.outlook))")
+                .accessibilityLabel("\(r.project.name) from \(r.lab), \(r.outlook.phase.rawValue), rumoured \(RivalIntel.windowText(r.outlook)), forecast \(Fmt.score(r.outlook.index)), \(r.threat.rawValue)")
             }
         }
     }
@@ -498,15 +526,17 @@ private struct FieldMovesCard: View {
     var body: some View {
         let s = state
         let items = RivalLifecycle.feed(s, since: GameCalendar.addMonths(s.date, -6), limit: 14)
+        let lastID = items.last?.id
         Card {
             CardHeader("Recent moves", symbol: "bolt.horizontal.fill",
                        subtitle: "Launches, rounds, new strategies, new labs, takeovers and failures over the last six months")
             if items.isEmpty {
-                Text("Quiet so far.").font(.callout).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "bolt.horizontal", title: "Quiet so far",
+                               message: "Launches, funding rounds, strategy shifts, takeovers and failures from the last six months appear here.", compact: true)
             }
             ForEach(items) { item in
                 RivalFeedRow(item: item, open: open)
-                if item.id != items.last?.id { Divider() }
+                if item.id != lastID { Divider() }
             }
         }
     }

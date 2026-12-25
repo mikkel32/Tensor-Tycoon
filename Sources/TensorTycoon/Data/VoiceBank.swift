@@ -108,6 +108,9 @@ enum VoiceBank {
             "B|People said we couldn't catch up. We didn't just catch up.",
             "S|Take the leaderboard with a pinch of salt — including when it says nice things about us.",
             "W|It's the most capable thing we've built, so it's also the one we tested longest. Both facts matter.",
+            "N|Muon² shaved weeks off the run and pushed MFU past every cluster record we held. The hardware didn't get faster — the maths did.",
+            "@professor|Most of the surprise came after pre-training: once we killed length bias in RL, the reasoning curves went vertical.",
+            "@showman|Every flagship from last year just became a legacy model.",
         ],
         "rlaunch.self.plain": [
             "B|Benchmarks are a snapshot. Developers will feel the difference within a week.",
@@ -135,6 +138,8 @@ enum VoiceBank {
             "N|Our customers' error rates on real tasks fell by about a third. That's the number we watch.",
             "S|Leaderboards measure what's easy to measure. Ask our users instead.",
             "W|We held it back a week to finish the safety evaluations, and we'll keep doing that.",
+            "N|Small active footprint, aggressive KV compression, crisp latency. Serve it on half the racks and keep the margin.",
+            "@cryptic|Wait until people fine-tune it on something weird. That's where it wakes up.",
         ],
         "rlaunch.self.open": [
             "*|Download it, fine-tune it, break it. That's the point.",
@@ -147,6 +152,8 @@ enum VoiceBank {
             "B|Every closed lab just lost a reason to charge what it charges.",
             "T|Weights, code, licence. All public.",
             "@sovereign|Open weights mean nobody has to ask permission to build on it, including us.",
+            "B|Download the weights Friday night; ship your own specialist by Monday morning.",
+            "N|Compact enough to run locally, sharp enough to make an API invoice look embarrassing.",
         ],
         "rlaunch.self.first": [
             "*|A year ago this was a slide deck. Today people can use it.",
@@ -193,6 +200,8 @@ enum VoiceBank {
             "C|Leading the index is the easy part. Holding customers when the next model arrives is the hard part.",
             "N|{margin} points clear today. Gaps like that have closed within a quarter before.",
             "S|The top spot changes hands so often it should come with a rental agreement.",
+            "N|If {lab} pulled {margin} points on fewer FLOPs, every rival's board deck is obsolete before lunch.",
+            "@wry|Congrats to {lab} on owning the leaderboard until someone drops open weights next weekend.",
         ],
         "rlaunch.analyst.price": [
             "N|At {price} per million tokens this is a pricing story as much as a model story.",
@@ -202,6 +211,7 @@ enum VoiceBank {
             "S|Cheaper than last time, again. At some point this stops being a business and becomes a utility.",
             "C|The price tells you {lab} expects to win on volume, not on the leaderboard.",
             "C|Pricing like that only works if {lab's} serving costs are lower than everyone assumes.",
+            "N|{price} a million signals disaggregated serving, low-bit KV caches and a team desperate for volume.",
         ],
         "rlaunch.analyst.open": [
             "N|Free weights at {index} put a ceiling on what anyone can charge for a model this good.",
@@ -210,6 +220,7 @@ enum VoiceBank {
             "S|Free models this good are wonderful for everyone except the people selling models.",
             "B|Open models keep closing the gap. That's the most important trend in AI.",
             "C|Enterprises still want someone to call when it breaks. That's the closed labs' last moat.",
+            "S|When open weights hit {index}, the wrapper startups die first and the API margins follow.",
         ],
         "rlaunch.rival.top": [
             "B|Congratulations to {lab}. Enjoy the view while it lasts.",
@@ -227,6 +238,8 @@ enum VoiceBank {
             "B|Enjoy it. Our next one is already in the oven.",
             "@sovereign|Strong work. The rest of the world is building too.",
             "*|Congratulations to the {lab} team. Now the rest of us get back to work.",
+            "@wry|Impressive launch. Let's see how it holds up outside the cherry-picked benchmark suite.",
+            "@brash|Nice run. Our Muon² cluster finishes next month.",
         ],
         "rlaunch.critic": [
             "W|Another jump in capability and still no independent check before release. That should worry everyone.",
@@ -239,6 +252,8 @@ enum VoiceBank {
             "C|The model card is detailed. The external evaluation section is still one paragraph.",
             "W|We're adding capability faster than anyone can measure the risks. That should be the headline.",
             "@evangelist|If it's this capable, publish the weights and let the world check it.",
+            "W|Without independent deception-probe audits, a clean system card just means the model behaved in the test room.",
+            "@activist|Signed provenance tags don't answer who owned the training data in the first place.",
         ],
         "rlaunch.skeptic": [
             "S|Benchmarks near their ceiling tell you less than the chart suggests.",
@@ -254,6 +269,8 @@ enum VoiceBank {
             "@contrarian|Bigger models, same blind spots. Ask it to plan a week and watch it lose the thread.",
             "@activist|It's a better product. It's not a better deal for the people whose work trained it.",
             "@activist|Better at tasks, and still not a word on how its training data was licensed.",
+            "@contrarian|A million-token window means very little if recall drifts whenever the prompt stops looking like a benchmark.",
+            "@wry|An 8B specialist matched half those demo clips last week on a gaming card.",
         ],
         "saturate.title": [
             "*|{bench} is saturated",
@@ -268,6 +285,7 @@ enum VoiceBank {
             "N|The next test needs to be harder by an order of magnitude, not a few points.",
             "B|Another one down. Start writing the next one.",
             "@wry|Benchmark designers are the only people in AI whose work goes out of date faster than GPUs.",
+            "C|When {bench} saturates this fast, we learn more from the edge cases it still misses than the score on top.",
         ],
         "saturate.skeptic": [
             "S|Check for contamination before you celebrate.",
@@ -275,6 +293,7 @@ enum VoiceBank {
             "@contrarian|A perfect score on a test written by humans is a statement about the test.",
             "@wry|Another benchmark retires. It will be missed mainly by the people who wrote it.",
             "@activist|Who wrote the questions, and were they paid? Benchmarks are labour too.",
+            "@contrarian|Congratulations on beating a static spreadsheet. Now try a live codebase with three angry maintainers.",
         ],
     ]
 
@@ -352,6 +371,8 @@ enum VoiceBank {
             "*|We threw away two versions of this before we were happy. The third one is the one you're getting.",
             "*|Most of the work this time went into evaluation. We know where it fails, and we've written it down.",
             "*|Give it something hard and long. That's where it's different.",
+            "*|Swapping to Muon² mid-run saved our schedule and kept the spikes off the Slack channel.",
+            "*|Every engineer ran it on our own nasty bug backlog first. That's when we knew it was ready.",
         ],
         "plaunch.analyst.top": [
             "N|{you} has the best model on the market. The question is how long it keeps it.",
@@ -362,6 +383,7 @@ enum VoiceBank {
             "S|Being number one is a great quarter. Staying there is a strategy.",
             "C|An impressive release. The harder part is serving it reliably at scale.",
             "C|{you} earned this one. Now every rival's next run is aimed straight at it.",
+            "N|{you} hitting {index} without hyperscaler capex forces investors to rethink every dollar-per-point chart.",
         ],
         "plaunch.analyst.mid": [
             "N|A credible release. #{rank} isn't a headline, but the gap to the top is shrinking.",
@@ -480,6 +502,7 @@ enum VoiceBank {
             "*|We're grateful to our investors. Now back to work.",
             "@showman|This round is a down payment on the most important company of the decade.",
             "@evangelist|More money means more open models. That's the deal.",
+            "N|Locking in HBM4 supply and optical switch racks takes upfront capital. That's what this cheque actually buys.",
         ],
         "round.down.self": [
             "C|The market changed. Our plan didn't.",
@@ -508,6 +531,7 @@ enum VoiceBank {
             "S|Every round is the biggest ever, until the next one.",
             "C|It's a big round, but {lab's} revenue makes it less heroic than it sounds.",
             "C|The money is real. The question is whether {lab} can turn it into compute fast enough.",
+            "S|Raising {amount} is easy compared to getting 16-Hi HBM4 allocations delivered on the date printed in the contract.",
         ],
         "round.down.analyst": [
             "N|Marked down from {prevpost}. Options under water mean recruiters will be calling.",
@@ -839,12 +863,14 @@ enum VoiceBank {
             "C|A strong open model is good for the ecosystem, and we tested this one carefully.",
             "T|The weights are online.",
             "@brash|Closed labs charge rent. We just cancelled theirs.",
+            "@professor|Letting small labs run boutique LoRAs on strong open weights pushes real research faster than any closed API.",
         ],
         "openrelease.critic": [
             "W|Once the weights are out, the safeguards are optional.",
             "W|You can't recall an open model. That's the whole point of it, and the whole problem.",
             "@evangelist|Openness is the safety strategy. Many eyes beat a few locked doors.",
             "@activist|Free to download, built on work nobody was paid for.",
+            "W|Open weights plus minimal safety probing means capability spreads in hours and mitigations trail by months.",
         ],
         "openrelease.analyst": [
             "N|Free weights this good set a ceiling on API prices across the market.",
@@ -934,6 +960,7 @@ enum VoiceBank {
             "N|{mw} in {place}. The turbines and transformers are on two-year waiting lists; the building is the easy bit.",
             "S|Everyone's building gigawatts on the assumption that demand keeps doubling. It had better.",
             "C|It's a sensible site. Power, land and a county that wants the jobs. Execution is everything now.",
+            "N|{mw} in {place} only pays off if the grid substation, liquid loops and optical fabric arrive the same quarter.",
         ],
         "build.critic": [
             "@activist|Ask the people downstream where the water will come from.",
@@ -1011,6 +1038,7 @@ enum VoiceBank {
             "N|More compute, fewer meetings. Easy decision.",
             "S|I'll miss the people. I won't miss the roadmap reviews.",
             "W|I chose the lab I think is most serious about getting this right.",
+            "@professor|I followed the best research culture and the shortest path from idea to cluster run.",
         ],
         "career.self.hired": [
             "B|Big problems, bigger cluster. Let's go.",
@@ -1057,6 +1085,7 @@ enum VoiceBank {
             "W|I've seen what's coming. Someone outside the labs needs to be saying it out loud.",
             "S|The incentives are broken. I'd rather say so from outside.",
             "C|I'm not against the work. I'm against how fast it's being done.",
+            "W|When internal deception probes trigger debates instead of pauses, the room has moved too fast.",
         ],
         "career.self.academia": [
             "C|I want to work on problems that don't come with a quarterly deadline.",
@@ -1081,6 +1110,7 @@ enum VoiceBank {
             "*|Everyone I talk to has tried {model} this week. That doesn't happen often.",
             "S|Great first week. First weeks are easy.",
             "T|Strong launch.",
+            "C|Quietly, {you} just turned an efficiency story into a demand story with {model}.",
         ],
         "lreport.press.mixed": [
             "N|A respectable first week for {model}: no fireworks, no stumbles.",
@@ -1133,6 +1163,7 @@ enum VoiceBank {
             "W|Once the weights are out, nobody can take them back. I hope {you} tested {model} as hard as they say.",
             "B|{you} just made every closed lab's pricing look greedy.",
             "S|Open weights are great marketing. Let's see whether {you} keeps doing it when the models get better.",
+            "N|By day three, community LoRAs had already pushed {model} into verticals {you} never targeted.",
         ],
         "lreport.enterprise": [
             "N|Launching {model} through enterprise customers first is how you build revenue, not headlines.",
@@ -1174,6 +1205,7 @@ enum VoiceBank {
             "*|An external red-team report with real findings in it. That's how it should be done.",
             "W|The red-team report on {model} is reassuring, and honest about what's still unsolved.",
             "S|A thorough system card is still a document the lab wrote about itself. But this one is good.",
+            "C|Publishing the probe methodology alongside {model's} red-team failures sets a bar other labs will struggle to dodge.",
         ],
     ]
 }

@@ -6,8 +6,11 @@ enum Treasury {
     static func yieldRate(_ s: GameState) -> Double { max(0, Economy.fedRate(s) - 0.4 + s.traits.yield + AgentOrgs.yieldBonus(s)) }   // 3.6: finance teams
 
     static func daily(_ s: inout GameState) {
-        guard s.cash > 0 else { return }
-        let interest = s.cash * yieldRate(s) / 100 / 365
+        guard s.cash > 0, s.cash.isFinite else { return }
+        let rate = yieldRate(s)
+        guard rate.isFinite, rate > 0 else { return }
+        let interest = s.cash * rate / 100 / 365
+        guard interest.isFinite, interest > 0 else { return }
         s.cash += interest
         s.month.interestIncome += interest
     }
@@ -27,7 +30,8 @@ enum Treasury {
 
     /// The lowest API price you can set: what serving a million tokens of the model costs you.
     static func minPrice(_ m: AIModel, _ s: GameState, bonuses: ResearchBonuses? = nil) -> Double {
-        max(0.001, (Economy.servingCostPerM(m, s, bonuses: bonuses) * 1000).rounded(.up) / 1000)
+        let cost = Economy.servingCostPerM(m, s, bonuses: bonuses)
+        return max(0.001, ((cost.isFinite ? cost : 0) * 1000).rounded(.up) / 1000)
     }
 
     /// Where a new model's price starts: just under the going rate for its capability, never below cost.
@@ -58,13 +62,14 @@ enum Treasury {
             p = clamp(p, min(market * 0.5, ceiling), ceiling)
             if let band = Launches.stanceBand(s, m) { p = clamp(p, band.lowerBound, band.upperBound) }   // 3.8: a launch's pricing stance holds for its window
             p = max(p, minPrice(m, s, bonuses: bonuses))   // never below what serving it costs, deployed or not (3.4)
+            guard p.isFinite else { continue }
             s.models[i].apiPrice = max(0.001, tidy(p))
         }
     }
 
     /// Four significant figures: tidy on screen, fine enough that a small daily step isn't rounded away.
     static func tidy(_ p: Double) -> Double {
-        guard p > 0 else { return 0 }
+        guard p > 0, p.isFinite else { return 0 }
         let unit = pow(10, floor(log10(p)) - 3)
         return (p / unit).rounded() * unit
     }
@@ -78,9 +83,10 @@ enum Treasury {
     }
 
     /// 3.9: cash lost a month: the last three months' average of cash profit (depreciation and disposal gains taken out,
-    /// one-off income left out) less hardware and construction spending, plus lease tranches handed over in the next
-    /// 90 days. Negative when cash grows. Before, the tile used last month's profit alone and ignored capex, so it could
-    /// say "cash-flow positive" while hardware purchases drained billions.
+    /// one-off income such as licence fees and Indie/contest prizes left out) less hardware and construction spending
+    /// (`capex`, including garage power upgrades; paper sprints live in `costOther` and non-cash cloud credits stay off
+    /// cash), plus lease tranches handed over in the next 90 days. Negative when cash grows. Before, the tile used last
+    /// month's profit alone and ignored capex, so it could say "cash-flow positive" while hardware purchases drained billions.
     static func netBurn(_ s: GameState) -> Double {
         let h = s.history.suffix(3)
         guard !h.isEmpty else { return 0 }
@@ -121,14 +127,16 @@ extension GameState {
     /// Sell part of your own stake. The money is yours, not the company's.
     mutating func sellFounderShares(fraction: Double) -> String? {
         if let why = Treasury.founderSaleBlocker(self) { return why }
+        guard fraction.isFinite else { return "Pick a fraction to sell." }
         let f = clamp(fraction, 0.01, 0.25)
         let shares = founderShares * f
         let price = Treasury.founderSalePrice(self)
+        guard price.isFinite, price > 0 else { return "Your shares have no market value right now." }
         let gross = shares * price
         founderShares -= shares
         if isPublic {
             publicShares += shares
-            sharePrice *= 1 - f * 0.12
+            sharePrice = max(0.5, sharePrice * (1 - f * 0.12))
             valuation = sharePrice * totalShares
         } else {
             if let i = holdings.firstIndex(where: { $0.name == "Secondary buyers" }) {

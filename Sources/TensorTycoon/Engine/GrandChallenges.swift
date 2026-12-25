@@ -236,7 +236,16 @@ enum GrandChallenges {
             guard let o else { return "" }
             return "about \(Fmt.odds(o.win)) to win, \(Fmt.odds(o.podium)) to podium"
         }
-        let track = m.exhibition ? " Your best open-weights model is well behind \(m.name), so it would go in as an exhibition: prestige, no prize money. Open the weights of a strong model before results day to compete for the money." : ""
+        let track: String
+        if m.exhibition {
+            if bestModel(d, s, openOnly: true) == nil {
+                track = " You have no open-weights model yet, so \(m.name) would enter as an exhibition: prestige, no prize money. Release an open model before results day to compete for the purse."
+            } else {
+                track = " Your best open-weights model is more than 4 points behind \(m.name), so it would enter as an exhibition: prestige, no prize money. Open a stronger model before results day to compete for the purse."
+            }
+        } else {
+            track = ""
+        }
         let projected = d.metricText(expected(d, s, effort: .standard) ?? 0, bar: e.bar)
         Events.addDecision(&s, kind: entryKind, title: "Grand challenge: \(name)",
                            body: "\(d.organiser.prefix(1).uppercased() + d.organiser.dropFirst()) invites entries. \(d.task) \(stakes) Results \(results.gameShort). With \(m.name) you'd score about \(projected).\(track)",
@@ -408,7 +417,13 @@ enum GrandChallenges {
         s.challenges.editions[i].status = .done
         guard let top = board.first else { return }
         // Who can take money: everyone, or only open-weights entries (your exhibition entry can't).
-        let playerOpen = !(entryModel(d, s)?.exhibition ?? true)
+        let finalEntry = entryModel(d, s)
+        let playerOpen = !(finalEntry?.exhibition ?? true)
+        let isExhibition = entered && d.openTrack && !playerOpen
+        if entered {
+            s.challenges.editions[i].exhibition = isExhibition
+            if let modelName = finalEntry?.name { s.challenges.editions[i].model = modelName }
+        }
         let eligible = board.filter { !d.openTrack || ($0.lab == "player" ? playerOpen : isOpen($0.lab, s)) }
         let place = (board.firstIndex { $0.lab == "player" } ?? -1) + 1
         s.challenges.editions[i].place = place
@@ -421,33 +436,37 @@ enum GrandChallenges {
             s.challenges.editions[i].grandBy = g.lab
             if g.lab == "player" { pay(&s, d.grandPrize, i); s.challenges.grandPrizes += 1 }
         }
-        if entered && d.publishes && place > 0 && place <= max(3, d.milestoneTop) {
+        let publishedRepo = entered && d.publishes && place > 0 && place <= max(3, d.milestoneTop)
+        if publishedRepo {
             OpenSource.addRepo(&s, id: "crs:\(e.id)", kind: .challenge, name: "\(s.companyName) \(d.short) system", quality: clamp(0.6 + 0.04 * ((board.first { $0.lab == "player" }?.score ?? 0) - d.bar + 10), 0.4, 1.3))
         }
         let name = label(e)
         let mineScore = board.first { $0.lab == "player" }?.score
+        let modelLabel = s.challenges.editions[i].model
         let result = top3(d, board, bar: eb)
+        let openRewardNote = (d.openTrack && playerOpen && place >= 1 && place <= 3 ? " Open-weights standing surges with developers." : "")
+            + (publishedRepo ? " System open-sourced to your community repos." : "")
         if entered {
             if place == 1 { s.challenges.wins += 1 }
             if place >= 1 && place <= 3 { s.challenges.podiums += 1 }
-            prestige(&s, d, place: place, grand: grandBy == "player", exhibition: e.exhibition, name: name)
+            prestige(&s, d, place: place, grand: grandBy == "player", exhibition: isExhibition, name: name)
             let money = s.challenges.editions[i].prize
             if grandBy == "player" {
-                Sim.news(&s, "🏆 \(name): grand prize claimed", "\(d.grandGoal): done, at \(d.metricText(mineScore ?? 0, bar: eb)). \(Fmt.money(money)) in prize money and the clip every science desk runs tonight. \(result).",
+                Sim.news(&s, "🏆 \(name): grand prize claimed", "\(d.grandGoal): done, at \(d.metricText(mineScore ?? 0, bar: eb)). \(Fmt.money(money)) in prize money and the clip every science desk runs tonight.\(openRewardNote) \(result).",
                          .research, image: d.photo, important: true, good: true)
-                Alerts.raise(&s, .milestone, key: "grand|\(e.id)", title: "\(d.short): grand prize claimed", body: "\(e.model.isEmpty ? "Your entry" : e.model) did it: \(Cast.lowerFirst(d.grandGoal)).",
+                Alerts.raise(&s, .milestone, key: "grand|\(e.id)", title: "\(d.short): grand prize claimed", body: "\(modelLabel.isEmpty ? "Your entry" : modelLabel) did it: \(Cast.lowerFirst(d.grandGoal)).",
                              screen: .challenges, celebrate: true, cooldown: 0)
-                Fun.post(&s, "fun.grand", labs: ["player"], vars: ["contest": d.short, "model": e.model, "prize": Fmt.money(money), "labname": s.companyName, "grand": d.grandGoal, "lab": s.companyName],
+                Fun.post(&s, "fun.grand", labs: ["player"], vars: ["contest": d.short, "model": modelLabel, "prize": Fmt.money(money), "labname": s.companyName, "grand": d.grandGoal, "lab": s.companyName],
                          key: "gc|\(e.id)", importance: 0.8, count: 3)
             } else if place == 1 {
-                Sim.news(&s, "\(s.companyName) wins \(name)", "First of \(board.count) at \(d.metricText(mineScore ?? 0, bar: eb))\(e.exhibition ? " (an exhibition entry: the money goes to the best open entry)" : "").\(money > 0 ? " \(Fmt.money(money)) in prize money." : "") \(result).",
+                Sim.news(&s, "\(s.companyName) wins \(name)", "First of \(board.count) at \(d.metricText(mineScore ?? 0, bar: eb))\(isExhibition ? " (an exhibition entry: the money goes to the best open entry)" : "").\(money > 0 ? " \(Fmt.money(money)) in prize money." : "")\(openRewardNote) \(result).",
                          .research, image: d.photo, important: true, good: true)
                 Alerts.raise(&s, .milestone, key: "win|\(e.id)", title: "You won \(name)", body: "\(d.metricText(mineScore ?? 0, bar: eb)): first of \(board.count) teams.", screen: .challenges, celebrate: true, cooldown: 0)
-                Fun.post(&s, "fun.win.you", labs: ["player"], vars: ["contest": d.short, "model": e.model, "prize": Fmt.money(money), "labname": s.companyName, "grand": d.grandGoal, "lab": s.companyName],
+                Fun.post(&s, "fun.win.you", labs: ["player"], vars: ["contest": d.short, "model": modelLabel, "prize": Fmt.money(money), "labname": s.companyName, "grand": d.grandGoal, "lab": s.companyName],
                          key: "gcw|\(e.id)", importance: 0.5, count: 2)
             } else {
                 let winner = top.team
-                Sim.news(&s, "\(name): you finish \(Contests.ordinal(place))", "\(winner) wins at \(d.metricText(top.score, bar: eb)); you scored \(d.metricText(mineScore ?? 0, bar: eb)).\(money > 0 ? " \(Fmt.money(money)) in prize money." : "")\(grandBy.isEmpty || grandBy == "player" ? "" : " \(teamName(grandBy, s)) claimed the grand prize.") \(result).",
+                Sim.news(&s, "\(name): you finish \(Contests.ordinal(place))", "\(winner) wins at \(d.metricText(top.score, bar: eb)); you scored \(d.metricText(mineScore ?? 0, bar: eb)).\(money > 0 ? " \(Fmt.money(money)) in prize money." : "")\(grandBy.isEmpty || grandBy == "player" ? "" : " \(teamName(grandBy, s)) claimed the grand prize.")\(openRewardNote) \(result).",
                          .research, image: d.photo, important: place <= 3, good: place <= 3)
             }
         } else if !grandBy.isEmpty {
@@ -477,7 +496,7 @@ enum GrandChallenges {
         let f = (place == 1 ? 1 : 0.35) * (grand ? 1.5 : 1)
         s.brand = clamp(s.brand + d.brand * f, 0, 100)
         s.politicalCapital = min(100, s.politicalCapital + d.political * f)
-        var moves: [String: Double] = ["researchers": d.researchers * f, "public": d.publicTrust * f, "developers": 0.5 * f]
+        var moves: [String: Double] = ["researchers": d.researchers * f, "public": d.publicTrust * f, "developers": (d.openTrack && !exhibition ? 1.5 : 0.5) * f]
         for (k, v) in d.regions { moves[k, default: 0] += v * f }
         Stakeholders.move(&s, moves, place == 1 ? "Won \(name)\(grand ? " and its grand prize" : "")" : "Finished \(Contests.ordinal(place)) in \(name)")
         if let field = d.fields.first { Science.bumpMomentum(&s, field, grand ? 0.08 : 0.04 * f) }

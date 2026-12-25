@@ -7,24 +7,26 @@ struct FinanceView: View {
     var body: some View {
         let s = store.game
         let debt = Economy.debt(s)
+        let corpDebt = s.corp.debts.reduce(0) { $0 + $1.balance }
         let payments = s.loans.reduce(0) { $0 + $1.payment }
         let rows = Array(s.history.suffix(18).reversed())
         let creditNotch = Corporate.creditNotch(s)   // 3.9: the same letter as the Corporate page
         Page(title: "Finance", subtitle: "Profit & loss, cash and debt, taxes, what you can book and the state of the markets. Interest rates follow the real Fed funds rate until late 2026, then drift.", screen: .finance) {
             ScreenHint(.finance)
             KPIRow(minWidth: 190) {
-                StatTile(title: "Cash", value: Fmt.money(s.cash), detail: s.cloudCredits > 0 ? "+ \(Fmt.money(s.cloudCredits)) cloud credits" : nil, symbol: "banknote.fill",
+                StatTile(title: "Cash", value: Fmt.money(s.cash), detail: s.cloudCredits > 0 ? "+ \(Fmt.money(s.cloudCredits)) non-cash cloud credits" : nil, symbol: "banknote.fill",
                          tint: s.cash >= 0 ? Theme.good : Theme.bad)
-                StatTile(title: "Debt", value: Fmt.money(debt), detail: "\(Fmt.money(payments))/mo payments", symbol: "creditcard.fill", tint: Theme.warning)
+                    .help("Cash on hand. Non-cash cloud credits offset hourly cloud rentals first before touching cash or costRent.")
+                StatTile(title: "Debt", value: Fmt.money(debt), detail: corpDebt > 0 ? "\(Fmt.money(payments))/mo loans + \(Fmt.money(corpDebt)) corp" : "\(Fmt.money(payments))/mo payments", symbol: "creditcard.fill", tint: Theme.warning)
                 StatTile(title: "Credit score", value: "\(Int(s.creditScore))", detail: "\(s.corp.engaged && s.corp.notch >= 0 ? "Rated" : "Reads as") \(Corporate.ratingName(creditNotch)) · prices every loan",
                          symbol: "checkmark.seal.fill", tint: CorpStyle.rating(creditNotch))
                 StatTile(title: "Policy rate", value: "\(Fmt.trim(Economy.fedRate(s), 2))%",
                          detail: Crises.rateAdd(s) > 0 ? "Rate shock: +\(Fmt.trim(Crises.rateAdd(s), 2)) pts" : "Base for loan pricing", symbol: "percent", tint: .purple)
                 StatTile(title: "Hardware value", value: Fmt.money(Economy.hardwareValue(s)), detail: "Resale · book \(Fmt.money(Books.hardwareBook(s)))", symbol: "cpu", tint: .teal)
                 StatTile(title: "Lifetime revenue", value: Fmt.money(s.lifetimeRevenue), detail: "\(Fmt.flops(s.lifetimeFLOPs)) FLOPs trained", symbol: "sum", tint: .teal)
-                StatTile(title: "Interest on cash", value: "\(Fmt.trim(Treasury.yieldRate(s), 2))%", detail: "Idle cash sits in T-bills · \(Fmt.money(s.cash * Treasury.yieldRate(s) / 100 / 12))/mo", symbol: "building.columns", tint: .mint)
+                StatTile(title: "Interest on cash", value: "\(Fmt.trim(Treasury.yieldRate(s), 2))%", detail: "Idle cash sits in T-bills · \(Fmt.money(max(0, s.cash) * Treasury.yieldRate(s) / 100 / 12))/mo", symbol: "building.columns", tint: .mint)
                 StatTile(title: "Runway", value: runwayText(s),
-                         detail: s.history.isEmpty ? "After your first month closes" : "At last month's cash burn", symbol: "hourglass",
+                         detail: s.history.isEmpty ? "After your first month closes" : "At last 3 mo avg cash burn", symbol: "hourglass",
                          tint: (Treasury.runwayMonths(s) ?? 99) < 6 ? Theme.bad : Theme.good, help: .runway)
             }
 
@@ -32,7 +34,8 @@ struct FinanceView: View {
                 Card {
                     CardHeader("Cash balance", symbol: "chart.xyaxis.line")
                     if s.history.count < 2 {
-                        Text("Charts appear after a couple of months.").font(.callout).foregroundStyle(.secondary).frame(height: 200)
+                        EmptyStateView(symbol: "chart.xyaxis.line", title: "Not enough history yet", message: "The cash balance chart appears after two closed months.", compact: true)
+                            .frame(maxWidth: .infinity, minHeight: 200)
                     } else {
                         CashChart(history: Array(s.history.suffix(48)))
                             .equatable()
@@ -42,7 +45,8 @@ struct FinanceView: View {
                 Card {
                     CardHeader("Monthly profit", symbol: "chart.bar.fill")
                     if s.history.isEmpty {
-                        Text("No closed months yet.").font(.callout).foregroundStyle(.secondary).frame(height: 200)
+                        EmptyStateView(symbol: "chart.bar", title: "No closed months yet", message: "Monthly profit bars appear after your first month closes.", compact: true)
+                            .frame(maxWidth: .infinity, minHeight: 200)
                     } else {
                         ProfitChart(history: Array(s.history.suffix(36)))
                             .equatable()
@@ -62,39 +66,44 @@ struct FinanceView: View {
                 let m = s.month
                 Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 6) {
                     GridRow { Text("Revenue").bold(); Text(Fmt.money(m.revenue)).monospacedDigit().foregroundStyle(Theme.good); Text("Costs").bold(); Text(Fmt.money(m.opex + m.costInterest)).monospacedDigit().foregroundStyle(Theme.bad) }
-                    GridRow { Text("  API").foregroundStyle(.secondary); Text(Fmt.money(m.revAPI)).monospacedDigit(); Text("  Cloud rentals").foregroundStyle(.secondary); Text(Fmt.money(m.costRent)).monospacedDigit() }
+                    GridRow { Text("  API").foregroundStyle(.secondary); Text(Fmt.money(m.revAPI)).monospacedDigit(); Text("  Cloud rentals (net of credits)").foregroundStyle(.secondary).help("Cash portion of hourly cloud rentals; non-cash cloud credits offset rentals before hitting cash."); Text(Fmt.money(m.costRent)).monospacedDigit() }
                     GridRow { Text("  Consumer").foregroundStyle(.secondary); Text(Fmt.money(m.revConsumer)).monospacedDigit(); Text("  Power").foregroundStyle(.secondary); Text(Fmt.money(m.costPower)).monospacedDigit() }
                     GridRow { Text("  Enterprise").foregroundStyle(.secondary); Text(Fmt.money(m.revEnterprise)).monospacedDigit(); Text("  Payroll").foregroundStyle(.secondary); Text(Fmt.money(m.costPayroll)).monospacedDigit() }
                     GridRow { Text("  Agents").foregroundStyle(.secondary); Text(Fmt.money(m.revAgents)).monospacedDigit(); Text("  Sites & offices").foregroundStyle(.secondary); Text(Fmt.money(m.costSites)).monospacedDigit() }
                     GridRow { Text("  Compute leasing").foregroundStyle(.secondary); Text(Fmt.money(m.revCloud)).monospacedDigit(); Text("  Data & marketing").foregroundStyle(.secondary); Text(Fmt.money(m.costData + m.costMarketing)).monospacedDigit() }
                     GridRow { Text("  Chip sales").foregroundStyle(.secondary); Text(Fmt.money(m.revChips)).monospacedDigit(); Text("  Chips made for sale").foregroundStyle(.secondary); Text(Fmt.money(m.costChips)).monospacedDigit() }
-                    GridRow { Text("  Agent labor").foregroundStyle(.secondary); Text(Fmt.money(m.revLabor)).monospacedDigit(); Text("  Other / fines").foregroundStyle(.secondary); Text(Fmt.money(m.costOther)).monospacedDigit() }
+                    GridRow { Text("  Agent labor").foregroundStyle(.secondary); Text(Fmt.money(m.revLabor)).monospacedDigit(); Text("  Other / Paper Sprints / fines").foregroundStyle(.secondary).help("Paper Sprints, launch costs, advanced projects, lobbying, security, legal bills and fines."); Text(Fmt.money(m.costOther)).monospacedDigit() }
                     GridRow { Text("  License royalties").foregroundStyle(.secondary); Text(Fmt.money(m.revLicensing)).monospacedDigit(); Text("  Interest on debt").foregroundStyle(.secondary); Text(Fmt.money(m.costInterest)).monospacedDigit() }
                     GridRow { Text("  Product lines").foregroundStyle(.secondary); Text(Fmt.money(m.revOther)).monospacedDigit(); Text("  Folded-in divisions").foregroundStyle(.secondary); Text(Fmt.money(m.costGroup)).monospacedDigit() }
-                    GridRow { Text(""); Text(""); Text("  Chip design & agent orgs").foregroundStyle(.secondary); Text(Fmt.money(m.costChipDesign + m.costAgentOrgs)).monospacedDigit() }
-                    GridRow { Text("  Government contracts").foregroundStyle(.secondary); Text(Fmt.money(m.revContracts)).monospacedDigit(); Text("  Divisions' revenue").foregroundStyle(.secondary); Text(Fmt.money(m.revGroup)).monospacedDigit() }
-                    GridRow { Text("Interest on cash").foregroundStyle(.secondary); Text(Fmt.money(m.interestIncome)).monospacedDigit().foregroundStyle(Theme.good); Text("One-off income (license fees)").foregroundStyle(.secondary); Text(Fmt.money(m.oneOffIncome)).monospacedDigit().foregroundStyle(Theme.good) }
-                    GridRow { Text("Capex (hardware, construction)").foregroundStyle(.secondary); Text(Fmt.money(m.capex)).monospacedDigit(); Text("Gains on disposals").foregroundStyle(.secondary); Text(Fmt.signedMoney(m.assetGains)).monospacedDigit() }
+                    GridRow { Text("  Divisions' revenue").foregroundStyle(.secondary); Text(Fmt.money(m.revGroup)).monospacedDigit(); Text("  Chip design & agent orgs").foregroundStyle(.secondary); Text(Fmt.money(m.costChipDesign + m.costAgentOrgs)).monospacedDigit() }
+                    GridRow { Text("  Government contracts").foregroundStyle(.secondary); Text(Fmt.money(m.revContracts)).monospacedDigit(); Text(""); Text("") }
+                    GridRow { Text("Interest on cash").foregroundStyle(.secondary); Text(Fmt.money(m.interestIncome)).monospacedDigit().foregroundStyle(Theme.good); Text("One-off income (licenses, Indie prizes)").foregroundStyle(.secondary).help("Up-front license fees, board-goal tranches, grants, Indie & Efficiency contest cash prizes and gains on stakes sold."); Text(Fmt.money(m.oneOffIncome)).monospacedDigit().foregroundStyle(Theme.good) }
+                    GridRow { Text("Capex (hardware, builds, 16 kW)").foregroundStyle(.secondary).help("Owned hardware, datacenter construction and Garage 16 kW power circuit upgrades."); Text(Fmt.money(m.capex)).monospacedDigit(); Text("Gains on disposals").foregroundStyle(.secondary).help("Proceeds minus book value when selling hardware or settling collateral."); Text(financeSignedMoney(m.assetGains)).monospacedDigit() }
                 }
                 .font(.callout)
-                Text("Government contract milestones are revenue, but they come in lumps: they're kept out of the run rate and the revenue multiple.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text("Government contract milestones are revenue, but they come in lumps: they're kept out of the run rate and the revenue multiple. Non-cash cloud credits offset hourly cloud rentals before hitting cash or this table; Paper Sprints post to Other, Garage 16 kW upgrades post to Capex, and Indie contest cash prizes post to One-off income.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
 
             Card(padding: 0) {
-                Table(rows) {
-                    TableColumn("Month") { m in Text(m.month.gameMonth) }.width(80)
-                    TableColumn("Revenue") { m in Text(Fmt.money(m.revenue)).monospacedDigit().foregroundStyle(Theme.good) }
-                    TableColumn("Compute") { m in Text(Fmt.money(m.costRent + m.costPower)).monospacedDigit() }
-                    TableColumn("People") { m in Text(Fmt.money(m.costPayroll)).monospacedDigit() }
-                    TableColumn("Other opex") { m in Text(Fmt.money(m.costSites + m.costData + m.costMarketing + m.costOther + m.costChipDesign + m.costAgentOrgs + m.costChips + m.costGroup)).monospacedDigit() }
-                    TableColumn("Depreciation") { m in Text(Fmt.money(m.costDepreciation)).monospacedDigit().foregroundStyle(.secondary) }
-                    TableColumn("Interest + tax") { m in Text(Fmt.money(m.costInterest + m.taxes)).monospacedDigit() }
-                    TableColumn("Capex") { m in Text(Fmt.money(m.capex)).monospacedDigit().foregroundStyle(.secondary) }
-                    TableColumn("Profit") { m in Text(signedMoney(m.profit)).monospacedDigit().foregroundStyle(m.profit >= 0 ? Theme.good : Theme.bad) }
-                    TableColumn("Cash") { m in Text(Fmt.money(m.cashEnd)).monospacedDigit() }
+                if rows.isEmpty {
+                    EmptyStateView(symbol: "tablecells", title: "No closed months yet", message: "Your monthly P&L ledger fills in once your first month closes.", compact: true)
+                        .frame(maxWidth: .infinity, minHeight: 160)
+                } else {
+                    Table(rows) {
+                        TableColumn("Month") { m in Text(m.month.gameMonth) }.width(80)
+                        TableColumn("Revenue") { m in Text(Fmt.money(m.revenue)).monospacedDigit().foregroundStyle(Theme.good) }
+                        TableColumn("Compute") { m in Text(Fmt.money(m.costRent + m.costPower)).monospacedDigit() }
+                        TableColumn("People") { m in Text(Fmt.money(m.costPayroll)).monospacedDigit() }
+                        TableColumn("Other opex") { m in Text(Fmt.money(m.costSites + m.costData + m.costMarketing + m.costOther + m.costChipDesign + m.costAgentOrgs + m.costChips + m.costGroup)).monospacedDigit() }
+                        TableColumn("Depreciation") { m in Text(Fmt.money(m.costDepreciation)).monospacedDigit().foregroundStyle(.secondary) }
+                        TableColumn("Interest + tax") { m in Text(Fmt.money(m.costInterest + m.taxes)).monospacedDigit() }
+                        TableColumn("Capex") { m in Text(Fmt.money(m.capex)).monospacedDigit().foregroundStyle(.secondary) }
+                        TableColumn("Profit") { m in Text(financeSignedMoney(m.profit)).monospacedDigit().foregroundStyle(m.profit >= 0 ? Theme.good : Theme.bad) }
+                        TableColumn("Cash") { m in Text(Fmt.money(m.cashEnd)).monospacedDigit() }
+                    }
+                    .frame(minHeight: 300)
                 }
-                .frame(minHeight: 300)
             }
 
             CardGrid(minWidth: 340, maxColumns: 2) {
@@ -108,8 +117,14 @@ struct FinanceView: View {
 
     private func runwayText(_ s: GameState) -> String {
         guard let m = Treasury.runwayMonths(s) else { return s.history.isEmpty ? "—" : "Cash-positive" }
-        return m > 48 ? "4+ years" : "\(Fmt.trim(m, 1)) months"
+        if m > 48 { return "4+ years" }
+        let formatted = Fmt.trim(m, 1)
+        return formatted == "1" ? "1 month" : "\(formatted) months"
     }
+}
+
+private func financeSignedMoney(_ v: Double) -> String {
+    abs(v) < 0.005 ? "$0.00" : Fmt.signedMoney(v)
 }
 
 // MARK: - 3.8: why profit moved
@@ -131,7 +146,7 @@ private struct ProfitMoversCard: View {
                 let movers = Briefing.profitMovers(prev: prev, cur: cur)
                 let change = cur.profit - prev.profit
                 SpecRow(label: "Profit \(prev.month.gameMonth) → \(cur.month.gameMonth)",
-                        value: "\(Fmt.signedMoney(prev.profit)) → \(Fmt.signedMoney(cur.profit))", tone: Tone.sign(change))
+                        value: "\(financeSignedMoney(prev.profit)) → \(financeSignedMoney(cur.profit))", tone: Tone.sign(change))
                 ForEach(movers.prefix(6)) { mv in
                     Button {
                         store.open(mv.screen)
@@ -145,14 +160,14 @@ private struct ProfitMoversCard: View {
                                 Text(mv.cause).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer()
-                            Text(Fmt.signedMoney(mv.delta)).font(TypeRamp.tableNumber).foregroundStyle(mv.delta >= 0 ? Theme.good : Theme.bad)
+                            Text(financeSignedMoney(mv.delta)).font(TypeRamp.tableNumber).foregroundStyle(mv.delta >= 0 ? Theme.good : Theme.bad)
                         }
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
                 }
                 if movers.count > 6 {
-                    Text("\(movers.count - 6) smaller moves together: \(Fmt.signedMoney(movers.dropFirst(6).reduce(0) { $0 + $1.delta })).")
+                    Text("\(Fmt.plural(movers.count - 6, "smaller move")) together: \(financeSignedMoney(movers.dropFirst(6).reduce(0) { $0 + $1.delta })).")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -186,8 +201,8 @@ private struct BookingCard: View {
             SpecRow(label: "· floor: best month of the last year", value: "\(Fmt.money(Commercial.teamFloor(s)))/mo", tone: .neutral)
             if floorHolds {
                 let need = Commercial.unitsToClearFloor(s)
-                Text("The floor sets the team limit now. Hiring raises it only after about \(Fmt.int(Int(need.rounded(.up)))) more people-equivalents (about \(Fmt.int(Int((need / Commercial.salesWeight).rounded(.up)))) Sales & BD hires).")
-                    .font(.caption).foregroundStyle(cap.limit == .team ? Theme.warning : .secondary).fixedSize(horizontal: false, vertical: true)
+                Text("The floor sets the team limit now. Hiring raises it only after about \(Fmt.plural(Int(need.rounded(.up)), "more people-equivalent")) (about \(Fmt.plural(Int((need / Commercial.salesWeight).rounded(.up)), "Sales & BD hire"))).")
+                    .font(.caption).foregroundStyle(cap.limit == .team ? Theme.warning : Color.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if s.month.revUnbooked > 1 {
                 SpecRow(label: unbookedLabel(s), value: Fmt.money(s.month.revUnbooked), tone: .warning)
@@ -206,7 +221,7 @@ private struct BookingCard: View {
     }
 
     private func rules(_ s: GameState, _ cap: Commercial.Capacity) -> String {
-        var t = "Bookings can grow \(Fmt.pct(cap.growth, decimals: 0)) a month at your size and the market's pace (50% while small, 35% at a tenth of the market, plus the market's own growth). "
+        var t = "Bookings can grow \(Fmt.pct(cap.growth, decimals: 0)) a month at your size and the market's pace (60% while tiny at ≤0.1% share by word-of-mouth, 50% at 1%, 35% at 10%, 20% at 100%, plus the market's own growth; a first launch can book \(Fmt.pct(Commercial.launchShare, decimals: 2)) of the month's AI market). "
         t += "Each employee can look after about \(Fmt.money(Commercial.monthlyMarket(s) * Commercial.perHeadShare)) a month of business "
         t += "and a salesperson six times that; the amount rises with the AI market."
         return t
@@ -233,6 +248,7 @@ private struct MarketsCard: View {
             }
             Meter(value: bubble / 100, tint: Tone.risk(bubble, good: 35, warning: 65).color)
                 .accessibilityLabel("Bubble meter")
+                .accessibilityValue("\(Int(bubble)) out of 100")
             Text(meterText(m, bubble))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
@@ -291,7 +307,7 @@ private struct TaxCard: View {
             if s.hq.rdCarry > 0 {
                 SpecRow(label: "R&D relief carried forward", value: Fmt.money(s.hq.rdCarry), tone: .good)
             }
-            SpecRow(label: "Tax, last 12 months", value: Fmt.signedMoney(-taxes))
+            SpecRow(label: "Tax, last 12 months", value: financeSignedMoney(-taxes))
             SpecRow(label: "Effective rate", value: pre > 0 ? Fmt.pct(taxes / pre, decimals: 1) : "No taxable profit")
             Text(explainer(c))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -317,14 +333,17 @@ private struct LoansCard: View {
     @State private var amounts: [LoanKind: Double] = [:]
 
     private func loanLine(_ l: Loan) -> String {
-        "\(Fmt.money(l.balance)) of \(Fmt.money(l.principal)) left · \(Fmt.trim(l.rate, 2))% · \(Fmt.money(l.payment))/mo · \(l.monthsLeft) months"
+        "\(Fmt.money(l.balance)) of \(Fmt.money(l.principal)) left · \(Fmt.trim(l.rate, 2))% · \(Fmt.money(l.payment))/mo · \(Fmt.plural(l.monthsLeft, "month")) left"
     }
 
     var body: some View {
         let s = state
         Card {
             CardHeader("Debt", symbol: "building.columns", subtitle: "Borrowing is cheaper than equity when rates are low — but you must make the payments. Each limit is net of what you already owe of that kind.")
-            if !s.loans.isEmpty {
+            if s.loans.isEmpty {
+                EmptyStateView(symbol: "building.columns", title: "No active loans", message: "No bank, GPU-backed or venture loans outstanding. Compare quotes below when you want to borrow.", compact: true)
+                Divider()
+            } else {
                 ForEach(s.loans) { l in
                     HStack {
                         VStack(alignment: .leading, spacing: 1) {
@@ -334,12 +353,15 @@ private struct LoansCard: View {
                         }
                         Spacer()
                         Button("Repay now") { store.act("Loan repaid") { $0.repayLoan(l.id) } }
+                            .disabled(l.balance > s.cash)
+                            .help(l.balance > s.cash ? "Needs \(Fmt.money(l.balance)); you have \(Fmt.money(max(0, s.cash)))." : "Pays off the remaining \(Fmt.money(l.balance)) balance now.")
                     }
                 }
                 Divider()
             }
             Text("Available financing").font(.caption.weight(.semibold))
             ForEach(Economy.loanQuotes(s), id: \.kind) { q in
+                let amount = min(amounts[q.kind] ?? q.max / 2, q.max)
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(q.kind.rawValue).font(.callout.weight(.semibold))
@@ -347,11 +369,11 @@ private struct LoansCard: View {
                     }
                     .frame(width: 330, alignment: .leading)
                     if q.available && q.max > 0 {
-                        let amount = min(amounts[q.kind] ?? q.max / 2, q.max)
                         Slider(value: Binding(get: { amount }, set: { amounts[q.kind] = $0 }), in: min(q.max, 10_000)...q.max)
+                            .accessibilityLabel("\(q.kind.rawValue) loan amount")
                             .accessibilityValue(Fmt.money(amount))
                         Text(Fmt.money(amount)).font(.callout.monospacedDigit()).frame(width: 80)
-                        Text("\(Fmt.trim(q.rate, 2))% · \(q.term) mo").font(.caption).foregroundStyle(.secondary).frame(width: 100)
+                        Text("\(Fmt.trim(q.rate, 2))% · \(Fmt.int(q.term)) mo").font(.caption).foregroundStyle(.secondary).frame(width: 100)
                         Button("Borrow") {
                             store.act("Loan funded") { $0.takeLoan(q.kind, amount: amount, months: q.term) }
                             amounts[q.kind] = nil
@@ -359,13 +381,15 @@ private struct LoansCard: View {
                     } else {
                         Spacer()
                         Text("Unavailable").font(.caption).foregroundStyle(.tertiary)
+                            .help(q.reason)
+                            .accessibilityLabel("\(q.kind.rawValue) unavailable: \(q.reason)")
                     }
                 }
                 // 3.9: these loans count toward a term loan's debt-to-EBITDA covenant too; say what this one would do to it.
                 if q.available && q.max > 0 && s.corp.debts.contains(where: { $0.maxLeverage > 0 }) {
-                    let note = Corporate.covenantNote(s, adding: min(amounts[q.kind] ?? q.max / 2, q.max))
+                    let note = Corporate.covenantNote(s, adding: amount)
                     Label("Term-loan covenant: " + note.text, systemImage: note.breach ? "exclamationmark.triangle.fill" : "checkmark.shield")
-                        .font(.caption).foregroundStyle(note.breach ? Theme.warning : .secondary)
+                        .font(.caption).foregroundStyle(note.breach ? Theme.warning : Color.secondary)
                 }
             }
         }

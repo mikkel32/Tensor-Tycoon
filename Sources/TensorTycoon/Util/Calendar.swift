@@ -15,9 +15,10 @@ struct YM: Hashable, Comparable, Sendable, Codable {
 
     var date: Date { GameCalendar.date(year, month, 1) }
 
+    private static let monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
     var label: String {
-        let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-        return "\(names[max(0, min(11, month - 1))]) \(year)"
+        "\(Self.monthNames[max(0, min(11, month - 1))]) \(year)"
     }
 
     static func < (lhs: YM, rhs: YM) -> Bool {
@@ -26,7 +27,9 @@ struct YM: Hashable, Comparable, Sendable, Codable {
 
     func adding(months n: Int) -> YM {
         let total = year * 12 + (month - 1) + n
-        return YM(total / 12, total % 12 + 1)
+        // Floor division so negative totals still produce months in 1...12.
+        let q = total >= 0 ? total / 12 : (total - 11) / 12
+        return YM(q, total - q * 12 + 1)
     }
 }
 
@@ -75,7 +78,9 @@ enum GameCalendar {
 
     /// Whole days from `a` to `b`, truncated toward zero (as Calendar counts them).
     static func daysBetween(_ a: Date, _ b: Date) -> Int {
-        Int(b.timeIntervalSince(a) / 86_400)
+        let diff = b.timeIntervalSince(a) / 86_400
+        guard diff.isFinite else { return 0 }
+        return Int(diff)
     }
 
     static func daysInMonth(_ date: Date) -> Int {
@@ -142,6 +147,7 @@ enum GameCalendar {
         let f = DateFormatter()
         f.calendar = calendar
         f.timeZone = calendar.timeZone
+        f.locale = Locale(identifier: "en_US")
         f.dateFormat = "EEE d MMM yyyy"
         return f
     }()
@@ -150,6 +156,7 @@ enum GameCalendar {
         let f = DateFormatter()
         f.calendar = calendar
         f.timeZone = calendar.timeZone
+        f.locale = Locale(identifier: "en_US")
         f.dateFormat = "d MMM yyyy"
         return f
     }()
@@ -158,6 +165,7 @@ enum GameCalendar {
         let f = DateFormatter()
         f.calendar = calendar
         f.timeZone = calendar.timeZone
+        f.locale = Locale(identifier: "en_US")
         f.dateFormat = "MMM yyyy"
         return f
     }()
@@ -179,12 +187,16 @@ func interpolate(_ points: [(Double, Double)], at x: Double, extrapolate: Bool =
     if x >= last.0 {
         guard extrapolate, points.count >= 2 else { return last.1 }
         let p = points[points.count - 2]
-        let slope = (last.1 - p.1) / (last.0 - p.0)
+        let dx = last.0 - p.0
+        guard dx != 0 else { return last.1 }
+        let slope = (last.1 - p.1) / dx
         return last.1 + slope * (x - last.0)
     }
     for i in 1..<points.count where x <= points[i].0 {
         let a = points[i - 1], b = points[i]
-        let t = (x - a.0) / (b.0 - a.0)
+        let dx = b.0 - a.0
+        guard dx != 0 else { return b.1 }
+        let t = (x - a.0) / dx
         return a.1 + (b.1 - a.1) * t
     }
     return last.1

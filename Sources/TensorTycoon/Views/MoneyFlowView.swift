@@ -22,11 +22,6 @@ struct MoneyFlowCard: View {
         }
     }
 
-    private func sum(_ f: (MonthRecord) -> Double) -> Double {
-        let ms = months
-        return ms.isEmpty ? 0 : ms.reduce(0) { $0 + f($1) } / Double(ms.count)
-    }
-
     var body: some View {
         let s = state
         let ms = months
@@ -47,10 +42,10 @@ struct MoneyFlowCard: View {
             // 3.9: the income the Finance P&L counts that this list used to leave out.
             Line(name: "Government contracts", amount: avg(\.revContracts), note: "Programme milestones, reimbursements and settlements: lumpy, so not in the run rate."),
             Line(name: "Interest on cash", amount: avg(\.interestIncome), note: "Idle cash in T-bills."),
-            Line(name: "Board tranches & one-offs", amount: avg(\.oneOffIncome), note: "Board-goal tranches, up-front licence fees, grants and gains on stakes you sold."),
+            Line(name: "Board tranches & one-offs", amount: avg(\.oneOffIncome), note: "Board-goal tranches, up-front licence fees, grants, Indie & Efficiency contest cash prizes and gains on stakes you sold."),
         ].filter { $0.amount > 0 }
         let cost: [Line] = [
-            Line(name: "Cloud rentals", amount: avg(\.costRent), note: "Rented chips, hour by hour."),
+            Line(name: "Cloud rentals", amount: avg(\.costRent), note: "Cash paid for rented chips, hour by hour. Non-cash cloud credits offset rentals before hitting cash or this line."),
             Line(name: "Power", amount: avg(\.costPower), note: "Electricity for your own chips."),
             Line(name: "Datacenters & offices", amount: avg(\.costSites), note: "Site fees, office rent, datacenter upkeep."),
             Line(name: "People", amount: avg(\.costPayroll), note: "Salaries of your staff."),
@@ -58,7 +53,7 @@ struct MoneyFlowCard: View {
             Line(name: "Chip design programmes", amount: avg(\.costChipDesign), note: "Your own accelerators: an investment that pays back when they ship."),
             Line(name: "Agent organisations", amount: avg(\.costAgentOrgs), note: "Compute and pay for your agent organisations."),
             Line(name: "Chips made for sale", amount: avg(\.costChips), note: "Cost of goods for chips you sell."),
-            Line(name: "Other: projects, lobbying, fines", amount: avg { $0.costOther + $0.costGroup }, note: "Launch costs, advanced projects, lobbying, security and legal bills, fines."),
+            Line(name: "Other: sprints, projects, fines", amount: avg { $0.costOther + $0.costGroup }, note: "Paper Sprints, launch costs, advanced projects, lobbying, security and legal bills, fines and folded-in divisions' costs."),
             Line(name: "Interest on debt", amount: avg(\.costInterest), note: "Loans and bonds."),
             Line(name: "Taxes", amount: avg(\.taxes), note: "On positive monthly profit."),
         ].filter { $0.amount > 0 }
@@ -77,15 +72,25 @@ struct MoneyFlowCard: View {
             }
             .pickerStyle(.segmented).labelsHidden()
             if ms.isEmpty {
-                Text("No closed months yet.").font(.callout).foregroundStyle(.secondary)
+                EmptyStateView(symbol: "arrow.left.arrow.right", title: "No closed months yet", message: "Switch to \"This month so far\" to view live flow, or wait for your first month to close.", compact: true)
             } else {
+                if span == 2 && ms.count < 3 {
+                    Text("Averaged over \(Fmt.plural(ms.count, "closed month")) so far.").font(.caption).foregroundStyle(.secondary)
+                }
                 HStack(alignment: .top, spacing: 24) {
                     column("Money in", total: rev, sortedLines: sortedRevenue, tint: .green)
                     column("Money out", total: out, sortedLines: sortedCost, tint: .red)
                 }
                 Divider()
                 SpecRow(label: "Operating result", value: signed(rev - out), tone: rev >= out ? .good : .bad)
-                if capex > 0 { SpecRow(label: "Plus hardware & construction (capex, not in the result)", value: Fmt.money(capex)) }
+                if capex > 0 {
+                    SpecRow(label: "Plus hardware, builds & Garage 16 kW (capex, not in result)", value: Fmt.money(capex))
+                        .help("Owned hardware, datacenter construction and Garage 16 kW power circuit upgrades. Capex spends cash without entering the operating result until depreciated.")
+                }
+                if s.cloudCredits > 0 {
+                    Text("Non-cash cloud credits (\(Fmt.money(s.cloudCredits)) left) offset hourly cloud rentals first and stay off cash and this ledger.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 let users = avg(\.users), paid = avg(\.paidUsers)
                 if users > 0 {
                     Text("Per weekly chat user: \(Fmt.price(revConsumer / users))/month in subscriptions · \(Fmt.pct(paid / users)) of users pay · \(Fmt.money(out / users))/month of total costs.")
@@ -99,7 +104,9 @@ struct MoneyFlowCard: View {
         }
     }
 
-    private func signed(_ v: Double) -> String { (v >= 0 ? "+" : "−") + Fmt.money(abs(v)) }
+    private func signed(_ v: Double) -> String {
+        abs(v) < 0.005 ? "$0.00" : (v > 0 ? "+" : "−") + Fmt.money(abs(v))
+    }
 
     private func column(_ title: String, total: Double, sortedLines: [Line], tint: Color) -> some View {
         let denom = max(total, 1)
@@ -132,8 +139,11 @@ struct MoneyFlowCard: View {
                             ))
                         }
                         .frame(height: 5)
+                        .accessibilityHidden(true)
                     }
                     .help(l.note)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityHint(l.note)
                 }
             }
             if sortedLines.isEmpty { Text("Nothing yet.").font(.caption).foregroundStyle(.secondary) }

@@ -16,15 +16,18 @@ enum Evaluations {
     /// About 1% of what training the model cost (real labs spend roughly that on pre-release evaluations), at least
     /// $250K; a model with no run on record is priced from its size.
     static func cost(_ s: GameState, _ m: AIModel) -> Double {
-        let training = s.runs.first { $0.modelID == m.id }?.cost ?? 0
-        let bySize = 250_000 * (1 + m.design.paramsB / 50).squareRoot()
+        let rawTraining = s.runs.first { $0.modelID == m.id }?.cost ?? 0
+        let training = rawTraining.isFinite ? max(0, rawTraining) : 0
+        let paramsB = m.design.paramsB.isFinite ? max(0, m.design.paramsB) : 0
+        let bySize = 250_000 * (1 + paramsB / 50).squareRoot()
         return min(5e7, max(250_000, training * 0.01, bySize))
     }
 
     static func blocker(_ s: GameState, _ m: AIModel) -> String? {
-        if isEvaluated(s, m) { return "\(m.name) has been evaluated." }
+        if m.retired { return "\(m.name) is retired." }
+        if isEvaluated(s, m) { return "\(m.name) has already been evaluated." }
         if let due = m.evalDue { return "Evaluations under way: results on \(due.gameShort)." }
-        if !s.researched.contains("evals_rsp") { return "Research Dangerous-Capability Evals first." }
+        if !s.researched.contains("evals_rsp") { return "Research Dangerous-Capability Evals (RSP) first." }
         let c = cost(s, m)
         if s.cash < c { return "Evaluations cost \(Fmt.money(c)): not enough cash." }
         return nil
@@ -32,13 +35,18 @@ enum Evaluations {
 
     /// Results come in: the model is evaluated, a little safer, and the safety team's findings go into the model card.
     static func daily(_ s: inout GameState) {
+        let hasProbes = s.researched.contains("deception_probes")
+        let bonus = hasProbes ? 5.0 : 3.0
         for i in s.models.indices {
             guard let due = s.models[i].evalDue, s.date >= due else { continue }
             s.models[i].evalDue = nil
             s.models[i].evaluated = true
-            s.models[i].safety = min(100, s.models[i].safety + 3)
+            guard !s.models[i].retired else { continue }
+            s.models[i].safety = min(100, s.models[i].safety + bonus)
+            let euDuty = s.market.euAIAct ? ", and the model meets the EU AI Act's evaluation duty" : ""
+            let probeNote = hasProbes ? " Activation deception probes also screened the checkpoint for sandbagging and strategic deception (safety +\(Int(bonus)))." : " Model safety +\(Int(bonus))."
             Sim.news(&s, "\(s.models[i].name) passes its capability evaluations",
-                     "Red-teamers and outside evaluators finished their dangerous-capability tests. The results are in the model card, and the model meets the EU AI Act's evaluation duty.",
+                     "Red-teamers and outside evaluators finished their dangerous-capability tests. The results are in the model card\(euDuty).\(probeNote)",
                      .company, good: true)
         }
     }

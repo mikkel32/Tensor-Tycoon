@@ -37,8 +37,9 @@ enum RivalIntel {
 
     /// How good your view of the rivals is (0–1): press coverage, paid intel and your own model reading the signals.
     static func quality(_ s: GameState) -> Double {
+        let budget = s.intelBudget.isFinite ? max(0, s.intelBudget) : 0
         var q = 0.12
-        q += 0.5 * log10(1 + s.intelBudget / 2.5e5) / log10(1 + 5e7 / 2.5e5)
+        q += 0.5 * log10(1 + budget / 2.5e5) / log10(1 + 5e7 / 2.5e5)
         q += osint(s)
         q += min(0.08, Double(s.acquiredLabs.count) * 0.03)
         // A competitive-intelligence swarm reading every filing and paper.
@@ -49,12 +50,14 @@ enum RivalIntel {
     /// Your best model reading job posts, papers, import records and power filings (up to +0.25).
     static func osint(_ s: GameState) -> Double {
         guard let m = s.models.filter({ $0.released && !$0.retired }).max(by: { Swarms.agenticX($0) < Swarms.agenticX($1) }) else { return 0 }
-        return 0.25 * clamp(log10(1 + Swarms.quality(m) * 20) / log10(21), 0, 1)
+        let sq = Swarms.quality(m)
+        return 0.25 * clamp(log10(1 + max(0, sq.isFinite ? sq : 0) * 20) / log10(21), 0, 1)
     }
 
     /// The part of intel quality your budget buys.
     static func budgetPart(_ s: GameState) -> Double {
-        0.5 * log10(1 + s.intelBudget / 2.5e5) / log10(1 + 5e7 / 2.5e5)
+        let budget = s.intelBudget.isFinite ? max(0, s.intelBudget) : 0
+        return 0.5 * log10(1 + budget / 2.5e5) / log10(1 + 5e7 / 2.5e5)
     }
 
     /// Half-width of the rumoured launch window 60 days before a release, at your current intel quality.
@@ -109,15 +112,15 @@ enum RivalIntel {
         let y = release.decimalYear
         // Pre-training compute implied by the capability they're aiming for (the game's c is calibrated to real FLOPs).
         let cTarget = Competitors.plannedC(s, compIndex: i, date: release)
-        let flops = pow(10, cTarget + 21 - Competitors.algoGain(y))
-        let perChip = 4e14 * 86_400 * preDays
+        let flops = pow(10, clamp(cTarget + 21 - Competitors.algoGain(y), 10, 35))
+        let perChip = max(1, 4e14 * 86_400 * preDays)
         let chips = min(flops / perChip, max(1, c.computeH100e) * 0.7)
         let siteList = sites(def.id)
         s.competitors[i].project = RivalProject(
             name: Competitors.modelName(def, count: count),
-            codename: codenames[Int(unit(key + "name") * Double(codenames.count)) % codenames.count],
+            codename: codenames[max(0, Int(unit(key + "name") * Double(codenames.count))) % codenames.count],
             count: count, started: started, preEnd: preEnd, release: release,
-            chips: max(8, chips), site: siteList[count % siteList.count], flops: flops,
+            chips: chips.isFinite ? max(8, chips) : 8, site: siteList[abs(count) % siteList.count], flops: flops.isFinite ? flops : 1e20,
             dateBias: gauss(key + "date") * 18, capBias: gauss(key + "cap") * 0.22,
             procedural: count >= def.releases.count && release.decimalYear >= RivalHistory.end)
         sizeRun(&s, i)
@@ -141,9 +144,11 @@ enum RivalIntel {
         guard fresh || s.date < p.preEnd else { return }
         let old = fresh ? 0 : c.runShortfall
         let preDays = Double(max(30, GameCalendar.daysBetween(p.started, p.preEnd)))
-        p.chips = max(8, c.computeH100e * 0.6)
-        p.flops = p.chips * 4e14 * throughput(p.release.decimalYear) * 86_400 * preDays
-        let share = c.computeH100e / RivalEconomy.normalCompute(c, s)
+        p.chips = max(8, c.computeH100e.isFinite ? c.computeH100e * 0.6 : 8)
+        let rawFlops = p.chips * 4e14 * throughput(p.release.decimalYear) * 86_400 * preDays
+        p.flops = rawFlops.isFinite ? max(0, rawFlops) : 0
+        let norm = max(1, RivalEconomy.normalCompute(c, s))
+        let share = (c.computeH100e.isFinite ? max(0, c.computeH100e) : 0) / norm
         let shortfall = min(0.5, 0.35 * max(0, -log10(max(0.01, share))))
         p.cAdjust += old - shortfall
         s.competitors[i].project = p
@@ -282,7 +287,7 @@ enum RivalIntel {
             out.append(Row(id: def.id, lab: def.name, color: def.color, symbol: def.symbol, project: p, outlook: o, threat: threat,
                            last: s.competitors[i].models.last, play: RivalStrategy.play(s.competitors[i]), playReason: s.competitors[i].playReason))
         }
-        return out.sorted { $0.outlook.center < $1.outlook.center }
+        return out.sorted { $0.outlook.center != $1.outlook.center ? $0.outlook.center < $1.outlook.center : $0.id < $1.id }
     }
 
     static let dayMonth: DateFormatter = {
@@ -347,7 +352,7 @@ enum RivalIntel {
             }
             if fire("compute") && today >= GameCalendar.addDays(p.started, 21) && roll("compute") < 0.015 + 0.07 * q {
                 p.leaked.insert("compute")
-                let mine = s.maxRunCompute > 0 ? " — \(Fmt.trim(p.flops / s.maxRunCompute, p.flops > 10 * s.maxRunCompute ? 0 : 1))× your largest run" : ""
+                let mine = s.maxRunCompute > 0 && p.flops.isFinite ? " — \(Fmt.trim(p.flops / s.maxRunCompute, p.flops > 10 * s.maxRunCompute ? 0 : 1))× your largest run" : ""
                 add(&s, def.id, p.count, kind: "compute", reliability: .credible,
                     title: "\(p.codename): a \(Fmt.flops(p.flops))-FLOP run",
                     body: "SemiReport estimates \(p.codename)'s pre-training at about \(Fmt.flops(p.flops)) FLOPs on \(Fmt.count(p.chips)) H100-equivalents\(mine).")
@@ -356,7 +361,7 @@ enum RivalIntel {
                 p.leaked.insert("pre")
                 add(&s, def.id, p.count, kind: "pre", reliability: .credible,
                     title: "\(p.codename) finishes pre-training",
-                    body: "\(lab) moved \(p.codename) into post-training: reinforcement learning on reasoning and agentic tasks, then safety testing.")
+                    body: "\(lab) moved \(p.codename) into post-training: RL on reasoning and agentic tasks, followed by red-teaming and safety evals.")
             }
             if fire("eval") && q > 0.2 && today >= GameCalendar.addDays(p.preEnd, 14) && roll("eval") < 0.01 + 0.05 * q {
                 p.leaked.insert("eval")
@@ -403,7 +408,7 @@ enum RivalIntel {
             // Procedural releases can slip (history is fixed).
             if p.procedural && fire("slip") && today >= GameCalendar.addDays(p.preEnd, 20) && left > 20 {
                 p.leaked.insert("slip")
-                let odds: Double = ["halcyon": 0.3, "aletheia": 0.35, "deepgrove": 0.25].first { $0.key == def.id }?.value ?? 0.2
+                let odds: Double = ["halcyon": 0.3, "aletheia": 0.35, "deepgrove": 0.25][def.id] ?? 0.2
                 if unit("\(key)|slip") < odds {
                     let days = 14 + Int(unit("\(key)|slipdays") * 35)
                     p.release = GameCalendar.addDays(p.release, days)
@@ -439,8 +444,8 @@ enum RivalIntel {
         if let o, let p = s.competitors[i].project {
             // Score the six-weeks-out call on the benchmarks the model actually shipped against.
             let set = Leaderboard.indexSet(s)
-            let c = p.callCenter == nil ? o.c : p.callC
-            let sd = p.callCenter == nil ? o.sd : p.callSD
+            let c = (p.callCenter == nil ? o.c : p.callC).isFinite ? (p.callCenter == nil ? o.c : p.callC) : o.c
+            let sd = (p.callCenter == nil ? o.sd : p.callSD).isFinite ? max(0, p.callCenter == nil ? o.sd : p.callSD) : max(0, o.sd)
             let release = s.date
             func idx(_ x: Double) -> Double { RivalIntel.index(s, i, c: x, on: release, set: set) }
             s.watchRecord.insert(WatchCall(date: s.date, labID: def.id, model: model.name, forecast: idx(c), low: idx(c - 1.28 * sd), high: idx(c + 1.28 * sd),
@@ -486,9 +491,10 @@ enum RivalIntel {
                 p.cAdjust -= 0.03
                 p.rushed = true
                 s.competitors[i].nextRelease = p.release
+                let weeks = max(1, pull / 7)
                 add(&s, def.id, p.count, kind: "codered", reliability: .credible,
                     title: "Code red at \(def.name)",
-                    body: "\(def.name) declared a code red after \(name) topped the charts. \(p.name) is being pulled forward by about \(max(1, pull / 7)) weeks — with less post-training than planned.",
+                    body: "\(def.name) declared a code red after \(name) topped the charts. \(p.name) is being pulled forward by about \(weeks) week\(weeks == 1 ? "" : "s") — with less post-training than planned.",
                     news: true, important: true)
             } else {
                 let push = 21 + Int(unit(key + "d") * 21)
@@ -545,6 +551,6 @@ struct WatchCall: Codable, Hashable, Identifiable {
 
 extension GameState {
     mutating func setIntelBudget(_ amount: Double) {
-        intelBudget = max(0, amount)
+        intelBudget = amount.isFinite ? max(0, amount) : 0
     }
 }

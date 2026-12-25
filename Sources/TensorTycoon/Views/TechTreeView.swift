@@ -315,7 +315,7 @@ struct TechTreeView: View {
                 Text("Click any technique to see prerequisites and downstream unlocks. Double-click an available technique to queue it, or right-click for instant actions.")
                     .font(TypeRamp.caption).foregroundStyle(.secondary)
             }
-            graph(layout: layout, statuses: statuses, selected: selected, path: path, childSet: childSet, visible: visible, xenoGated: xenoGated, filtering: filtering, queueRate: qRate)
+            graph(layout: layout, statuses: statuses, selected: selected, path: path, childSet: childSet, visible: visible, xenoGated: xenoGated, filtering: filtering, shown: shown, queueRate: qRate)
         }
         .onAppear {
             refreshBlockersIfNeeded(s, layout: layout, statuses: statuses)
@@ -363,65 +363,81 @@ struct TechTreeView: View {
 
     // MARK: Controls
 
+    private func clearFilters() {
+        hideResearched = false
+        hideXeno = false
+        category = nil
+        statusFilter = .all
+        blocker = nil
+        query = ""
+    }
+
     @ViewBuilder
     private func controls(_ s: GameState, layout: TechTreeLayout, shown: Int, filtering: Bool, hasXenoGated: Bool) -> some View {
         let blockers = cachedBlockers
-        HStack(spacing: Theme.Space.s) {
-            TextField("Search techniques", text: $query)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 170)
-                .onSubmit { jumpToFirstMatch(layout) }
-            Picker("Category", selection: $category) {
-                Text("All categories").tag(ResearchCategory?.none)
-                Divider()
-                ForEach(layout.lanes.map(\.category)) { c in
-                    Label(c.rawValue, systemImage: c.symbol).tag(Optional(c))
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Theme.Space.s) {
+                    TextField("Search techniques", text: $query)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 180)
+                        .onSubmit { jumpToFirstMatch(layout) }
+                    Picker("Category", selection: $category) {
+                        Text("All categories").tag(ResearchCategory?.none)
+                        Divider()
+                        ForEach(layout.lanes.map(\.category)) { c in
+                            Label(c.rawValue, systemImage: c.symbol).tag(Optional(c))
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 190)
+                    Picker("Status", selection: $statusFilter) {
+                        ForEach(StatusFilter.allCases) { f in Text(f.rawValue).tag(f) }
+                    }
+                    .labelsHidden()
+                    .frame(width: 150)
+                    Picker("Locked by", selection: $blocker) {
+                        Text("Locked by anything").tag(String?.none)
+                        Divider()
+                        ForEach(Array(blockers.prefix(25))) { b in
+                            Text("\(b.name) — holds back \(b.count)").tag(Optional(b.id))
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 210)
+                    .help("Show only what a technique you haven't researched yet is holding back.")
                 }
             }
-            .labelsHidden()
-            .frame(width: 190)
-            Picker("Status", selection: $statusFilter) {
-                ForEach(StatusFilter.allCases) { f in Text(f.rawValue).tag(f) }
-            }
-            .labelsHidden()
-            .frame(width: 150)
-            Picker("Locked by", selection: $blocker) {
-                Text("Locked by anything").tag(String?.none)
-                Divider()
-                ForEach(Array(blockers.prefix(25))) { b in
-                    Text("\(b.name) — holds back \(b.count)").tag(Optional(b.id))
+            HStack(spacing: Theme.Space.s) {
+                Toggle("Hide researched", isOn: $hideResearched)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                if hasXenoGated || hideXeno {
+                    Button {
+                        hideXeno.toggle()
+                    } label: {
+                        Pill(text: hideXeno ? "Show alien-gated" : "Hide alien-gated",
+                             color: hideXeno ? .mint : .orange,
+                             symbol: hideXeno ? "eye" : "eye.slash")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(hideXeno ? "Show alien-gated techniques" : "Hide alien-gated techniques")
+                    .help(hideXeno
+                          ? "Show frontier techniques locked behind alien artifacts."
+                          : "Hide frontier techniques that require an alien artifact you haven't acquired yet.")
                 }
-            }
-            .labelsHidden()
-            .frame(width: 210)
-            .help("Show only what a technique you haven't researched yet is holding back.")
-            Toggle("Hide researched", isOn: $hideResearched)
-                .toggleStyle(.switch)
-                .controlSize(.small)
-            if hasXenoGated || hideXeno {
-                Button {
-                    hideXeno.toggle()
-                } label: {
-                    Pill(text: hideXeno ? "Show xeno" : "Hide alien-gated",
-                         color: hideXeno ? .mint : .orange,
-                         symbol: hideXeno ? "eye" : "eye.slash")
+                if filtering {
+                    Button("Clear filters") {
+                        clearFilters()
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Reset search and every active filter")
+                    Text("\(shown) shown")
+                        .font(TypeRamp.captionNumber)
+                        .foregroundStyle(shown == 0 ? Color.orange : Color.secondary)
                 }
-                .buttonStyle(.plain)
-                .help("Dim or show alien-gated xeno_* frontier techniques when you have no alien artifacts.")
+                Spacer(minLength: 0)
             }
-            if filtering {
-                Button("Clear") {
-                    hideResearched = false
-                    hideXeno = false
-                    category = nil
-                    statusFilter = .all
-                    blocker = nil
-                    query = ""
-                }
-                .buttonStyle(.borderless)
-                Text("\(shown) shown").font(TypeRamp.captionNumber).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
         }
     }
 
@@ -479,26 +495,27 @@ struct TechTreeView: View {
     }
 
     private func legend(year: Double, layout: TechTreeLayout) -> some View {
-        HStack(spacing: Theme.Space.m) {
-            ForEach([TechStatus.researched, .researching, .available, .locked], id: \.word) { st in
-                Label(st == .researching ? "In progress / queued" : st.word, systemImage: st.symbol)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Theme.Space.m) {
+                ForEach([TechStatus.researched, .researching, .available, .locked], id: \.word) { st in
+                    Label(st == .researching ? "In progress / queued" : st.word, systemImage: st.symbol)
+                        .font(TypeRamp.caption)
+                        .foregroundStyle(st.color)
+                }
+                Label("Path to selection", systemImage: "point.topleft.down.to.point.bottomright.curvepath.fill")
                     .font(TypeRamp.caption)
-                    .foregroundStyle(st.color)
+                    .foregroundStyle(Theme.accent)
+                Label("Unlocks next", systemImage: "arrow.turn.down.right")
+                    .font(TypeRamp.caption)
+                    .foregroundStyle(.purple)
+                zoomControls(year: year, layout: layout)
             }
-            Label("Path to selection", systemImage: "point.topleft.down.to.point.bottomright.curvepath.fill")
-                .font(TypeRamp.caption)
-                .foregroundStyle(Theme.accent)
-            Label("Unlocks next", systemImage: "arrow.turn.down.right")
-                .font(TypeRamp.caption)
-                .foregroundStyle(.purple)
-            Spacer(minLength: 0)
-            zoomControls(year: year, layout: layout)
         }
     }
 
     // MARK: Graph
 
-    private func graph(layout: TechTreeLayout, statuses: [TechStatus], selected: Int?, path: Set<Int>, childSet: Set<Int>, visible: [Bool], xenoGated: [Bool], filtering: Bool, queueRate: Double) -> some View {
+    private func graph(layout: TechTreeLayout, statuses: [TechStatus], selected: Int?, path: Set<Int>, childSet: Set<Int>, visible: [Bool], xenoGated: [Bool], filtering: Bool, shown: Int, queueRate: Double) -> some View {
         let z = zoom
         let onPath: Set<Int> = selected.map { path.union([$0]) } ?? []
         let masteries = Dictionary(uniqueKeysWithValues: ResearchCatalog.categoryMastery(state.researched).map { ($0.category, $0) })
@@ -551,8 +568,15 @@ struct TechTreeView: View {
                             if let m {
                                 let pct = Int((m.fraction * 100).rounded())
                                 let spd = Int((m.speedBonus * 100).rounded())
-                                let label = m.tier > 0 ? "\(pct)% · +\(spd)%" : "\(pct)%"
-                                Pill(text: label, color: masteryColor(m.tier))
+                                let mastered = m.nextThreshold == nil
+                                let label = mastered ? "T4 · Mastered" : (m.tier > 0 ? "T\(m.tier) · \(pct)% · +\(spd)%" : "\(pct)%")
+                                let tip = mastered
+                                    ? "\(lane.category.rawValue) — T4 Mastered! +\(spd)% category speed, +\(Fmt.pct(m.rpBonus, decimals: 1)) global RP."
+                                    : (m.tier > 0
+                                       ? "\(lane.category.rawValue) — Tier \(m.tier): +\(spd)% category speed, +\(Fmt.pct(m.rpBonus, decimals: 1)) global RP. Next tier at \(Int(((m.nextThreshold ?? 0.25) * 100).rounded()))%."
+                                       : "\(lane.category.rawValue) — \(m.done)/\(m.total) researched. Reach 25% for Tier 1 (+6% speed, +0.5% global RP).")
+                                Pill(text: label, color: masteryColor(m.tier), symbol: mastered ? "checkmark.seal.fill" : nil)
+                                    .help(tip)
                             }
                         }
                         .frame(width: TechTreeLayout.laneGutter - 16, alignment: .leading)
@@ -614,6 +638,23 @@ struct TechTreeView: View {
             .frame(height: 560)
             .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.tile))
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile).strokeBorder(Theme.hairline, lineWidth: 0.5))
+            .overlay {
+                if filtering && shown == 0 {
+                    VStack {
+                        EmptyStateView(
+                            symbol: "line.3.horizontal.decrease.circle",
+                            title: "No techniques match your filters",
+                            message: "Try clearing one or more filters or broadening your search term.",
+                            actionTitle: "Clear filters",
+                            action: clearFilters,
+                            compact: true
+                        )
+                        .padding(20)
+                        .background(.regularMaterial, in: .rect(cornerRadius: Theme.Radius.tile))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile).strokeBorder(Theme.hairline, lineWidth: 1))
+                    }
+                }
+            }
             .clipShape(.rect(cornerRadius: Theme.Radius.tile))
             .gesture(
                 MagnifyGesture()
@@ -845,10 +886,17 @@ private struct TechNodeView: View, Equatable {
     }
 
     private var help: String {
-        var text = "\(name) — \(status.word)"
-        if let etaDays { text += " (~\(Fmt.days(etaDays)) at current speed)" }
-        if isXenoGated { text += ". Requires an alien artifact to unlock." }
-        else if missing > 0 { text += ". \(missing) prerequisite\(missing == 1 ? "" : "s") still to research." }
+        var text = "\(name) (\(category.rawValue), \(year >= 2027 ? "Future" : "\(Int(year))")) — \(status.word)"
+        if isAuto { text += " (auto-selected by director)" }
+        if let etaDays { text += " (~\(Fmt.days(etaDays)) at current queue speed)" }
+        if isXenoGated { text += ". Locked until you acquire an alien artifact." }
+        else if missing > 0 { text += ". \(Fmt.plural(missing, "prerequisite")) still to research." }
+        else { text += "." }
+        if status == .researched || isXenoGated {
+            text += " Click for details."
+        } else {
+            text += " Click for details · Double-click to queue · Right-click for actions."
+        }
         return text
     }
 }
@@ -986,7 +1034,7 @@ private struct TechDetailPanel: View {
             }
         case .available, .locked:
             HStack(spacing: 8) {
-                Button(missing > 0 ? "Queue path (\(missing) prereq\(missing == 1 ? "" : "s"))" : "Add to queue") {
+                Button(missing > 0 ? "Queue path (\(Fmt.plural(missing, "prereq")))" : "Add to queue") {
                     store.act(missing == 0 ? "Queued \(item.name)" : "Queued \(item.name) and its prerequisites") { $0.queueResearch(item.id) }
                 }
                 .buttonStyle(.bordered)

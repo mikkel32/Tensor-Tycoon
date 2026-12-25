@@ -6,7 +6,10 @@ import Foundation
 enum TrainingProbe {
     static func run(_ base: GameState) {
         var s = base
-        guard let pool = Economy.pools(s).filter({ $0.accel.supportsTraining(.bf16) && $0.owned > 8 }).max(by: { $0.free + ($0.leased) < $1.free + ($1.leased) }) else {
+        guard let pool = Economy.pools(s).filter({ $0.accel.supportsTraining(.bf16) && $0.owned > 8 }).max(by: {
+            let fa = $0.free + $0.leased, fb = $1.free + $1.leased
+            return fa != fb ? fa < fb : $0.accel.id > $1.accel.id
+        }) else {
             print("probe: no owned training pool"); return
         }
         let id = pool.accel.id
@@ -23,7 +26,9 @@ enum TrainingProbe {
 
         // 3. Release & deploy: a finished, unreleased copy of your best model goes live in whole replicas.
         // (a copy of your best model, retired or not, so the probe works on a save where everything is retired).
-        if var m = s.models.filter({ !$0.preview }).max(by: { $0.index < $1.index }) {
+        if var m = s.models.filter({ !$0.preview }).max(by: {
+            $0.index != $1.index ? $0.index < $1.index : $0.id.uuidString > $1.id.uuidString
+        }) {
             m.id = StableID.next()
             m.name = "Probe-Release"
             m.released = false
@@ -54,8 +59,9 @@ enum TrainingProbe {
 
         // 4. Extend / end-early previews at the run's real pace (goodput, LR speed), with every chip group billed.
         var u = base
-        let fd = RunPlanner.bestRecipe(u, accel: pool.accel, chips: max(4, Economy.freeChips(u, id) + (u.leases[id] ?? 0)), days: 60, name: "Probe-2")
-        if u.startTraining(fd) == nil, let i = u.runs.lastIndex(where: { $0.design.name == "Probe-2" }) {
+        let fd = RunPlanner.bestRecipe(u, accel: pool.accel, chips: max(1, Economy.freeChips(u, id) + (u.leases[id] ?? 0)), days: 60, name: "Probe-2")
+        let startErr = u.startTraining(fd)
+        if startErr == nil, let i = u.runs.lastIndex(where: { $0.design.name == "Probe-2" }) {
             for _ in 0..<3 { Sim.advanceDay(&u) }
             let run = u.runs[i]
             let raw = Training.dailyFlops(run, state: u) * Sim.checkpointOverhead(run.interval)
@@ -63,6 +69,6 @@ enum TrainingProbe {
             if let ext = TrainingInterventions.extendPreview(u, run, by: 0.1) {
                 print("probe extend +10%: \(Fmt.trim(ext.days, 1)) days (old raw-pace preview \(Fmt.trim(ext.days * real / max(raw, 1), 1))) · goodput×LR \(Fmt.trim(real / max(raw, 1), 2)) · \(Fmt.money(ext.cost))")
             } else { print("probe extend: no preview (\(run.status))") }
-        } else { print("probe extend: could not start a run: \(u.startTraining(fd) ?? "")") }
+        } else { print("probe extend: could not start a run: \(startErr ?? "")") }
     }
 }

@@ -108,18 +108,18 @@ struct MainMenuView: View {
                             }
                         } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: origin.symbol).font(.title2).foregroundStyle(origin == .government ? .purple : .indigo)
+                                Image(systemName: origin.symbol).font(.title2).foregroundStyle(origin == .government ? Color.purple : Color.indigo)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(origin.title).font(.callout.weight(.semibold))
                                     Text(origin.detail).font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 Image(systemName: settings.origin == origin ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(settings.origin == origin ? Color.accentColor : .secondary)
+                                    .foregroundStyle(settings.origin == origin ? Color.accentColor : Color.secondary)
                             }
-                            .padding(13).frame(maxWidth: .infinity)
+                            .padding(13).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                             .background(settings.origin == origin ? Color.accentColor.opacity(0.18) : Color.black.opacity(0.12), in: .rect(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(settings.origin == origin ? Color.accentColor : .clear))
+                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(settings.origin == origin ? Color.accentColor : Color.clear))
                         }
                         .buttonStyle(.plain)
                     }
@@ -136,9 +136,9 @@ struct MainMenuView: View {
                                     Label(mandate.title, systemImage: mandate.symbol).font(.callout.weight(.semibold))
                                     Text(mandate.detail).font(.caption).foregroundStyle(.secondary)
                                 }
-                                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                                 .background(settings.publicMandate == mandate ? Color.purple.opacity(0.2) : Color.black.opacity(0.1), in: .rect(cornerRadius: 11))
-                                .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(settings.publicMandate == mandate ? .purple : .clear))
+                                .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(settings.publicMandate == mandate ? Color.purple : Color.clear))
                             }
                             .buttonStyle(.plain)
                         }
@@ -210,6 +210,8 @@ struct MainMenuView: View {
             SignaturePicker(signature: $settings.signature)
 
             FoundingKitPicker(kit: $settings.kit, mode: $settings.kitMode, difficulty: settings.difficulty, allowMoney: settings.origin == .startup)   // 3.5
+
+            FoundingDrawbackNote()
 
             BuildSynergyPreview(doctrine: settings.doctrine, background: settings.background, kit: settings.kit)
 
@@ -357,31 +359,49 @@ private struct TraitPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Lab doctrine").font(.subheadline.weight(.semibold))
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 8)], spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Lab doctrine (\(LabDoctrine.allCases.count))").font(.subheadline.weight(.semibold))
+                Text("Shapes your lab's core tradeoffs and synergies.").font(.caption).foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 8, alignment: .top)], spacing: 8) {
                 ForEach(LabDoctrine.allCases) { d in
+                    let isSelected = doctrine == d
+                    let tip = ([d.tagline] + d.pros.map { "+ \($0)" } + d.cons.map { "− \($0)" }).joined(separator: "\n")
                     Button { doctrine = d } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Image(systemName: d.symbol).font(.title3).foregroundStyle(doctrine == d ? Color.accentColor : .secondary)
+                            Image(systemName: d.symbol).font(.title3).foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
                             Text(d.title).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
+                            Text(d.tagline)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2, reservesSpace: true)
                         }
                         .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(doctrine == d ? Color.accentColor.opacity(0.18) : Color.white.opacity(0.05), in: .rect(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(doctrine == d ? Color.accentColor : .clear, lineWidth: 1.5))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .background(isSelected ? Color.accentColor.opacity(0.18) : Color.white.opacity(0.05), in: .rect(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5))
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .help(tip)
+                    .accessibilityLabel("\(d.title). \(d.tagline)")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
             TraitSummary(title: doctrine.title, blurb: doctrine.tagline, pros: doctrine.pros, cons: doctrine.cons)
 
-            Text("Your background").font(.subheadline.weight(.semibold)).padding(.top, 4)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 8)], spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Your background (\(FounderBackground.choosable.count))").font(.subheadline.weight(.semibold))
+                Text("Your founder's experience before day one.").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.top, 4)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 8, alignment: .top)], spacing: 8) {
                 ForEach(FounderBackground.choosable) { b in
+                    let isSelected = background == b
+                    let tip = ([b.blurb] + b.perks.map { "• \($0)" }).joined(separator: "\n")
                     Button { background = b } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Image(systemName: b.symbol).font(.title3).foregroundStyle(background == b ? Color.accentColor : .secondary)
+                            Image(systemName: b.symbol).font(.title3).foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
                             Text(b.title).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
                             Text(b.perks.prefix(2).joined(separator: " · "))
                                 .font(.caption2)
@@ -389,12 +409,15 @@ private struct TraitPicker: View {
                                 .lineLimit(2, reservesSpace: true)
                         }
                         .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(background == b ? Color.accentColor.opacity(0.18) : Color.white.opacity(0.05), in: .rect(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(background == b ? Color.accentColor : .clear, lineWidth: 1.5))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .background(isSelected ? Color.accentColor.opacity(0.18) : Color.white.opacity(0.05), in: .rect(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5))
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .help(tip)
+                    .accessibilityLabel("\(b.title). \(b.blurb)")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
             TraitSummary(title: background.title, blurb: background.blurb, pros: background.perks, cons: [])
@@ -417,17 +440,18 @@ private struct SignaturePicker: View {
                 ForEach(SignatureSecret.allCases) { sig in
                     Button { signature = sig } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Image(systemName: sig.symbol).font(.title3).foregroundStyle(signature == sig ? Color.purple : .secondary)
+                            Image(systemName: sig.symbol).font(.title3).foregroundStyle(signature == sig ? Color.purple : Color.secondary)
                             Text(sig.title).font(.callout.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
                             Text(sig.codename).font(.caption2.monospaced()).foregroundStyle(.secondary)
                         }
                         .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .background(signature == sig ? Color.purple.opacity(0.2) : Color.white.opacity(0.05), in: .rect(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(signature == sig ? Color.purple : .clear, lineWidth: 1.5))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(signature == sig ? Color.purple : Color.clear, lineWidth: 1.5))
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .help("\(sig.title) (\(sig.codename)): \(sig.tagline)")
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
@@ -455,6 +479,42 @@ private struct SignaturePicker: View {
     }
 }
 
+/// Concise callout noting the 4 Wildcard drawback cards that refund kit points in Budget mode.
+private struct FoundingDrawbackNote: View {
+    private static let drawbackIDs = ["export_scrutiny", "tech_debt", "strict_open_charter", "academic_bureaucracy"]
+
+    var body: some View {
+        let cards = Self.drawbackIDs.compactMap { FoundingKit.byID[$0] }
+        if !cards.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus.forwardslash.minus").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                    Text("4 drawback cards in Wildcards").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                    Text("Take optional handicaps to earn extra Budget points (strict open charter also feeds Open Standard).").font(.caption2).foregroundStyle(.secondary)
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 6)], spacing: 6) {
+                    ForEach(cards) { c in
+                        HStack(spacing: 6) {
+                            Image(systemName: c.symbol).font(.caption2).foregroundStyle(.orange).frame(width: 14)
+                            Text(c.name).font(.caption2.weight(.semibold)).lineLimit(1)
+                            Spacer(minLength: 2)
+                            Text("+\(-c.cost) pt").font(.caption2.monospacedDigit().weight(.bold)).foregroundStyle(.orange)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Color.orange.opacity(0.07), in: .rect(cornerRadius: 7))
+                        .help(([c.blurb] + c.pros.map { "+ \($0)" } + c.cons.map { "− \($0)" }).joined(separator: "\n"))
+                    }
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white.opacity(0.04), in: .rect(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.orange.opacity(0.22), lineWidth: 1))
+        }
+    }
+}
+
 private struct BuildSynergyPreview: View {
     let doctrine: LabDoctrine
     let background: FounderBackground
@@ -478,43 +538,49 @@ private struct BuildSynergyPreview: View {
             }
 
             if !active.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 8)], spacing: 8) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 8, alignment: .top)], spacing: 8) {
                     ForEach(active) { syn in
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 Image(systemName: syn.symbol).foregroundStyle(Theme.good)
-                                Text(syn.name).font(.callout.weight(.semibold))
+                                Text(syn.name).font(.callout.weight(.semibold)).lineLimit(1)
                                 Spacer()
                                 Pill("Active", tone: .good)
                             }
                             Text(syn.summary).font(.caption2).foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(9)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .background(Theme.good.opacity(0.14), in: .rect(cornerRadius: 10))
                         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.good.opacity(0.5), lineWidth: 1))
+                        .help("\(syn.name) active on day 1: \(syn.summary)")
                     }
                 }
             }
 
             if !nearMiss.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 8)], spacing: 8) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 8, alignment: .top)], spacing: 8) {
                     ForEach(nearMiss) { syn in
                         let p = syn.progress(doctrine, background, [], kit)
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
                                 Image(systemName: syn.symbol).foregroundStyle(.orange)
-                                Text(syn.name).font(.callout.weight(.semibold))
+                                Text(syn.name).font(.callout.weight(.semibold)).lineLimit(1)
                                 Spacer()
                                 Text("\(p.met)/\(p.total)").font(.caption2.monospacedDigit().weight(.bold)).foregroundStyle(.orange)
                             }
+                            Meter(value: Double(p.met) / Double(max(1, p.total)), tint: .orange, height: 4)
                             Text(syn.requirements).font(.caption2).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                             Text("Unlocks: \(syn.summary)").font(.caption2).foregroundStyle(.tertiary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(9)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .background(Color.orange.opacity(0.08), in: .rect(cornerRadius: 10))
                         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.orange.opacity(0.35), lineWidth: 1))
+                        .help("\(syn.name) — \(p.met)/\(p.total) met. \(syn.requirements)")
                     }
                 }
             }

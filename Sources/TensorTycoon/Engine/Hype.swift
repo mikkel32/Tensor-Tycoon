@@ -51,13 +51,18 @@ enum Hype {
             s.hype.meter = rest(s)
         }
         let (_, _, d) = GameCalendar.components(s.date)
-        // Anticipation: a show on the calendar pulls the meter up toward its cap; otherwise it drifts back to rest.
+        // Anticipation: a show on the calendar pulls the meter up toward its cap; if already above cap, it cools gently.
         if let e = s.hype.event, e.date > s.date {
             let cap = e.format.anticipationCap * (e.kind == .devDay ? 0.8 : 1)
-            if s.hype.meter < cap { s.hype.meter += (cap - s.hype.meter) * 0.04 }
+            if s.hype.meter < cap {
+                s.hype.meter = clamp(s.hype.meter + (cap - s.hype.meter) * 0.04, 0, 100)
+            } else {
+                let floor = max(cap, rest(s))
+                s.hype.meter = clamp(s.hype.meter + (floor - s.hype.meter) * 0.015, 0, 100)
+            }
         } else {
             let r = rest(s)
-            s.hype.meter += (r - s.hype.meter) * (s.hype.meter > r ? 0.03 : 0.05)
+            s.hype.meter = clamp(s.hype.meter + (r - s.hype.meter) * (s.hype.meter > r ? 0.03 : 0.05), 0, 100)
         }
         Stage.daily(&s)
         booth(&s)
@@ -182,7 +187,9 @@ enum Hype {
     static func teaserBlocker(_ s: GameState) -> String? {
         if s.models.isEmpty && s.runs.isEmpty { return "Nothing to tease yet: start training a model." }
         if let t = s.hype.lastTeaser, GameCalendar.daysBetween(t, s.date) < teaserCooldown {
-            return "You teased \(GameCalendar.daysBetween(t, s.date)) days ago. Next from \(GameCalendar.addDays(t, teaserCooldown).gameShort)."
+            let days = GameCalendar.daysBetween(t, s.date)
+            let ago = days == 0 ? "You already teased today." : "You teased \(days) day\(days == 1 ? "" : "s") ago."
+            return "\(ago) Next from \(GameCalendar.addDays(t, teaserCooldown).gameShort)."
         }
         return nil
     }
@@ -195,7 +202,17 @@ enum Hype {
         let n = s.hype.teasers
         let key = "tease|\(RivalIntel.dayIndex(s.date))"
         var gain = teaserGain(s)
-        let text = HypeCatalog.teasers[Int(roll(s, key) * Double(HypeCatalog.teasers.count)) % HypeCatalog.teasers.count]
+        let lateLines: Set<String> = [
+            "We retired AdamW on this run.",
+            "24 hours unattended. One pull request. Zero human edits.",
+            "Zero cloud. One laptop. Bring your hardest prompts.",
+            "Apache weights, raw logs, Friday evening.",
+        ]
+        let lastTeaser = s.hype.drivers.first { $0.text.hasPrefix("Teaser: \"") }.map { String($0.text.dropFirst(9).dropLast()) }
+        var pool = s.year < 2025 ? HypeCatalog.teasers.filter { !lateLines.contains($0) } : HypeCatalog.teasers
+        if let lastTeaser, pool.count > 1 { pool.removeAll { $0 == lastTeaser } }
+        if pool.isEmpty { pool = HypeCatalog.teasers }
+        let text = pool[Int(roll(s, key) * Double(pool.count)) % pool.count]
         s.hype.teasers += 1
         s.hype.lastTeaser = s.date
         let importance = 0.3 + 0.004 * s.hype.meter
@@ -225,7 +242,7 @@ enum Hype {
     static func circuit(_ s: inout GameState, prestige: Double, hype: Double, _ why: String, applicants: Int = 0) {
         s.hype.prestige = clamp(s.hype.prestige + prestige, 0, 100)
         add(&s, hype, why)
-        if applicants > 0 { apply(&s, applicants, why: "after \(why.prefix(1).lowercased() + why.dropFirst())") }
+        if applicants > 0 { apply(&s, applicants, why: "after \(Cast.lowerFirst(why))") }
     }
 
     /// Researchers who saw your talks apply: on the first of the month, one (two above 70 prestige) from 25 prestige.
@@ -362,7 +379,7 @@ enum Hype {
 enum Viral {
     /// Weekly: maybe a moment. Odds rise with hype, users and fame; the bad kind is likelier for a lab with weak safety.
     static func weekly(_ s: inout GameState) {
-        guard let best = s.releasedModels.max(by: { $0.index < $1.index }) else { return }
+        guard let best = s.releasedModels.max(by: { ($0.index, $0.id.uuidString) < ($1.index, $1.id.uuidString) }) else { return }
         guard !s.decisions.contains(where: { $0.kind == Hype.viralUpKind || $0.kind == Hype.viralDownKind }) else { return }
         let key = "viral|\(RivalIntel.dayIndex(s.date))"
         let users = s.consumerUsers
@@ -373,13 +390,34 @@ enum Viral {
         let positive = Hype.roll(s, key + "|tone") >= bad
         let chat = s.chatModelID != nil && users > 1_000
         let api = s.releasedModels.contains(where: \.api)
+        let hasOpen = s.releasedModels.contains(where: \.openWeights)
         let pool = HypeCatalog.viral.filter { d in
             d.positive == positive && s.year >= d.year && (!d.chat || chat) && (!d.api || api)
                 && (d.id != "outage" || s.reliability < 0.985)
+                && (d.id != "open_weights_drop" || hasOpen)
                 && !s.hype.viral.prefix(4).contains { $0.kind == d.id }
         }
         guard let def = Cast.pick(s, "hype|\(key)|def", pool) else { return }
-        fire(&s, def, model: best, key: key)
+        let subject = modelFor(s, def, fallback: best)
+        fire(&s, def, model: subject, key: key)
+    }
+
+    /// Pick the most fitting released model for a viral moment (open weights for open drops, small models for laptop demos, etc.).
+    static func modelFor(_ s: GameState, _ def: ViralDef, fallback: AIModel) -> AIModel {
+        func bestIn(_ xs: [AIModel]) -> AIModel? { xs.max { ($0.index, $0.id.uuidString) < ($1.index, $1.id.uuidString) } }
+        switch def.id {
+        case "open_weights_drop":
+            return bestIn(s.releasedModels.filter(\.openWeights)) ?? fallback
+        case "one_laptop_demo", "uni_bench_sweep":
+            return bestIn(s.releasedModels.filter { $0.design.paramsB <= 16 }) ?? fallback
+        case "student", "devtrend", "zero_shot_repo_rescue", "agent_hackathon_finale":
+            return bestIn(s.releasedModels.filter(\.api)) ?? fallback
+        case "world_sim_viral", "voice_interrupt_demo":
+            if let cid = s.chatModelID, let cm = s.releasedModels.first(where: { $0.id == cid }) { return cm }
+            return fallback
+        default:
+            return fallback
+        }
     }
 
     /// This week's chance of a moment (with a released model): a couple a year for a quiet lab, one every two months
@@ -408,12 +446,25 @@ enum Viral {
             moment.brandDelta = b
             Hype.add(&s, h, "Viral: \(moment.hashtag)")
             Fun.brand(&s, b)
-            s.hype.viralBoost = max(s.hype.viralBoost * 0.3, 0.12 * impact)
+            // Keep any stronger remaining viral/ad lift instead of clobbering it with a smaller hit.
+            let remaining: Double
+            if let d = s.hype.viralDate {
+                let age = Double(GameCalendar.daysBetween(d, s.date))
+                remaining = (age >= 0 && age < 60) ? s.hype.viralBoost * pow(0.5, age / 10) : 0
+            } else {
+                remaining = 0
+            }
+            s.hype.viralBoost = min(0.6, max(remaining, 0.12 * impact))
             s.hype.viralDate = s.date
             Stakeholders.move(&s, ["public": 0.5 * impact], "\(moment.hashtag) went viral")
-            if def.id == "devtrend" || def.id == "student" {
+            let devViral: Set<String> = ["devtrend", "student", "open_weights_drop", "kernel_speedrun", "zero_shot_repo_rescue", "agent_hackathon_finale", "one_laptop_demo", "eval_bounty", "hardware_teardown"]
+            let resViral: Set<String> = ["open_training_logs", "muon_speedrun", "uni_bench_sweep", "eval_bounty"]
+            if devViral.contains(def.id) {
                 s.marketMoves.devEcosystem = min(100, s.marketMoves.devEcosystem + 2 * impact)
                 Stakeholders.move(&s, ["developers": 0.8 * impact], "\(moment.hashtag) trended among developers")
+            }
+            if resViral.contains(def.id) {
+                Stakeholders.move(&s, ["researchers": 0.6 * impact], "\(moment.hashtag) caught researchers' attention")
             }
             // Only a big one is worth asking about ads for; the rest is just a good week.
             let cost = adCost(s)
@@ -497,9 +548,11 @@ enum Viral {
 
     /// The posts that carry a moment, about you, sized to its views.
     static func chatter(_ s: inout GameState, _ def: ViralDef, model: String, key: String, views: Double) {
+        var used: Set<String> = []
         for (k, p) in def.posts.enumerated() {
             let text = Hype.fill(s, p.1, model: model) + (k == 0 && !def.hashtag.isEmpty ? " \(Hype.fill(s, def.hashtag, model: model))" : "")
-            guard let a = Pulse.author(s, pool: p.0, lab: "player", person: "", key: "hype|\(key)|\(k)", avoid: []) else { continue }
+            guard let a = Pulse.author(s, pool: p.0, lab: "player", person: "", key: "hype|\(key)|\(k)", avoid: used) else { continue }
+            used.insert(a.id.isEmpty ? a.handle : a.id)
             let kind: PulseKind = p.0 == "joker" ? .joke : (p.2 < -0.3 ? (p.0 == "worried" ? .safety : .skeptic) : (p.0 == "dev" ? .reaction : .hype))
             Pulse.add(&s, a, text: text, labs: ["player"], tone: p.2, kind: kind, topic: def.hashtag.isEmpty ? def.id : Hype.fill(s, def.hashtag, model: model),
                       importance: 0.5, key: "hype|\(key)|\(k)")

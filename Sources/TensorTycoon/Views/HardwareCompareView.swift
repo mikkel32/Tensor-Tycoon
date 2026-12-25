@@ -5,7 +5,7 @@ import SwiftUI
 /// The photo pill for an accelerator's picture (nothing when the photo shows the chip itself). The label logic
 /// lives with the catalog (`Accelerator.photoLabel` in ImagePicker.swift) so news items can use it too; small
 /// thumbnails use `.acceleratorPhotoLabel(_:)`, which shrinks to a badge.
-struct AcceleratorPhotoLabel: View {
+struct AcceleratorPhotoLabel: View, Equatable {
     let accel: Accelerator
 
     var body: some View {
@@ -82,8 +82,13 @@ struct HardwareCompareView: View {
                             }
                         }
                     }
-                    if chips.count < 2 {
-                        Label("Add at least two chips to compare.", systemImage: "info.circle")
+                    if chips.isEmpty {
+                        EmptyStateView(symbol: "rectangle.split.3x1",
+                                       title: "No chips selected",
+                                       message: "Use “Add a chip” above to compare two to four accelerators side by side.",
+                                       compact: true)
+                    } else if chips.count < 2 {
+                        Label("Add at least one more chip to compare.", systemImage: "info.circle")
                             .font(TypeRamp.caption).foregroundStyle(.secondary)
                     }
                     HStack(spacing: Theme.Space.l) {
@@ -92,10 +97,11 @@ struct HardwareCompareView: View {
                             Text("est.").foregroundStyle(Theme.warning)
                             Text("the game's estimate: the vendor hasn't published it")
                         }
-                        Text("Prices today include market conditions, your deals and partner discounts.")
+                        Text("Dense (non-sparse) specs · $/PF-day uses peak dense precision.")
                     }
                     .font(TypeRamp.micro)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(20)
             }
@@ -119,6 +125,7 @@ struct HardwareCompareView: View {
             Text(a.architecture).font(TypeRamp.micro).foregroundStyle(.secondary).lineLimit(2)
             HStack(spacing: 6) {
                 chipMenu(menuGroups, title: "Change", replacing: a.id)
+                    .accessibilityLabel("Replace \(a.name) in comparison")
                 Button { ids.removeAll { $0 == a.id } } label: { Image(systemName: "minus.circle") }
                     .buttonStyle(.borderless)
                     .help("Remove from the comparison")
@@ -137,6 +144,7 @@ struct HardwareCompareView: View {
                 .overlay(Image(systemName: "plus").font(.title2).foregroundStyle(.secondary))
                 .accessibilityHidden(true)
             chipMenu(menuGroups, title: "Add a chip", replacing: nil)
+                .accessibilityLabel("Add a chip to compare")
         }
         .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
     }
@@ -174,6 +182,7 @@ struct HardwareCompareView: View {
             }
         }
         .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
+        .help(est ? "Estimated by the game — the vendor hasn't published this figure." : (best ? "Best value in this row." : ""))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(row.label), \(a.name): \(text)\(est ? ", estimated" : "")\(best ? ", best" : "")")
     }
@@ -208,16 +217,17 @@ struct CompareRow: Identifiable {
     static func all(_ s: GameState) -> [CompareRow] {
         func dash(_ f: @escaping (Double) -> String) -> (Accelerator, Double?) -> String { { _, v in v.map(f) ?? "—" } }
         func est(_ keys: String...) -> (Accelerator) -> Bool { { a in keys.contains { a.isEstimated($0) } } }
+        func bestEst(_ a: Accelerator) -> Bool { a.isEstimated(a.bestPrecisionLabel.lowercased()) }
         return [
             CompareRow(label: "BF16 / FP16 dense", better: .higher, value: { $0.bf16 > 0 ? $0.bf16 : nil },
                        text: dash(Fmt.tflops), estimated: est("bf16")),
-            CompareRow(label: "FP8 dense", better: .higher, value: { $0.fp8 > 0 ? $0.fp8 : nil },
+            CompareRow(label: "FP8 dense", note: "Transformer Engine / MXFP8", better: .higher, value: { $0.fp8 > 0 ? $0.fp8 : nil },
                        text: dash(Fmt.tflops), estimated: est("fp8")),
-            CompareRow(label: "FP4 dense", better: .higher, value: { $0.fp4 > 0 ? $0.fp4 : nil },
+            CompareRow(label: "FP4 dense", note: "NVFP4 / MXFP4; est. if unpublished", better: .higher, value: { $0.fp4 > 0 ? $0.fp4 : nil },
                        text: dash(Fmt.tflops), estimated: est("fp4")),
             CompareRow(label: "INT8 dense", better: .higher, value: { $0.int8 > 0 ? $0.int8 : nil },
                        text: dash { "\(Fmt.trim($0, 0)) TOPS" }, estimated: est("int8")),
-            CompareRow(label: "Memory", better: .higher, value: { $0.memoryGB },
+            CompareRow(label: "Memory", note: "capacity & HBM generation", better: .higher, value: { $0.memoryGB },
                        text: { a, v in v.map { "\(Fmt.memory($0)) \(a.memoryType)" } ?? "—" }, estimated: est("mem")),
             CompareRow(label: "Memory bandwidth", better: .higher, value: { $0.bandwidthTBs },
                        text: dash { "\(Fmt.trim($0, 2)) TB/s" }, estimated: est("bw")),
@@ -226,7 +236,7 @@ struct CompareRow: Identifiable {
             CompareRow(label: "Interconnect", better: .higher, value: { $0.interconnectGBs > 0 ? $0.interconnectGBs : nil },
                        text: { a, v in v.map { "\(Fmt.trim($0, 0)) GB/s · \(a.interconnect)" } ?? a.interconnect }, estimated: est("ic")),
             CompareRow(label: "Scale-up domain", better: .higher, value: { Double($0.scaleUp) },
-                       text: dash { "\(Fmt.int(Int($0))) chips" }, estimated: { _ in false }),
+                       text: dash { Fmt.plural(Int($0), "chip") }, estimated: { _ in false }),
             CompareRow(label: "Launch price", note: "lower is better", better: .lower, value: { $0.price },
                        text: dash { Fmt.money($0) }, estimated: est("price")),
             CompareRow(label: "Price today", note: "if you can buy it now", better: .lower,
@@ -235,12 +245,26 @@ struct CompareRow: Identifiable {
             CompareRow(label: "Rent today", note: "per chip-hour you'd pay, if rentable now", better: .lower,
                        value: { a in Economy.canRent(a, s) ? Economy.rentQuote(a, s) : nil },   // 3.9: with the surcharge for what you already rent
                        text: dash { "\(Fmt.price($0))/hr" }, estimated: est("rent")),
+            CompareRow(label: "Buy $/PF-day", note: "4-yr amortised · peak dense · lower is better", better: .lower,
+                       value: { a in
+                           guard a.best > 0, Economy.canBuy(a, s), let p = Economy.price(a, s) else { return nil }
+                           return (p / (4 * 365)) / (a.best / 1000.0)
+                       },
+                       text: { a, v in v.map { "\(Fmt.money($0)) (\(a.bestPrecisionLabel))" } ?? "—" },
+                       estimated: { a in a.isEstimated("price") || bestEst(a) }),
+            CompareRow(label: "Rent $/PF-day", note: "today's quote · peak dense · lower is better", better: .lower,
+                       value: { a in
+                           guard a.best > 0, Economy.canRent(a, s), let r = Economy.rentQuote(a, s) else { return nil }
+                           return (r * 24) / (a.best / 1000.0)
+                       },
+                       text: { a, v in v.map { "\(Fmt.money($0)) (\(a.bestPrecisionLabel))" } ?? "—" },
+                       estimated: { a in a.isEstimated("rent") || bestEst(a) }),
             CompareRow(label: "$ per BF16 TFLOP", note: "launch price · lower is better", better: .lower,
                        value: { a in a.price.flatMap { p in a.bf16 > 0 ? p / a.bf16 : nil } },
                        text: dash { Fmt.money($0) }, estimated: est("price", "bf16")),
             CompareRow(label: "Perf per watt", note: "BF16 TFLOPS per kW", better: .higher,
                        value: { a in a.bf16 > 0 && a.tdpW > 0 ? a.bf16 / a.tdpW * 1000 : nil },
-                       text: dash { Fmt.trim($0, $0 < 100 ? 1 : 0) }, estimated: est("bf16", "tdp")),
+                       text: dash { "\(Fmt.trim($0, $0 < 100 ? 1 : 0)) TF/kW" }, estimated: est("bf16", "tdp")),
             CompareRow(label: "Available", better: .none, value: { $0.available.decimal },
                        text: { a, _ in a.available.label }, estimated: { _ in false }),
             CompareRow(label: "Process", better: .none, value: { _ in nil },

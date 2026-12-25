@@ -60,7 +60,7 @@ enum Recipe: String, CaseIterable, Identifiable {
         case .moe: "Sparse experts + your best optimizer and attention. DeepSeek-V3-style efficiency."
         case .reasoning: "Chat + preference tuning + heavy reasoning RL + tools. Math and coding beast."
         case .finetune: "The best open-weights model that fits your chips, made yours in ~10 days."
-        case .boutiqueLora: "Small-GPU specialist fine-tune on an open base. Targets one domain for upside without pre-training cost."
+        case .boutiqueLora: "Small-GPU specialist fine-tune on an open base (≤16 chips). Targets one domain for +0.04 to +0.10 boost without pre-training cost."
         }
     }
 }
@@ -138,25 +138,32 @@ struct ModelLabView: View {
     @ViewBuilder
     private func planStrip(_ s: GameState) -> some View {
         if proposals.isEmpty {
-            let idle = store.derived.pools.reduce(0) { $0 + $1.free }
-            Label(RunPlanner.shortfall(s) ?? (idle < 4 ? "No idle chips to plan a run on: free some from serving, research or leases, or buy more." : "No design on your idle chips would finish a useful run yet; use the recipes below."),
+            let pools = store.derived.pools
+            let anyReady = pools.contains { $0.free >= RunPlanner.minChips(for: $0.accel) }
+            let emptyCopy = anyReady
+                ? "No design on your idle chips would finish a stronger run yet; adjust a recipe below."
+                : "No idle chips ready for a plan (1+ unified/workstation, 2+ consumer, 4+ datacenter): free chips from serving, research or leases, or buy more."
+            Label(RunPlanner.shortfall(s) ?? emptyCopy,
                   systemImage: "wand.and.stars").font(.callout).foregroundStyle(.secondary)
         } else {
             Card {
                 CardHeader(title: "Plan my next model", symbol: "wand.and.stars",
                            subtitle: "Sized to your idle chips with every technique you have researched. A whole-fleet plan mixes chip types: each group trains at its own speed, 85% efficient together.") {
                     Button("Replan") { proposals = RunPlanner.proposals(store.game) }.buttonStyle(.link)
+                        .help("Recompute plans using your current idle chips, cash and research")
                 }
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(proposals) { p in
+                        let chipName = HardwareCatalog.get(p.design.accelID)?.name ?? "chips"
                         VStack(alignment: .leading, spacing: 6) {
                             HStack { Text(p.label).font(.callout.weight(.semibold)); Spacer(); Text("c \(Fmt.trim(p.est.forecast.c, 2))").font(.callout.monospacedDigit()) }
                             Text(p.blurb).font(.caption)
                             Text("\(Fmt.params(p.design.paramsB)) parameters on \(Fmt.tokens(p.design.tokensT)) tokens")
                                 .font(.caption).foregroundStyle(.secondary)
-                            Text(verdict(p)).font(.caption.weight(.semibold)).foregroundStyle(p.vsRival >= 0 ? .green : (p.vsBest ?? 1) > 0 ? .orange : .red)
+                            Text(verdict(p)).font(.caption.weight(.semibold))
+                                .foregroundStyle(p.vsRival >= 0 ? Color.green : ((p.vsBest ?? 1) > 0 ? Color.orange : Color.red))
                             if p.leftOut > 0 {
-                                Text("\(Fmt.int(p.leftOut)) idle \(p.design.accelID.isEmpty ? "" : (HardwareCatalog.get(p.design.accelID)?.name ?? "")) left out: \(p.leftOutWhy).")
+                                Text("\(Fmt.int(p.leftOut)) idle \(chipName) left out: \(p.leftOutWhy).")
                                     .font(.caption2).foregroundStyle(.secondary)
                             }
                             if !p.othersIdle.isEmpty {
@@ -166,9 +173,12 @@ struct ModelLabView: View {
                             HStack {
                                 if p.fromServing > 0 {
                                     Button("Take off serving & start…") { servingPlan = p }.buttonStyle(.borderedProminent)
+                                        .help("Reallocate \(Fmt.plural(p.fromServing, "chip")) from your weakest live deployments to start this run")
                                 } else {
                                     Button("Review & start") { design = p.design; lr = .standard; interval = 0.1; reviewing = true }.buttonStyle(.borderedProminent)
+                                        .help("Load this plan and open the pre-training review")
                                     Button("Edit") { design = p.design; lr = .standard; interval = 0.1 }
+                                        .help("Load this plan into the form below to customise it")
                                 }
                             }
                             .controlSize(.small)
@@ -179,7 +189,7 @@ struct ModelLabView: View {
                     }
                 }
             }
-            .confirmationDialog("Move \(Fmt.int(servingPlan?.fromServing ?? 0)) chips from serving to training?",
+            .confirmationDialog("Move \(Fmt.plural(servingPlan?.fromServing ?? 0, "chip")) from serving to training?",
                                 isPresented: Binding(get: { servingPlan != nil }, set: { if !$0 { servingPlan = nil } }), titleVisibility: .visible) {
                 Button("Take them off serving and start") {
                     if let p = servingPlan, store.act("Training started", { RunPlanner.start(p, &$0) }) { proposals = RunPlanner.proposals(store.game) }
@@ -193,9 +203,20 @@ struct ModelLabView: View {
     }
 
     private func verdict(_ p: RunPlanner.Proposal) -> String {
-        let rival = p.vsRival >= 0 ? "ahead of every rival by \(Fmt.trim(p.vsRival, 2))" : "\(Fmt.trim(-p.vsRival, 2)) behind the best rival"
+        let rival: String
+        if abs(p.vsRival) < 0.005 {
+            rival = "matches the best rival"
+        } else {
+            rival = p.vsRival > 0 ? "ahead of every rival by \(Fmt.trim(p.vsRival, 2))" : "\(Fmt.trim(-p.vsRival, 2)) behind the best rival"
+        }
         guard let b = p.vsBest else { return "No live model of yours; \(rival)" }
-        return (b > 0 ? "+\(Fmt.trim(b, 2)) over your best model; " : "\(Fmt.trim(b, 2)) vs your best model; ") + rival
+        let mine: String
+        if abs(b) < 0.005 {
+            mine = "matches your best model; "
+        } else {
+            mine = b > 0 ? "+\(Fmt.trim(b, 2)) over your best model; " : "−\(Fmt.trim(-b, 2)) vs your best model; "
+        }
+        return mine + rival
     }
 
     /// 3.5: model families — a lineup without a new pre-training run: distil a cheaper tier or post-train a model you have.
@@ -212,11 +233,14 @@ struct ModelLabView: View {
                     ForEach(mine.prefix(8)) { m in Button("\(m.name) · index \(Fmt.score(m.index))") { familySheet = .distill(m.id) } }
                 }
                 .fixedSize()
+                .help("Train a smaller, cheaper student tier from one of your live models")
                 Menu("Post-train") {
                     ForEach(mine.prefix(8)) { m in Button("\(m.name) · index \(Fmt.score(m.index))") { familySheet = .postTrain(m.id) } }
                 }
                 .fixedSize()
+                .help("Ship a point release or domain specialist from an existing model")
                 Button("Model Families") { store.open(.families) }.buttonStyle(.link)
+                    .help("Manage model families, tiers and point releases")
             }
         }
     }
@@ -261,7 +285,7 @@ struct ModelLabView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(selected.map { "Blueprint loaded: \($0.name)" } ?? "Reusable training blueprints").font(.callout.weight(.semibold))
                     Text(selected.map { _ in "Launching keeps its supervision policy and links the measured outcome. Edit the current form, then update it or save a new variant." }
-                         ?? "Save the complete design and launch settings. A blueprint can be launched repeatedly from Training without consuming draft IDs while SwiftUI draws.")
+                         ?? "Save the complete design, launch settings and supervision policy. Re-launch it anytime from Training Runs — every launch still checks hardware, memory and cash.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -271,7 +295,9 @@ struct ModelLabView: View {
                     }
                 }
                 .disabled(sortedBlueprints.isEmpty)
+                .help(sortedBlueprints.isEmpty ? "Save a blueprint first to load it here" : "Fill the form with a saved blueprint's design and launch settings")
                 Button("Save current as blueprint") { editingBlueprint = .draft(design: design, date: s.date) }
+                    .help("Save the current design, learning rate, checkpoint cadence and supervision policy")
                 if var selected {
                     Button("Update from current form") {
                         selected.design = design
@@ -310,18 +336,23 @@ struct ModelLabView: View {
             HStack(spacing: 10) {
                 ForEach(Recipe.allCases) { r in
                     let locked = (r == .moe && !b.has(.moe)) || (r == .reasoning && !b.has(.reasoning)) || ((r == .finetune || r == .boutiqueLora) && !hasOpenModels)
+                    let helpText = locked ? recipeLockReason(r, b, hasOpenModels: hasOpenModels) : r.blurb
                     Button { apply(r, s) } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Image(systemName: r.symbol).font(.title3).foregroundStyle(r.tint)
                                 Spacer()
-                                if locked { Image(systemName: "lock.fill").foregroundStyle(.secondary) }
+                                if r == .boutiqueLora && !locked {
+                                    Pill(text: "≤16 chips", color: .mint)
+                                } else if locked {
+                                    Image(systemName: "lock.fill").foregroundStyle(.secondary)
+                                }
                             }
                             Text(r.rawValue).font(.callout.weight(.semibold))
                             Text(r.blurb).font(.caption2).foregroundStyle(.secondary).lineLimit(3, reservesSpace: true)
                         }
                         .padding(12)
-                        .frame(width: 190, alignment: .leading)
+                        .frame(width: 200, alignment: .leading)
                         .background(LinearGradient(colors: [r.tint.opacity(0.18), r.tint.opacity(0.04)], startPoint: .topLeading, endPoint: .bottomTrailing),
                                     in: .rect(cornerRadius: 14))
                         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(r.tint.opacity(0.3)))
@@ -330,7 +361,9 @@ struct ModelLabView: View {
                     .buttonStyle(.plain)
                     .disabled(locked)
                     .opacity(locked ? 0.5 : 1)
-                    .help(locked ? "Research needed" : r.blurb)
+                    .help(helpText)
+                    .accessibilityLabel(r.rawValue)
+                    .accessibilityHint(helpText)
                 }
             }
             .padding(.bottom, 4)
@@ -338,11 +371,20 @@ struct ModelLabView: View {
         .scrollIndicators(.never)
     }
 
+    private func recipeLockReason(_ r: Recipe, _ b: ResearchBonuses, hasOpenModels: Bool) -> String {
+        switch r {
+        case .moe where !b.has(.moe): "Research Mixture-of-Experts to unlock."
+        case .reasoning where !b.has(.reasoning): "Research Reasoning RL to unlock."
+        case .finetune where !hasOpenModels, .boutiqueLora where !hasOpenModels: "No open-weights models are released yet — wait for one before fine-tuning."
+        default: r.blurb
+        }
+    }
+
     /// What the chosen expert layout costs and buys (built step by step: one long concatenation is too slow to type-check).
     private func moeNote(_ b: ResearchBonuses, _ s: GameState) -> String {
         let l = TrainingExperience.layout(design)
         let keep = HardwareCatalog.get(design.accelID).map { Physics.moeEfficiency(design, accel: $0, bonuses: b) } ?? 1
-        let share = Int((1 / l.fraction).rounded())
+        let share = max(1, Int((1 / max(l.fraction, 1e-9)).rounded()))
         var t = "Each token goes to \(l.active) of \(l.experts) experts (1/\(share) of the weights active). "
         t += "Routing traffic and load imbalance cost \(Fmt.pct(1 - keep, decimals: 0)) of training throughput"
         if !s.researched.contains("dualpipe") { t += " (DualPipe research hides most of it)" }
@@ -434,7 +476,7 @@ struct ModelLabView: View {
         case .boutiqueLora:
             design.chips = max(1, min(usable(design.accelID), 16))
             guard pickFinetuneBase(s) else {
-                store.show("No open model fits your cluster's memory. Rent bigger chips or research model parallelism.", error: true)
+                store.show("No open model fits your cluster's memory for Boutique LoRA. Try a smaller open model, more chips, or research model parallelism.", error: true)
                 return
             }
             design.objective = .coding
@@ -488,6 +530,8 @@ struct ModelLabView: View {
                             }
                             .buttonStyle(.plain)
                             .help(o.blurb)
+                            .accessibilityLabel(o.label)
+                            .accessibilityAddTraits(on ? .isSelected : [])
                         }
                     }
                     Text(design.objective.blurb + " It works through the settings below, so the forecast shows exactly what it buys.")
@@ -544,10 +588,12 @@ struct ModelLabView: View {
                                                               set: { design.activeFraction = $0; design.experts = 0 })) {
                             ForEach(TrainingExperience.expertLayouts) { l in
                                 let locked = l.needsFine && !b.has(.fineMoE)
-                                Text(locked ? "1/\(Int((1 / l.fraction).rounded())) 🔒" : "1/\(Int((1 / l.fraction).rounded()))").tag(l.fraction).disabled(locked)
+                                let denom = max(1, Int((1 / max(l.fraction, 1e-9)).rounded()))
+                                Text(locked ? "1/\(denom) 🔒" : "1/\(denom)").tag(l.fraction).disabled(locked)
                             }
                         }
                         .pickerStyle(.segmented)
+                        .help("Share of weights activated per token. Sparser models get more capacity per FLOP but move more traffic.")
                         let standard = TrainingExperience.experts(for: design.activeFraction)
                         Picker("Expert pool", selection: Binding(get: { design.experts == 0 ? standard.experts : design.experts },
                                                                  set: { design.experts = $0 == standard.experts ? 0 : $0 })) {
@@ -557,6 +603,7 @@ struct ModelLabView: View {
                             }
                         }
                         .pickerStyle(.segmented)
+                        .help("Total experts routed per layer. Pools above 64 require fine-grained MoE research.")
                         Text(moeNote(b, s))
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -605,6 +652,9 @@ struct ModelLabView: View {
                         Text("1M").tag(1000).disabled(!b.has(.context1m))
                     }
                     .pickerStyle(.segmented)
+                    .help("Longer contexts boost long-document & codebase tasks but increase activation and KV-cache memory. Unlocks: 32K (Long Context 32K), 128K & 256K (128K Context), 512K & 1M (1M-token Context / Ring Attention).")
+                    Text(contextCaption(b))
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
 
                 Card {
@@ -619,7 +669,8 @@ struct ModelLabView: View {
                         LogSlider(value: $design.tokensT, range: 0.0005...tokenCap, label: design.mode == .scratch ? "Training tokens" : "Student tokens", valueText: Fmt.tokens(design.tokensT))
                         HStack {
                             let ratio = design.tokensT * 1000 / max(design.activeParamsB, 0.001)
-                            Text(verbatim: "\(Int(ratio)) tokens per parameter").font(.caption).foregroundStyle(.secondary)
+                            let ratioInt = ratio.isFinite ? max(0, Int(ratio.rounded())) : 0
+                            Text(verbatim: "\(Fmt.plural(ratioInt, "token")) per parameter").font(.caption).foregroundStyle(.secondary)
                             Spacer()
                             if design.mode == .scratch && b.has(.scalingLaws) {
                                 Button(b.researchedChinchilla ? "Compute-optimal" : "Kaplan rule") {
@@ -649,8 +700,9 @@ struct ModelLabView: View {
                         HStack {
                             Text("Synthetic share")
                             Slider(value: $design.syntheticShare, in: 0...0.5, step: 0.05)
-                                .accessibilityLabel("Synthetic share").accessibilityValue("\(Int(design.syntheticShare * 100)) percent")
-                            Text("\(Int(design.syntheticShare * 100))%").monospacedDigit().frame(width: 40, alignment: .trailing)
+                                .accessibilityLabel("Synthetic share").accessibilityValue("\(Int((design.syntheticShare * 100).rounded())) percent")
+                                .help("Share of synthetic/generated training data. Moderate doses help quality; above 30% risks model collapse.")
+                            Text("\(Int((design.syntheticShare * 100).rounded()))%").monospacedDigit().frame(width: 40, alignment: .trailing)
                                 .foregroundStyle(design.syntheticShare > 0.3 ? Color.orange : Color.primary)
                         }
                     }
@@ -661,8 +713,9 @@ struct ModelLabView: View {
                     Card {
                         CardHeader(title: "Optimization & operations", symbol: "dial.medium") {
                             Button("Advanced…") { advanced = true }.buttonStyle(.link)
+                                .help("Expand optimizer, precision, LR schedule, checkpointing, memory plan and hot-spare controls")
                         }
-                        Text("\(design.optimizer.rawValue) · \(design.precision.short) · \(design.schedule.rawValue) · \(lr.label.lowercased()) learning rate · checkpoint every \(Int(interval * 100))%\(autoRollback ? " · auto-rollback" : "")")
+                        Text("\(design.optimizer.rawValue) · \(design.precision.short) · \(design.schedule.rawValue) · \(lr.label.lowercased()) learning rate · checkpoint every \(Int((interval * 100).rounded()))%\(autoRollback ? " · auto-rollback" : "")")
                             .font(.caption).foregroundStyle(.secondary)
                         opsCoverageRow(s)
                     }
@@ -693,6 +746,7 @@ struct ModelLabView: View {
                             Text("25%").tag(0.25)
                         }
                         .pickerStyle(.segmented)
+                        .help("How often checkpoints are saved and evaluated during pre-training")
                         Text("Each checkpoint runs evals and updates the projection. Saving costs \(Fmt.pct(1 - Sim.checkpointOverhead(interval), decimals: 1)) of throughput at this interval; a loss-spike rollback loses on average half an interval of pre-training.")
                             .font(.caption).foregroundStyle(.secondary)
                         Toggle("Auto-rollback on loss spikes", isOn: $autoRollback).toggleStyle(.switch)
@@ -706,8 +760,9 @@ struct ModelLabView: View {
                             Text("5%").tag(0.05)
                         }
                         .pickerStyle(.segmented)
+                        let spareCount = Int(Double(design.chips) * design.spares)
                         Text(design.spares > 0
-                             ? "\(Fmt.int(Int(Double(design.chips) * design.spares))) chips stand by to replace a failed node in seconds: \(Fmt.pct(1 - Physics.spareRecovery(design.spares), decimals: 0)) less time lost per failure, \(Fmt.pct(design.spares, decimals: 0)) less compute."
+                             ? "\(Fmt.plural(spareCount, "chip")) \(spareCount == 1 ? "stands" : "stand") by to replace a failed node in seconds: \(Fmt.pct(1 - Physics.spareRecovery(design.spares), decimals: 0)) less time lost per failure, \(Fmt.pct(design.spares, decimals: 0)) less compute."
                              : "No spares: every failure waits for the job to be rescheduled. Worth it on big clusters, where failures come every few minutes.")
                             .font(.caption).foregroundStyle(.secondary)
                         opsCoverageRow(s)
@@ -762,7 +817,7 @@ struct ModelLabView: View {
                 })) {
                     ForEach(d.pools) { p in
                         let leased = s.leases[p.accel.id] ?? 0
-                        Text("\(p.accel.name) — \(p.free) free of \(p.total)\(leased > 0 ? ", \(Fmt.int(leased)) leased out" : "")").tag(p.accel.id)
+                        Text("\(p.accel.name) — \(Fmt.int(p.free)) free of \(Fmt.int(p.total))\(leased > 0 ? ", \(Fmt.int(leased)) leased out" : "")").tag(p.accel.id)
                     }
                 }
                 // 3.9: chips leased out count (`usable`): starting the run recalls them, which this note says.
@@ -773,13 +828,17 @@ struct ModelLabView: View {
                     QuantityPicker(value: $design.chips, range: 1...max(1, usable(design.accelID)))
                 }
                 if design.chips > free {
-                    Text("Starting recalls \(Fmt.int(design.chips - free)) leased-out chips: their lease income stops.")
+                    Text("Starting recalls \(Fmt.plural(design.chips - free, "leased-out chip")): their lease income stops.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 helperRows(s)
                 if let a = HardwareCatalog.get(design.accelID) {
                     Text("\(Fmt.tflops(a.trainTFLOPS(design.precision))) \(design.precision.short) per chip · \(Fmt.memory(a.memoryGB)) \(a.memoryType) · scale-up domain \(a.scaleUp)")
                         .font(.caption).foregroundStyle(.secondary)
+                    if let hint = clusterHint(a) {
+                        Label(hint, systemImage: "desktopcomputer")
+                            .font(.caption2).foregroundStyle(.mint)
+                    }
                 }
             }
         }
@@ -796,14 +855,24 @@ struct ModelLabView: View {
         let hasDistillTrait = s.traits.distill > 0
         let taxRemoved = hasLora || hasDistillTrait
         let targeted = design.dataMix != .balanced || design.objective != .general
-        let boost = targeted ? min(0.10, 0.04 + (hasLora ? 0.02 : 0) + (hasMultiLora ? 0.02 : 0) + min(0.02, max(0, s.traits.distill) * 0.2)) : 0
+        let distillBonus = min(0.02, max(0, s.traits.distill) * 0.2)
+        let boost = targeted ? min(0.10, 0.04 + (hasLora ? 0.02 : 0) + (hasMultiLora ? 0.02 : 0) + distillBonus) : 0
+        let boostParts: [String] = {
+            var p = ["+0.04 base"]
+            if hasLora { p.append("+0.02 LoRA") }
+            if hasMultiLora { p.append("+0.02 Multi-LoRA") }
+            if distillBonus > 0.001 { p.append("+\(Fmt.trim(distillBonus, 2)) distill trait") }
+            return p
+        }()
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Image(systemName: hasLora ? "checkmark.seal.fill" : "sparkles").foregroundStyle(hasLora ? .green : .mint)
+                Image(systemName: taxRemoved ? "checkmark.seal.fill" : "sparkles")
+                    .foregroundStyle(taxRemoved ? Color.green : Color.mint)
                 Text(taxRemoved ? "Zero general-capability tax" : "LoRA / specialist fine-tuning").font(.caption.weight(.semibold))
                 Spacer()
                 if targeted {
                     Pill(text: "+\(Fmt.trim(boost, 2)) domain", color: .mint)
+                        .help("Domain specialist bonus (\(boostParts.joined(separator: " ")), capped at +0.10)")
                 }
             }
             Text(taxRemoved
@@ -811,11 +880,12 @@ struct ModelLabView: View {
                  : "Without LoRA & QLoRA (or a distillation trait), open-weights fine-tunes carry a −0.02 general-capability tax.")
                 .font(.caption2).foregroundStyle(.secondary)
             Text(targeted
-                 ? "Specialist boost active (+\(Fmt.trim(boost, 2)) on targeted skills\(hasMultiLora ? ", with Multi-LoRA bonus" : "")). Pick a non-General objective or focused data mix to target the skills that matter."
+                 ? "Specialist boost active (+\(Fmt.trim(boost, 2)) on targeted skills: \(boostParts.joined(separator: ", ")))."
                  : "Pick a non-General objective above or a focused data mix below to earn a +0.04 to +0.10 specialist domain boost instead of a flat general run.")
                 .font(.caption2).foregroundStyle(targeted ? Color.primary : Color.orange)
             LabeledPicker(title: "Data mix", selection: $design.dataMix, options: DataMix.allCases, enabled: { _ in true })
                 .font(.caption)
+            Text(design.dataMix.detail).font(.caption2).foregroundStyle(.secondary)
             if !hasLora {
                 Button("Open Research for LoRA & QLoRA") {
                     store.researchTab = .tree
@@ -823,11 +893,30 @@ struct ModelLabView: View {
                 }
                 .buttonStyle(.link)
                 .font(.caption2)
+                .help("Open the Research tree to queue LoRA & QLoRA")
             }
         }
         .padding(10)
         .background(Color.mint.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.inset))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(Color.mint.opacity(0.28), lineWidth: 0.7))
+    }
+
+    private func contextCaption(_ b: ResearchBonuses) -> String {
+        if b.has(.context1m) { return "All context windows unlocked up to 1M tokens." }
+        if b.has(.context128k) { return "256K is ready. Research 1M-token Context (Ring Attention) to unlock 512K and 1M." }
+        if b.has(.context32k) { return "Research 128K Context to unlock 128K & 256K; Ring Attention unlocks 512K & 1M." }
+        return "Research 32K context first, then 128K Context (unlocks 128K/256K) and Ring Attention (512K/1M)."
+    }
+
+    private func clusterHint(_ a: Accelerator) -> String? {
+        let minC = RunPlanner.minChips(for: a)
+        if a.weightStreaming || a.cls == .workstation || a.memoryGB >= 128 {
+            return "Unified / high-memory sizing: runs and plans work from \(Fmt.plural(minC, "chip")) — ideal for Boutique LoRA and local prototyping."
+        }
+        if a.cls == .consumer {
+            return "Consumer GPU sizing: plans work from \(Fmt.plural(minC, "chip")) — pair Boutique LoRA for ≤16B specialist models without datacenter spend."
+        }
+        return nil
     }
 
     /// 3.9: chips of a type a run can start on: idle plus leased out (starting recalls the leases, as the planner assumes).
@@ -849,6 +938,7 @@ struct ModelLabView: View {
                     }
                     Spacer()
                     Button("Remove") { design.helpers.removeAll { $0.accelID == h.accelID } }.buttonStyle(.link)
+                        .help("Remove this helper chip group from the run design")
                 }
             }
             Text("Helper groups train beside the lead chips, each at its own speed (85% efficient together). Their chips fail, need ops agents, draw power and cost money like the lead's.")
@@ -872,7 +962,10 @@ struct ModelLabView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            if full - now > 0.02 { Button("Agent Swarms") { store.open(.swarms) }.controlSize(.small) }
+            if full - now > 0.02 {
+                Button("Agent Swarms") { store.open(.swarms) }.controlSize(.small)
+                    .help("Assign training-ops agents to cut failure downtime on this cluster")
+            }
         }
     }
 
@@ -954,7 +1047,7 @@ private func mixerNote(_ m: MixerKind, _ s: GameState) -> String {
     case .alien:
         guard let a = Xeno.best(s) else { return "Your agents haven't found an alien architecture yet." }
         let legible = Xeno.legibility(a, s)
-        return "\(a.name), found by your agents: trains like ×\(Fmt.trim(a.multiplier, 1)) the compute and serves cheaper — but humans follow only \(Int(legible * 100))% of it (up to −\(Int(25 * (1 - legible))) safety)."
+        return "\(a.name), found by your agents: trains like ×\(Fmt.trim(a.multiplier, 1)) the compute and serves cheaper — but humans follow only \(Int((legible * 100).rounded()))% of it (up to −\(Int((25 * (1 - legible)).rounded())) safety)."
     }
 }
 
@@ -1024,7 +1117,7 @@ struct ForecastPanel: View {
                                 if let comparable {
                                     Text("Comparable to \(comparable.name) (\(comparable.lab), \(comparable.date.label))").font(.caption.weight(.semibold))
                                 }
-                                Text("Final loss ≈ \(String(format: "%.3f", f.finalLoss)) · task horizon ≈ \(BenchmarkCatalog.formatHorizon(BenchmarkCatalog.taskHorizonMinutes(profile)))")
+                                Text("Final loss ≈ \(f.finalLoss.isFinite ? String(format: "%.3f", f.finalLoss) : "—") · task horizon ≈ \(BenchmarkCatalog.formatHorizon(BenchmarkCatalog.taskHorizonMinutes(profile)))")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -1041,7 +1134,7 @@ struct ForecastPanel: View {
                             if est.toy {
                                 Label("Experiment-sized: no bugs or other mid-run incidents", systemImage: "checkmark.shield").foregroundStyle(.secondary)
                             } else {
-                                Label("\(Int(f.bugRisk * 100))% chance of a silent bug", systemImage: "ladybug").foregroundStyle(f.bugRisk > 0.2 ? Color.orange : Color.secondary)
+                                Label("\(Int((f.bugRisk * 100).rounded()))% chance of a silent bug", systemImage: "ladybug").foregroundStyle(f.bugRisk > 0.2 ? Color.orange : Color.secondary)
                             }
                         }
                         .font(.caption)
@@ -1064,8 +1157,9 @@ struct ForecastPanel: View {
                                     }
                                 }
                                 HStack {
+                                    let elo = BenchmarkCatalog.arenaElo(c: f.c + lr.qualityBonus, bonus: f.arena)
                                     Text("LMArena Elo").font(.caption).frame(width: 174, alignment: .leading)
-                                    Text(verbatim: "≈ \(Int(BenchmarkCatalog.arenaElo(c: f.c + lr.qualityBonus, bonus: f.arena)))").font(.caption.monospacedDigit().weight(.semibold))
+                                    Text(verbatim: elo.isFinite ? "≈ \(Int(elo.rounded()))" : "—").font(.caption.monospacedDigit().weight(.semibold))
                                     Spacer()
                                 }
                             }
@@ -1103,7 +1197,7 @@ struct ForecastPanel: View {
                     }
                     HStack(spacing: 8) {
                         Image(systemName: est.memory.ok ? "checkmark.seal.fill" : "xmark.octagon.fill")
-                            .foregroundStyle(est.memory.ok ? .green : .red)
+                            .foregroundStyle(est.memory.ok ? Color.green : Color.red)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(est.memory.ok ? "Fits in memory" : "Doesn't fit in memory").font(.callout.weight(.semibold))
                             Text("Needs \(Fmt.memory(est.memory.needGB)). \(est.memory.note)").font(.caption).foregroundStyle(.secondary)
@@ -1117,13 +1211,13 @@ struct ForecastPanel: View {
                             Label(adv.blocked ? "This run would stall: expected goodput \(Fmt.pct(adv.goodput, decimals: 0))"
                                               : "Failures will slow this run: expected goodput \(Fmt.pct(adv.goodput, decimals: 0))",
                                   systemImage: adv.blocked ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
-                                .font(.callout.weight(.semibold)).foregroundStyle(adv.blocked ? .red : .orange)
+                                .font(.callout.weight(.semibold)).foregroundStyle(adv.blocked ? Color.red : Color.orange)
                             Text(adv.headline).font(.caption)
                             ForEach(adv.fixes, id: \.self) { fix in
                                 Label(fix, systemImage: "wrench.and.screwdriver").font(.caption).foregroundStyle(.secondary)
                             }
                             if let n = TrainingExperience.leadChips(forTotal: adv.healthyChips, design) {
-                                Button("Use \(Fmt.int(n)) \(HardwareCatalog.get(design.accelID)?.name ?? "") chips") { resize(n) }
+                                Button("Use \(Fmt.int(n)) \(HardwareCatalog.get(design.accelID)?.name ?? "chips")") { resize(n) }
                                     .controlSize(.small)
                             }
                         }
@@ -1153,6 +1247,14 @@ struct ForecastPanel: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .disabled(!est.memory.ok || blocked || noBase)
+                .help(!est.memory.ok ? "Reduce parameters, context window or switch memory plan so the model fits in chip memory."
+                      : (noBase ? (design.mode == .distill ? "Pick a teacher model above first." : "Pick a base model above first.")
+                      : (blocked ? "Cluster goodput is below \(Fmt.pct(Training.goodputFloor, decimals: 0)) — shrink the cluster or add ops agents."
+                      : (est.toy ? "Starts this small experiment immediately." : "Opens the pre-training review before committing chips and cash."))))
+                if !est.memory.ok {
+                    Text("Doesn't fit in memory (\(Fmt.memory(est.memory.needGB)) needed). Shrink parameters, shorten context, add chips, or enable checkpointing/offload under Advanced.")
+                        .font(.caption).foregroundStyle(.red)
+                }
                 if noBase {
                     Text(design.mode == .distill ? "Pick a teacher model above first." : "Pick a base model above first.")
                         .font(.caption).foregroundStyle(.orange)
@@ -1198,7 +1300,7 @@ struct BandStrip: View, Equatable {
     var body: some View {
         Canvas { ctx, size in
             let w = size.width
-            let x: (Double) -> CGFloat = { v in w * CGFloat(clamp(v, 0, 100) / 100) }
+            let x: (Double) -> CGFloat = { v in w * CGFloat(v.isFinite ? clamp(v, 0, 100) / 100 : 0) }
             let trackY: CGFloat = 13
             let trackH: CGFloat = 8
             ctx.fill(Path(roundedRect: CGRect(x: 0, y: trackY, width: w, height: trackH), cornerRadius: trackH / 2),
@@ -1259,11 +1361,13 @@ struct DriverList: View {
                     Text(d.name).font(.caption).frame(width: 190, alignment: .leading).lineLimit(1)
                         .help(d.detail)
                     DriverBar(value: d.value).equatable()
-                    Text(d.kind == .skill ? "+\(Fmt.trim(d.value, 2))" : "×\(Fmt.trim(d.multiplier, d.multiplier < 10 ? 2 : 0))")
+                    Text(d.kind == .skill ? (d.value >= 0 ? "+\(Fmt.trim(d.value, 2))" : Fmt.trim(d.value, 2)) : "×\(Fmt.trim(d.multiplier, d.multiplier < 10 ? 2 : 0))")
                         .font(.caption.monospacedDigit().weight(.semibold))
                         .foregroundStyle(d.value >= 0 ? Color.green : Color.orange)
                         .frame(width: 52, alignment: .trailing)
+                        .help(d.detail)
                 }
+                .accessibilityElement(children: .combine)
             }
         }
         .padding(10)
@@ -1277,14 +1381,16 @@ private struct DriverBar: View, Equatable {
     var body: some View {
         Canvas { ctx, size in
             let mid = size.width / 2
-            let len = min(mid, CGFloat(abs(value)) / 0.6 * mid)
-            let rect = CGRect(x: value >= 0 ? mid : mid - len, y: 3, width: max(2, len), height: 7)
-            let tint: Color = value >= 0 ? .green : .orange
+            let safeVal = value.isFinite ? value : 0
+            let len = min(mid, CGFloat(abs(safeVal)) / 0.6 * mid)
+            let rect = CGRect(x: safeVal >= 0 ? mid : mid - len, y: 3, width: max(2, len), height: 7)
+            let tint: Color = safeVal >= 0 ? .green : .orange
             ctx.fill(Path(rect), with: .color(tint))
             ctx.fill(Path(CGRect(x: mid, y: 0, width: 1, height: size.height)),
                      with: .color(Color.secondary.opacity(0.3)))
         }
         .frame(height: 13)
+        .accessibilityHidden(true)
     }
 }
 
@@ -1299,11 +1405,13 @@ struct LossForecastChart: View, Equatable {
     }
 
     var body: some View {
-        let points: [(Double, Double, Double, Double)] = (0..<40).map { i in
-            let t = design.tokensT * pow(10, -2 + 2 * Double(i) / 39)
-            let raw = ForecastEngine.loss(paramsB: design.activeParamsB, tokensT: t)
+        let points: [(Double, Double, Double, Double)] = (0..<40).compactMap { i in
+            let t = max(design.tokensT, 1e-6) * pow(10, -2 + 2 * Double(i) / 39)
+            let raw = ForecastEngine.loss(paramsB: max(design.activeParamsB, 1e-6), tokensT: t)
             func shifted(_ g: Double) -> Double { ForecastEngine.E + (raw - ForecastEngine.E) * pow(10, -ForecastEngine.gamma * g) }
-            return (t, shifted(gain), shifted(gain - 1.28 * sigma), shifted(gain + 1.28 * sigma))
+            let mid = shifted(gain), lo = shifted(gain - 1.28 * sigma), hi = shifted(gain + 1.28 * sigma)
+            guard t.isFinite, mid.isFinite, lo.isFinite, hi.isFinite else { return nil }
+            return (t, mid, lo, hi)
         }
         Chart {
             ForEach(Array(points.enumerated()), id: \.offset) { _, p in
@@ -1351,13 +1459,14 @@ private struct TargetPlanner: View {
                     let factor = pow(10, need - base.c)
                     let flops = (est.flops + est.postFlops) * factor
                     let perDay = Physics.flopsPerDay(design, state: s)
-                    let days = flops / max(perDay, 1)
-                    let cost = est.dailyCost * days
+                    let days = perDay > 0 ? flops / perDay : .infinity
+                    let cost = days.isFinite ? est.dailyCost * days : .infinity
+                    let vsCurrent = factor.isFinite && factor > 0 ? (factor >= 1 ? "\(Fmt.trim(factor, 1))× more" : "\(Fmt.trim(1 / factor, 1))× less") : "—"
                     HStack(spacing: 18) {
                         PlannerStat(label: "Compute needed", value: Fmt.flops(flops))
                         PlannerStat(label: "On this cluster", value: Fmt.days(days), tint: days > 180 ? .orange : .primary)
                         PlannerStat(label: "Cost", value: Fmt.money(cost), tint: cost > s.cash ? .red : .primary)
-                        PlannerStat(label: "vs. current design", value: factor >= 1 ? "\(Fmt.trim(factor, 1))× more" : "\(Fmt.trim(1 / factor, 1))× less")
+                        PlannerStat(label: "vs. current design", value: vsCurrent)
                     }
                     HStack {
                         Button("Size the run for this target") {
@@ -1365,8 +1474,9 @@ private struct TargetPlanner: View {
                             store.show("Sized for index \(Fmt.score(target)) — check memory and time" + (note.map { ". \($0)" } ?? ""))
                         }
                         .buttonStyle(.bordered)
+                        .disabled(!factor.isFinite || factor <= 0)
                         if days > 120 {
-                            Text("Tip: more chips or better techniques bring this under 3 months.")
+                            Text("Tip: more chips or better techniques bring this under 4 months.")
                                 .font(.caption).foregroundStyle(.orange)
                         }
                     }
@@ -1437,6 +1547,7 @@ struct StagePlan: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .layoutPriority(max(0.05, share))
+                    .help("\(st.name): ~\(Fmt.days(max(share * days, 0.1))) (\(Fmt.pct(share, decimals: 0)) of compute)")
                 }
             }
         }

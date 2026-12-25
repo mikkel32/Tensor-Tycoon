@@ -18,10 +18,36 @@ enum SecurityOps {
         level.upkeep * sizeFactor(s) * (1 - discount(s))
     }
 
-    /// How badly attackers want your weights: 0 when you're far behind, ~2 when you lead the world.
+    /// How badly attackers want your weights: 0 when you're far behind (or only have published open weights), ~2 when you lead the world.
     static func attractiveness(_ s: GameState) -> Double {
-        guard let best = s.models.filter({ !$0.retired }).map(\.c).max() else { return 0 }
+        guard let best = s.models.filter({ !$0.retired && !($0.released && $0.openWeights) }).map(\.c).max(), best.isFinite else { return 0 }
         return clamp(best - Macro.frontier(s.year) + 1.2, 0, 2.2)
+    }
+
+    /// Plain-language early and ongoing security guidance, keeping small-lab trade-offs clear and fair.
+    static func advice(_ s: GameState) -> String {
+        let a = attractiveness(s)
+        if !s.models.contains(where: { !$0.retired && !($0.released && $0.openWeights) }) {
+            return "You have no private model weights at risk yet. SL1 is free with zero research slowdown."
+        }
+        if Progression.isSmallLab(s) {
+            if s.security == .sl1 {
+                if a < 0.6 {
+                    return "At your size, SL1 is fine for now (0% research slowdown). Plan for SL2 (\(Fmt.money(upgradeCost(.sl2, s)))) once your models near the frontier — SL2 also adds 0% slowdown."
+                }
+                return "Your private models are drawing attention. SL2 (\(Fmt.money(upgradeCost(.sl2, s))), 0% research slowdown) blocks opportunistic hackers cheaply at your team size."
+            }
+            if s.security == .sl2 {
+                return "SL2 is the sweet spot for a small lab: no research slowdown and strong protection against opportunistic hackers."
+            }
+        }
+        if a >= 1.2 && s.security < .sl4 {
+            return "Frontier weights attract state-backed units. Higher levels add modest research friction (SL3 −2%, SL4 −5%, SL5 −10%)."
+        }
+        if a >= 0.8 && s.security < .sl3 {
+            return "Consider SL3 (\(Fmt.money(upgradeCost(.sl3, s))), −2% research speed) to stop cybercrime groups and insider threats."
+        }
+        return "\(s.security.title) matches your current threat profile."
     }
 
     struct Threat: Identifiable {
@@ -49,7 +75,7 @@ enum SecurityOps {
 
     /// Chance an escaping model or swarm gets out, scaled by your containment.
     static func containmentFactor(_ s: GameState) -> Double {
-        [1.0, 1.0, 0.85, 0.6, 0.35][s.security.rawValue - 1] * (s.researched.contains("eval_containment") ? 0.7 : 1)
+        [1.0, 1.0, 0.85, 0.6, 0.35][clamp(s.security.rawValue - 1, 0, 4)] * (s.researched.contains("eval_containment") ? 0.7 : 1)
             * (s.lawsPassed.contains("kill_switch") ? 0.75 : 1)
     }
 
@@ -58,7 +84,7 @@ enum SecurityOps {
     static func relaxWarning(_ s: GameState) -> String {
         let cur = s.security.rawValue
         guard cur > 1, let back = SecurityLevel(rawValue: cur) else { return "" }
-        var out = "Nothing you spent on \(back.title) is refunded. Getting it back costs about \(Fmt.money(upgradeCost(back, s))) and \(back.upgradeMonths) months at your current size."
+        var out = "Nothing you spent on \(back.title) is refunded. Getting it back costs about \(Fmt.money(upgradeCost(back, s))) and \(back.upgradeMonths) month\(back.upgradeMonths == 1 ? "" : "s") at your current size."
         out += " Upkeep falls from \(Fmt.money(upkeep(back, s))) to \(Fmt.money(upkeep(SecurityLevel(rawValue: cur - 1) ?? back, s))) a month."
         if back == .sl5 && s.year < 2028 && s.politicalCapital < 40 { out += " Before 2028 you'd also need 40 political capital to rebuild SL5." }
         let hit = s.advanced.programmes.filter { $0.status == .active && $0.sol.level.requiredSL >= cur }.map(\.sol.title)
@@ -90,7 +116,7 @@ enum SecurityOps {
             s.cash -= cost
             s.month.costOther += cost
         }
-        guard s.models.contains(where: { !$0.retired }) else { return }
+        guard s.models.contains(where: { !$0.retired && !($0.released && $0.openWeights) }) else { return }
         for t in threats(s) where t.monthlyChance > 0 && s.rng.chance(t.monthlyChance) {
             // A level well above the attacker's class almost never fails.
             let margin = s.security.rawValue - t.tier
@@ -101,7 +127,7 @@ enum SecurityOps {
                     Sim.news(&s, "Attack on your weights foiled", "\(t.who) tried to steal your model weights. Your \(s.security.title) defences held.",
                              .company, image: "network", good: true)
                 }
-            } else if s.rng.chance(0.75 * (1 - 0.6 * s.swarmSecurity) * Corporate.attackFactor(s)) {   // 3.8: a security-software arm
+            } else if s.rng.chance(0.75 * clamp(1 - 0.6 * s.swarmSecurity, 0.1, 1.0) * max(0, Corporate.attackFactor(s))) {   // 3.8: a security-software arm
                 theft(&s, tier: t.tier, who: t.who)
                 return
             }
@@ -109,7 +135,7 @@ enum SecurityOps {
     }
 
     static func theft(_ s: inout GameState, tier: Int, who: String) {
-        guard let m = s.models.filter({ !$0.retired }).max(by: { $0.c < $1.c }) else { return }
+        guard let m = s.models.filter({ !$0.retired && !($0.released && $0.openWeights) }).max(by: { $0.c < $1.c }) else { return }
         s.thefts += 1
         s.boardConfidence = max(0, s.boardConfidence - 10)
         if tier <= 3 {
@@ -126,7 +152,8 @@ enum SecurityOps {
             s.safetyScore = max(0, s.safetyScore - 5)
             var body = "\(who) exfiltrated \(m.name). Expect a suspiciously similar model from \(lab?.def.name ?? "a state-backed lab") soon."
             if SafetyFramework.tier(m) >= .high {
-                let fine = max(1e7, Economy.runRate(s) * 0.05) * Policy.fineFactor(s)
+                let rr = Economy.runRate(s).isFinite ? max(0, Economy.runRate(s)) : 0
+                let fine = max(0, max(1e7, rr * 0.05) * max(0, Policy.fineFactor(s)))
                 s.cash -= fine
                 s.month.costOther += fine
                 body += " Losing a model above the High capability line cost \(Fmt.money(fine)) in penalties."
@@ -145,7 +172,10 @@ extension GameState {
             return "RAND judges SL5 \"currently not possible\" without help from the national-security community. Build political capital to 40 for a government partnership, or wait until 2028."
         }
         let cost = SecurityOps.upgradeCost(next, self)
-        if cost > cash { return "Reaching \(next.title) costs \(Fmt.money(cost)); you have \(Fmt.money(cash))." }
+        if cost > cash {
+            let tip = Progression.isSmallLab(self) && next == .sl2 ? " Small labs can stay on SL1 (0% slowdown) until a private model nears the frontier." : ""
+            return "Reaching \(next.title) costs \(Fmt.money(cost)); you have \(Fmt.money(cash)).\(tip)"
+        }
         cash -= cost
         month.capex += cost
         securityRaw = security.rawValue

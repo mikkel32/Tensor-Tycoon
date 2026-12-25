@@ -51,32 +51,61 @@ private struct PulseFeedTab: View {
                 && (q.isEmpty || p.text.lowercased().contains(q) || p.name.lowercased().contains(q) || p.handle.lowercased().contains(q))
         }
         let labs = mentioned(s)
+        let hasFilters = kind != nil || lab != nil || knownOnly || !q.isEmpty
         HStack(alignment: .top, spacing: 16) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
                     Picker("Kind", selection: $kind) {
                         Text("Everything").tag(PulseKind?.none)
                         ForEach(PulseKind.allCases, id: \.self) { k in Text(k.title).tag(PulseKind?.some(k)) }
                     }
-                    .frame(width: 190)
+                    .frame(width: 175)
+                    .help("Filter posts by category")
                     Picker("About", selection: $lab) {
                         Text("Any lab").tag(String?.none)
                         ForEach(labs, id: \.self) { id in Text(id == "player" ? s.companyName : Cast.orgName(id, s)).tag(String?.some(id)) }
                     }
-                    .frame(width: 220)
+                    .frame(width: 200)
+                    .help("Filter posts mentioning a lab")
                     Toggle("Known names only", isOn: $knownOnly)
-                    TextField("Search", text: $search)
+                        .help("Hide anonymous accounts and show only named industry figures")
+                    TextField("Search posts, names, @handles", text: $search)
                         .textFieldStyle(.roundedBorder)
-                        .frame(width: 180)
+                        .frame(minWidth: 160, maxWidth: 220)
+                        .accessibilityLabel("Search posts")
+                    if hasFilters {
+                        Button("Clear") {
+                            kind = nil
+                            lab = nil
+                            knownOnly = false
+                            search = ""
+                        }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                        .help("Reset all feed filters")
+                    }
                     Spacer(minLength: 0)
+                }
+                if !posts.isEmpty && hasFilters {
+                    Text("Showing \(Fmt.plural(posts.count, "post"))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
                 if posts.isEmpty {
                     Card {
-                        EmptyStateView(symbol: "bubble.left.and.bubble.right", title: s.pulse.isEmpty ? "Quiet so far" : "Nothing matches",
-                                       message: s.pulse.isEmpty ? "The industry starts talking as soon as something happens." : "Try another filter.")
+                        EmptyStateView(symbol: "bubble.left.and.bubble.right",
+                                       title: s.pulse.isEmpty ? "Quiet so far" : "Nothing matches",
+                                       message: s.pulse.isEmpty ? "The industry starts talking as soon as something happens." : "Try another filter or clear your search.",
+                                       actionTitle: s.pulse.isEmpty ? nil : "Clear filters",
+                                       action: s.pulse.isEmpty ? nil : {
+                                           kind = nil
+                                           lab = nil
+                                           knownOnly = false
+                                           search = ""
+                                       })
                     }
                 }
-                LazyVStack(alignment: .leading, spacing: 8) {
+                LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(posts) { p in PulsePostRow(post: p, state: s) }
                 }
             }
@@ -122,7 +151,7 @@ private struct BuzzSummaryCard: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .help("Show only posts about it")
+                .help("Show only posts about \(entry.key == "player" ? s.companyName : Cast.orgName(entry.key, s))")
             }
         }
     }
@@ -178,8 +207,9 @@ private struct PeopleDirectoryTab: View {
         let s = store.game
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
         let people = s.cast.filter { p in
-            group.contains(p) && (q.isEmpty || p.name.lowercased().contains(q) || p.role.lowercased().contains(q)
-                                  || Cast.orgName(p.org, s).lowercased().contains(q))
+            group.contains(p) && (q.isEmpty || p.name.lowercased().contains(q) || p.handle.lowercased().contains(q)
+                                  || p.role.lowercased().contains(q) || p.focus.lowercased().contains(q)
+                                  || p.castKind.title.lowercased().contains(q) || Cast.orgName(p.org, s).lowercased().contains(q))
         }
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
@@ -187,13 +217,25 @@ private struct PeopleDirectoryTab: View {
                     ForEach(PeopleGroup.allCases) { g in Text("\(g.rawValue) (\(s.cast.filter { g.contains($0) }.count))").tag(g) }
                 }
                 .frame(width: 280)
-                TextField("Search names, roles, organisations", text: $search)
+                .help("Filter the directory by role in the industry")
+                TextField("Search names, @handles, roles, beats, orgs", text: $search)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 260)
+                    .frame(minWidth: 240, maxWidth: 320)
+                    .accessibilityLabel("Search people directory")
+                if !q.isEmpty {
+                    Button("Clear") { search = "" }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                }
                 Spacer(minLength: 0)
             }
             if people.isEmpty {
-                Card { EmptyStateView(symbol: "person.2", title: "Nobody here", message: q.isEmpty ? "Nobody in this group yet." : "No one matches \"\(search)\".") }
+                Card {
+                    EmptyStateView(symbol: "person.2", title: "Nobody here",
+                                   message: q.isEmpty ? "Nobody in this group yet." : "No one matches \"\(search)\".",
+                                   actionTitle: q.isEmpty ? nil : "Clear search",
+                                   action: q.isEmpty ? nil : { search = "" })
+                }
             }
             if group == .labs {
                 // One card per organisation, the biggest names first.
@@ -206,16 +248,21 @@ private struct PeopleDirectoryTab: View {
                             HStack(spacing: 8) {
                                 CompanyLogo(symbol: PulseStyle.orgSymbol(entry.key, s), color: PulseStyle.orgColor(entry.key, s), size: 24)
                                 Text(Cast.orgName(entry.key, s)).font(.headline)
+                                Pill(text: Fmt.int(entry.value.count), color: .secondary)
                                 Spacer(minLength: 0)
                                 if let b = s.buzz[entry.key] { Pill(text: b.label, color: PulseStyle.toneColor(b.tone)) }
                             }
-                            ForEach(entry.value.sorted { Cast.rank($0.castKind) < Cast.rank($1.castKind) }) { p in PersonRow(person: p, state: s) }
+                            let sorted = entry.value.sorted { Cast.rank($0.castKind) < Cast.rank($1.castKind) }
+                            ForEach(Array(sorted.enumerated()), id: \.element.id) { idx, p in
+                                PersonRow(person: p, state: s)
+                                if idx < sorted.count - 1 { Divider() }
+                            }
                         }
                     }
                 }
             } else {
                 Card {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 380), spacing: 16)], alignment: .leading, spacing: 12) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 16)], alignment: .leading, spacing: 12) {
                         ForEach(people.sorted { $0.stature > $1.stature }) { p in PersonRow(person: p, state: s, showOrg: true) }
                     }
                 }
@@ -264,7 +311,9 @@ struct PulseCard: View {
         let loud = s.buzz.filter { $0.value.attention >= 5 }.sorted { $0.value.attention > $1.value.attention }.prefix(3)
         Card {
             CardHeader(title: "The Pulse", symbol: "bubble.left.and.bubble.right.fill", subtitle: "What the industry is saying") {
-                Button("Open") { store.open(.pulse) }.buttonStyle(.link)
+                Button("Open") { store.open(.pulse) }
+                    .buttonStyle(.link)
+                    .help("Open The Pulse feed, people directory and buzz board")
             }
             if picks.isEmpty {
                 Text(s.pulse.isEmpty ? "Quiet so far. The industry will have opinions soon." : "A quiet fortnight. Older posts are on the Pulse.")
