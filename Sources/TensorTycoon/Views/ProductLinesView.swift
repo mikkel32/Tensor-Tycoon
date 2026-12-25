@@ -42,6 +42,20 @@ struct ProductLinesView: View {
         let open = readyIDs.count
         let lockedCount = ProductLines.catalog.count - ProductLines.catalog.filter { liveIDs.contains($0.id) || readyIDs.contains($0.id) }.count
         let synergyCount = ProductLines.catalog.filter { ProductLines.domainEdgeBonus($0, s) > 0 }.count
+        let bestLaunchID: String? = ProductLines.catalog
+            .filter { readyIDs.contains($0.id) }
+            .max { a, b in
+                let ea = ProductLines.domainEdgeBonus(a, s)
+                let eb = ProductLines.domainEdgeBonus(b, s)
+                let aHasEdge = ea > 0
+                let bHasEdge = eb > 0
+                if aHasEdge != bHasEdge { return !aHasEdge && bHasEdge }
+                let ma = ProductLines.marketSize(a, s)
+                let mb = ProductLines.marketSize(b, s)
+                if abs(ma - mb) > 1e-3 { return ma < mb }
+                if abs(ea - eb) > 1e-6 { return ea < eb }
+                return a.id > b.id
+            }?.id
         let filtered: [ProductDef] = ProductLines.catalog.filter { p in
             switch filter {
             case .all: return true
@@ -120,7 +134,7 @@ struct ProductLinesView: View {
                 }
             } else {
                 LazyVGrid(columns: Theme.cardColumns, alignment: .leading, spacing: Theme.gap) {
-                    ForEach(filtered) { p in ProductCard(product: p, state: s) }
+                    ForEach(filtered) { p in ProductCard(product: p, state: s, isBestLaunch: p.id == bestLaunchID) }
                 }
             }
         }
@@ -160,6 +174,7 @@ private struct ProductCard: View {
     @Environment(GameStore.self) private var store
     let product: ProductDef
     let state: GameState
+    var isBestLaunch: Bool = false
     @State private var confirmClose = false
 
     var body: some View {
@@ -179,6 +194,17 @@ private struct ProductCard: View {
         let launchDisabledReason: String? = !st.ok
             ? "Missing prerequisites: \(st.missing.joined(separator: "; "))."
             : (!canAfford ? "Needs \(Fmt.money(launchCost)) cash (you have \(Fmt.money(s.cash)))." : nil)
+        let verdictDelta: String = edgeBonus > 0
+            ? "+\(edgePct)% pull"
+            : (market > 0 ? "\(Fmt.money(market))/yr" : "Early market")
+        let verdictDetail: String = {
+            if edgeBonus > 0, let primaryDomain {
+                let qNote = bestRival.map { " · quality \(Int(mine.rounded())) vs \(Int($0.rounded()))" } ?? " · first to market"
+                return "Leads \(primaryDomain.label)\(qNote)"
+            }
+            return bestRival.map { "Quality \(Int(mine.rounded())) vs \(Int($0.rounded()))" } ?? "No rival product yet"
+        }()
+        let verdictPositive: Bool = bestRival.map { mine >= $0 || edgeBonus > 0 } ?? true
         Card {
             HStack(alignment: .top) {
                 Image(systemName: p.symbol).font(.title2).foregroundStyle(Color.accentColor).frame(width: 30)
@@ -196,12 +222,33 @@ private struct ProductCard: View {
                         Pill(text: "On sale", color: .green, symbol: "checkmark.circle.fill")
                     }
                 } else if st.ok && !canAfford {
-                    Pill(text: "Needs cash", color: .orange, symbol: "banknote")
+                    VStack(alignment: .trailing, spacing: 4) {
+                        if isBestLaunch {
+                            BestBadge(text: "Best launch", color: Color.green, symbol: "star.fill")
+                        }
+                        Pill(text: "Needs cash", color: .orange, symbol: "banknote")
+                    }
                 } else if st.ok {
-                    Pill(text: market > 0 ? "Ready" : "Early market", color: .blue, symbol: "sparkles")
+                    VStack(alignment: .trailing, spacing: 4) {
+                        if isBestLaunch {
+                            BestBadge(text: "Best launch", color: Color.green, symbol: "star.fill")
+                        }
+                        Pill(text: market > 0 ? "Ready" : "Early market", color: .blue, symbol: "sparkles")
+                    }
                 } else {
                     Pill(text: "Locked", color: .secondary, symbol: "lock.fill")
                 }
+            }
+            if isBestLaunch && line == nil && st.ok {
+                VerdictRow(label: "Expected edge:",
+                           delta: verdictDelta,
+                           positive: verdictPositive,
+                           detail: verdictDetail)
+            } else if edgeBonus > 0, let primaryDomain, (line != nil || st.ok) {
+                VerdictRow(label: "Domain lead:",
+                           delta: "+\(edgePct)% pull",
+                           positive: true,
+                           detail: primaryDomain.label)
             }
             SpecRow(label: "Market today", value: market > 0 ? "\(Fmt.money(market))/year" : "Opens soon")
             SpecRow(label: "How it earns", value: p.earns)
@@ -282,5 +329,6 @@ private struct ProductCard: View {
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).strokeBorder(isBestLaunch ? Color.green.opacity(0.45) : Color.clear, lineWidth: 1))
     }
 }

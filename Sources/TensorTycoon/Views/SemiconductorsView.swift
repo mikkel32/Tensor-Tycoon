@@ -267,6 +267,10 @@ private struct NewDesignCard: View {
         let busyTeamIDs: Set<UUID> = Set(s.semi.designs.compactMap { d in
             d.phase.rawValue <= SemiPhase.physical.rawValue ? d.teamID : nil
         })
+        let bestNode = nodes.filter { Semis.launch($0, s) <= s.year }.max { a, b in
+            if abs(a.tfmm - b.tfmm) > 1e-6 { return a.tfmm < b.tfmm }
+            return Semis.launch(a, s) < Semis.launch(b, s)
+        }
         let nextGen = Semis.nextGeneration(focus, s)
 
         Card {
@@ -293,9 +297,14 @@ private struct NewDesignCard: View {
                     Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
                         GridRow {
                             Text("Process node").font(.callout)
-                            Picker("Node", selection: Binding(get: { nodeID }, set: { node = $0 })) {
-                                ForEach(nodes) { nd in Text(nodeLabel(nd, s)).tag(nd.id) }
-                            }.labelsHidden()
+                            HStack(spacing: 8) {
+                                Picker("Node", selection: Binding(get: { nodeID }, set: { node = $0 })) {
+                                    ForEach(nodes) { nd in Text(nodeLabel(nd, s, isBest: nd.id == bestNode?.id)).tag(nd.id) }
+                                }.labelsHidden()
+                                if nodeID == bestNode?.id {
+                                    BestBadge(text: "Best today", color: Color.green, symbol: "star.fill")
+                                }
+                            }
                         }
                         GridRow {
                             Text("Die").font(.callout)
@@ -430,10 +439,11 @@ private struct NewDesignCard: View {
 extension NewDesignCard {
     /// The interconnect's trade-off, and what a port gives up.
     /// A node in the picker, with when it opens (and why, for the 2D-channel node your lab brought forward).
-    func nodeLabel(_ n: ProcessNode, _ s: GameState) -> String {
+    func nodeLabel(_ n: ProcessNode, _ s: GameState, isBest: Bool = false) -> String {
         let at = Semis.launch(n, s)
         let early = at < n.launch ? " (your 2D-transistor discovery)" : ""
-        return "\(n.name) — opens \(Fmt.trim(at, 1))" + early
+        let best = isBest ? " ★ Best today" : ""
+        return "\(n.name) — opens \(Fmt.trim(at, 1))" + early + best
     }
 
     func linkNote(_ port: Bool) -> String {
@@ -1067,14 +1077,23 @@ private struct WorldSupplyCard: View {
     let state: GameState
     var body: some View {
         let s = state
-        Card {
-            CardHeader("The world's supply", symbol: "globe.asia.australia.fill",
-                       subtitle: "How scarce each input is this year. Tight markets mean smaller allocations, longer lead times and higher prices.")
+        let wt = Semis.tightness("wafer", s.year)
+        let pt = Semis.tightness("pack", s.year)
+        let ht = Semis.tightness("hbm", s.year)
+        let activeCount = Semis.activeShocks(s).count
+        let summary = "Wafers \(Semis.tightWords(wt)) · Packaging \(Semis.tightWords(pt)) · HBM \(Semis.tightWords(ht))"
+            + (activeCount > 0 ? " · \(Fmt.plural(activeCount, "active shock"))" : " · no active shocks")
+        CalmDisclosure("The world's supply",
+                       symbol: "globe.asia.australia.fill",
+                       summary: summary,
+                       accent: activeCount > 0 ? Color.orange : Color.secondary) {
+            Text("How scarce each input is this year. Tight markets mean smaller allocations, longer lead times and higher prices.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ForEach([("wafer", "Leading-edge wafers"), ("pack", "Advanced packaging"), ("hbm", "HBM memory")], id: \.0) { k, name in
                 let t = Semis.tightness(k, s.year)
                 HStack {
                     Text(name).font(.callout).frame(width: 170, alignment: .leading)
-                    Meter(value: t, tint: t > 0.7 ? .red : (t > 0.45 ? .orange : .green))
+                    Meter(value: t, tint: t > 0.7 ? Color.red : (t > 0.45 ? Color.orange : Color.green))
                     Text(Semis.tightWords(t)).font(.caption).frame(width: 70, alignment: .trailing)
                 }
             }
@@ -1088,7 +1107,7 @@ private struct WorldSupplyCard: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
                             Text(sh.title).font(.callout.weight(.semibold))
-                            Pill(text: sh.active(s.date) ? "Until \(sh.end.gameShort)" : "Over", color: sh.active(s.date) ? .red : .secondary)
+                            Pill(text: sh.active(s.date) ? "Until \(sh.end.gameShort)" : "Over", color: sh.active(s.date) ? Color.red : Color.secondary)
                             if sh.mitigated { Pill(text: "Re-routed", color: .teal) }
                         }
                         Text(sh.body).font(.caption).foregroundStyle(.secondary)
@@ -1448,8 +1467,14 @@ private struct SemiHistoryCard: View {
     var body: some View {
         let s = state
         let rows = Array(s.semi.history.prefix(8))
-        Card {
-            CardHeader("Monthly books", symbol: "tablecells.fill", subtitle: "What the chip business made and cost each month.")
+        let summary: String = {
+            guard let m = rows.first else { return "The first month closes at the start of next month" }
+            let rev = m.revenue + m.foundryRevenue
+            return "\(m.month?.gameMonth ?? "Latest"): \(Fmt.money(rev)) rev · \(Fmt.count(m.chips)) chips"
+                + (m.bottleneck.isEmpty ? "" : " · held by \(m.bottleneck)")
+                + (s.semi.log.isEmpty ? "" : " · \(Fmt.plural(s.semi.log.count, "event"))")
+        }()
+        CalmDisclosure("Monthly books", symbol: "tablecells.fill", summary: summary, accent: Color.secondary) {
             if rows.isEmpty { Text("The first month closes at the start of next month.").font(.caption).foregroundStyle(.secondary) }
             ScrollView(.horizontal, showsIndicators: false) {
                 Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 3) {

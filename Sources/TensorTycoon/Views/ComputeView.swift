@@ -17,6 +17,21 @@ struct ComputeView: View {
         let customPct = d.h100e > 0 && customH100e > 0 ? " · \(Fmt.pct(customH100e / d.h100e, decimals: 0)) custom silicon" : ""
         let totalLeased = s.leases.values.reduce(0, +)
         let totalResearch = s.researchChips.values.reduce(0, +)
+        let bestFleetPF = pools.map(\.accel.best).max() ?? 0
+        let olderFlags: [String: String] = Dictionary(uniqueKeysWithValues: pools.compactMap { p in
+            if let flagship = Economy.supersedingFlagship(p.accel, on: s.date) {
+                return (p.accel.id, "Superseded by \(flagship.name) (newer datacenter flagship).")
+            }
+            if bestFleetPF > 0 && p.accel.best > 0 && p.accel.best < bestFleetPF * 0.45 {
+                let pct = max(1, Int((p.accel.best / bestFleetPF * 100.0).rounded()))
+                return (p.accel.id, "Delivers ~\(pct)% of the peak FLOPS of your fastest chip type.")
+            }
+            return nil
+        })
+        let idleOlderCount = pools.reduce(0) { acc, p in
+            olderFlags[p.accel.id] != nil ? acc + p.free : acc
+        }
+        let idleTotalCount = pools.reduce(0) { $0 + $1.free }
         Page(title: "Compute Fleet", subtitle: "Every accelerator you own or rent, and what it's doing right now.", screen: .compute) {
             ScreenHint(.compute)
             KPIRow(minWidth: 200) {
@@ -81,9 +96,28 @@ struct ComputeView: View {
                             }
                         }
                     }
+                    if idleOlderCount > 0 {
+                        VerdictRow(label: "Idle older chips",
+                                   delta: "\(Fmt.int(idleOlderCount)) idle",
+                                   positive: false,
+                                   detail: "Sell older owned batches or release legacy rentals to free cash & power")
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.orange.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.control))
+                            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(Color.orange.opacity(0.24), lineWidth: 0.6))
+                    } else if idleTotalCount > 0 && d.totalChips > 0 && Double(idleTotalCount) / Double(d.totalChips) >= 0.25 {
+                        VerdictRow(label: "Spare capacity",
+                                   delta: "\(Fmt.int(idleTotalCount)) idle (\(Fmt.pct(Double(idleTotalCount) / Double(d.totalChips), decimals: 0)))",
+                                   positive: true,
+                                   detail: "Put idle chips to work on training, research, or spot auto-sell")
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.control))
+                    }
                     ForEach(pools) { p in
+                        let olderNote = olderFlags[p.accel.id]
                         HStack(spacing: 10) {
-                            PoolRow(pool: p).equatable()
+                            PoolRow(pool: p, olderReason: olderNote).equatable()
                             Button("Order") {
                                 store.focusAccelID = p.accel.id
                                 store.open(.hardware)
@@ -151,22 +185,41 @@ private struct PoolRow: View, Equatable {
     static func == (a: PoolRow, b: PoolRow) -> Bool {
         a.pool.accel.id == b.pool.accel.id && a.pool.owned == b.pool.owned && a.pool.rented == b.pool.rented && a.pool.training == b.pool.training
             && a.pool.inference == b.pool.inference && a.pool.research == b.pool.research && a.pool.rsi == b.pool.rsi
-            && a.pool.swarm == b.pool.swarm && a.pool.leased == b.pool.leased
+            && a.pool.swarm == b.pool.swarm && a.pool.leased == b.pool.leased && a.olderReason == b.olderReason
     }
 
     let pool: ComputePool
+    var olderReason: String? = nil
 
     var body: some View {
         let p = pool
         let total = max(1, Double(p.total))
+        let idleFraction = Double(p.free) / total
+        let isOlder = olderReason != nil
+        let isHighlightedIdleOlder = isOlder && p.free > 0
+        let isHeavyIdle = !isOlder && p.free > 0 && idleFraction >= 0.25
         HStack(spacing: 12) {
             Photo(key: p.accel.image, size: .icon).frame(width: 54, height: 36).clipShape(.rect(cornerRadius: 7)).acceleratorPhotoLabel(p.accel)
             VStack(alignment: .leading, spacing: 4) {
-                HStack {
+                HStack(spacing: 6) {
                     Text(p.accel.name).font(.callout.weight(.semibold))
-                    Text("\(Fmt.plural(p.total, "chip")) · \(Fmt.int(p.owned)) owned · \(Fmt.int(p.rented)) rented").font(.caption).foregroundStyle(.secondary)
+                    if isOlder, let olderReason {
+                        Pill(text: isHighlightedIdleOlder ? "Older · idle" : "Older gen",
+                             color: isHighlightedIdleOlder ? Color.orange : Color.secondary,
+                             symbol: "clock.arrow.circlepath")
+                            .help(olderReason)
+                    } else if isHeavyIdle {
+                        Pill(text: "\(Fmt.pct(idleFraction, decimals: 0)) idle",
+                             color: Color.orange,
+                             symbol: "pause.circle.fill")
+                            .help("A quarter or more of this pool is currently unassigned.")
+                    }
+                    Text("\(Fmt.plural(p.total, "chip")) · \(Fmt.int(p.owned)) owned · \(Fmt.int(p.rented)) rented · \(Fmt.tflops(p.accel.best)) \(p.accel.bestPrecisionLabel)")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
-                    Text("\(Fmt.int(p.free)) idle").font(.caption.monospacedDigit()).foregroundStyle(p.free > 0 ? Color.orange : Color.secondary)
+                    Text("\(Fmt.int(p.free)) idle")
+                        .font(.caption.monospacedDigit().weight(p.free > 0 ? .semibold : .regular))
+                        .foregroundStyle(p.free > 0 ? Color.orange : Color.secondary)
                 }
                 Canvas { ctx, size in
                     let parts: [(Int, Color)] = [
@@ -187,10 +240,24 @@ private struct PoolRow: View, Equatable {
                 }
                 .frame(height: 10)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(p.accel.name) allocation: \(Fmt.int(p.training)) training, \(Fmt.int(p.inference)) inference, \(Fmt.int(p.research)) research, \(Fmt.int(p.rsi)) self-improvement, \(Fmt.int(p.swarm)) agent swarms, \(Fmt.int(p.leased)) leased out, \(Fmt.int(p.free)) idle")
+                .accessibilityLabel("\(p.accel.name)\(isOlder ? ", older generation" : "") allocation: \(Fmt.int(p.training)) training, \(Fmt.int(p.inference)) inference, \(Fmt.int(p.research)) research, \(Fmt.int(p.rsi)) self-improvement, \(Fmt.int(p.swarm)) agent swarms, \(Fmt.int(p.leased)) leased out, \(Fmt.int(p.free)) idle")
             }
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, isHighlightedIdleOlder || isHeavyIdle ? 8 : 2)
+        .padding(.vertical, isHighlightedIdleOlder || isHeavyIdle ? 6 : 2)
+        .background(
+            isHighlightedIdleOlder
+                ? Color.orange.opacity(0.07)
+                : (isHeavyIdle ? Color.orange.opacity(0.04) : Color.clear),
+            in: .rect(cornerRadius: Theme.Radius.control)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.control)
+                .strokeBorder(
+                    isHighlightedIdleOlder ? Color.orange.opacity(0.28) : (isHeavyIdle ? Color.orange.opacity(0.16) : Color.clear),
+                    lineWidth: isHighlightedIdleOlder || isHeavyIdle ? 0.6 : 0
+                )
+        )
     }
 }
 
@@ -205,10 +272,17 @@ private struct RentalRow: View {
         let r = rental
         if let a = HardwareCatalog.get(r.accelID) {
             let penalty = Economy.breakPenalty(r, state)
+            let superseded = Economy.supersedingFlagship(a, on: state.date)
             HStack {
                 Photo(key: a.image, size: .icon).frame(width: 44, height: 30).clipShape(.rect(cornerRadius: 6)).acceleratorPhotoLabel(a)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("\(Fmt.int(r.count))× \(a.name)").font(.callout.weight(.semibold))
+                    HStack(spacing: 6) {
+                        Text("\(Fmt.int(r.count))× \(a.name)").font(.callout.weight(.semibold))
+                        if let superseded {
+                            Pill(text: "Older gen", color: Color.orange, symbol: "clock.arrow.circlepath")
+                                .help("Superseded by \(superseded.name). Consider releasing once free.")
+                        }
+                    }
                     Text("\(r.term.rawValue) · \(Fmt.price(r.hourly))/hr · \(Fmt.money(r.hourly * 24 * 30.4 * Double(r.count)))/mo\(r.end.map { " · ends \($0.gameShort)" } ?? "")")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -250,78 +324,90 @@ private struct SpotExchangeCard: View {
         let leverage = (1.0 / mult) - 1.0
         let leverageColor: Color = leverage >= 0.01 ? Color.green : (leverage <= -0.01 ? Color.orange : Color.secondary)
 
-        Card {
-            CardHeader(title: "Live GPU Spot Exchange", symbol: "chart.line.uptrend.xyaxis",
-                       subtitle: "Deterministic daily clearing index (0.55×–2.10×) driven by grid stress, market hype, launch waves, and macro cycles.") {
-                Pill(text: "\(regime.rawValue) · \(Fmt.trim(mult, 2))×", color: regimeColor, symbol: regimeSymbol)
-                    .help("Low (≤0.80×): stock up on burst credits. Fair (0.81×–1.34×): steady market. Surge (≥1.35×): auto-sell idle owned chips to capture scarcity pricing.")
-            }
+        let summaryParts: [String] = [
+            "Spot ×\(Fmt.trim(mult, 2)) · \(regime.rawValue)",
+            s.frontier.spotSellEnabled ? "Auto-sell on" : "Auto-sell off",
+            idleH100e > 0 ? "\(Fmt.count(idleH100e)) idle H100e (~\(Fmt.money(projectedDay))/d)" : "No idle owned",
+            s.frontier.spotBurstCredits > 0 ? "\(Fmt.money(s.frontier.spotBurstCredits)) credits" : ""
+        ].filter { !$0.isEmpty }
 
-            KPIRow(minWidth: 165) {
-                StatTile(title: "Idle owned", value: "\(Fmt.count(idleH100e)) H100e",
-                         detail: idleH100e > 0 ? "Est. \(Fmt.money(projectedDay))/day now" : "No spare owned chips",
-                         symbol: "cpu.fill", tint: idleH100e > 0 ? Color.blue : Color.secondary)
-                StatTile(title: "Spot today", value: Fmt.money(s.frontier.spotSoldToday),
-                         detail: s.frontier.spotSellEnabled ? "Auto-selling idle fleet" : "Auto-sell off",
-                         symbol: "bolt.circle.fill", tint: s.frontier.spotSoldToday > 0 ? Color.green : Color.secondary)
-                StatTile(title: "This month", value: Fmt.money(s.frontier.spotRevenueMonth),
-                         detail: "Base \(Fmt.price(baseDay / 24))/H100e-hr",
-                         symbol: "calendar.badge.clock", tint: s.frontier.spotRevenueMonth > 0 ? Color.teal : Color.secondary)
-                StatTile(title: "Burst credits", value: Fmt.money(s.frontier.spotBurstCredits),
-                         detail: "Offsets cloud rental bills",
-                         symbol: "ticket.fill", tint: s.frontier.spotBurstCredits > 0 ? Color.purple : Color.secondary)
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .center, spacing: 12) {
-                    Toggle("Auto-sell idle fleet", isOn: Binding(
-                        get: { s.frontier.spotSellEnabled },
-                        set: { enabled in
-                            store.act(enabled ? "Spot auto-sell enabled" : "Spot auto-sell paused") { $0.setSpotAutoSell(enabled) }
-                        }
-                    ))
-                    .toggleStyle(.switch)
-                    Spacer()
-                    Text("Only genuinely idle owned chips (never training, serving, leased, or research)")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.trailing)
+        CalmDisclosure("Live GPU Spot Exchange", symbol: regimeSymbol, summary: summaryParts.joined(separator: " · "), accent: regimeColor, initiallyExpanded: false) {
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
+                HStack(alignment: .center, spacing: Theme.Space.s) {
+                    Text("Deterministic daily clearing index (0.55×–2.10×) driven by grid stress, market hype, launch waves, and macro cycles.")
+                        .font(TypeRamp.caption).foregroundStyle(Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: Theme.Space.s)
+                    Pill(text: "\(regime.rawValue) · ×\(Fmt.trim(mult, 2))", color: regimeColor, symbol: regimeSymbol)
+                        .help("Low (≤0.80×): stock up on burst credits. Fair (0.81×–1.34×): steady market. Surge (≥1.35×): auto-sell idle owned chips to capture scarcity pricing.")
                 }
 
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Label("Buy burst during dips", systemImage: "arrow.down.right.and.arrow.up.left")
-                            .font(.callout.weight(.semibold))
-                        Spacer()
-                        Text("Today: \(Fmt.signedPct(leverage, decimals: 0)) credit value per $1 (\(Fmt.trim(1.0 / mult, 2))×)")
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(leverageColor)
-                    }
-                    HStack(spacing: 8) {
-                        ForEach(Self.burstAmounts, id: \.self) { amt in
-                            let credits = DCMarket.spotBurstCreditValue(cash: amt, multiplier: mult)
-                            let canAfford = s.cash >= amt
-                            Button {
-                                store.act("Bought \(Fmt.money(credits)) burst credits") { $0.buySpotBurst(amt) }
-                            } label: {
-                                VStack(spacing: 2) {
-                                    Text(Fmt.money(amt, decimals: 0)).font(.callout.weight(.semibold).monospacedDigit())
-                                    Text("→ \(Fmt.money(credits))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 2)
+                KPIRow(minWidth: 165) {
+                    StatTile(title: "Idle owned", value: "\(Fmt.count(idleH100e)) H100e",
+                             detail: idleH100e > 0 ? "Est. \(Fmt.money(projectedDay))/day now" : "No spare owned chips",
+                             symbol: "cpu.fill", tint: idleH100e > 0 ? Color.blue : Color.secondary)
+                    StatTile(title: "Spot today", value: Fmt.money(s.frontier.spotSoldToday),
+                             detail: s.frontier.spotSellEnabled ? "Auto-selling idle fleet" : "Auto-sell off",
+                             symbol: "bolt.circle.fill", tint: s.frontier.spotSoldToday > 0 ? Color.green : Color.secondary)
+                    StatTile(title: "This month", value: Fmt.money(s.frontier.spotRevenueMonth),
+                             detail: "Base \(Fmt.price(baseDay / 24))/H100e-hr",
+                             symbol: "calendar.badge.clock", tint: s.frontier.spotRevenueMonth > 0 ? Color.teal : Color.secondary)
+                    StatTile(title: "Burst credits", value: Fmt.money(s.frontier.spotBurstCredits),
+                             detail: "Offsets cloud rental bills",
+                             symbol: "ticket.fill", tint: s.frontier.spotBurstCredits > 0 ? Color.purple : Color.secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .center, spacing: 12) {
+                        Toggle("Auto-sell idle fleet", isOn: Binding(
+                            get: { s.frontier.spotSellEnabled },
+                            set: { enabled in
+                                store.act(enabled ? "Spot auto-sell enabled" : "Spot auto-sell paused") { $0.setSpotAutoSell(enabled) }
                             }
-                            .buttonStyle(.bordered)
-                            .tint(regime == .low ? Color.green : (regime == .surge ? Color.orange : Color.accentColor))
-                            .disabled(!canAfford)
-                            .help(canAfford
-                                  ? "Spend \(Fmt.money(amt)) cash at \(Fmt.trim(mult, 2))× spot for \(Fmt.money(credits)) of cloud rental burst credits."
-                                  : "Needs \(Fmt.money(amt)) cash; you have \(Fmt.money(max(0, s.cash))).")
+                        ))
+                        .toggleStyle(.switch)
+                        Spacer()
+                        Text("Only genuinely idle owned chips (never training, serving, leased, or research)")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.trailing)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Label("Buy burst during dips", systemImage: "arrow.down.right.and.arrow.up.left")
+                                .font(.callout.weight(.semibold))
+                            Spacer()
+                            Text("Today: \(Fmt.signedPct(leverage, decimals: 0)) credit value per $1 (\(Fmt.trim(1.0 / mult, 2))×)")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(leverageColor)
+                        }
+                        HStack(spacing: 8) {
+                            ForEach(Self.burstAmounts, id: \.self) { amt in
+                                let credits = DCMarket.spotBurstCreditValue(cash: amt, multiplier: mult)
+                                let canAfford = s.cash >= amt
+                                Button {
+                                    store.act("Bought \(Fmt.money(credits)) burst credits") { $0.buySpotBurst(amt) }
+                                } label: {
+                                    VStack(spacing: 2) {
+                                        Text(Fmt.money(amt, decimals: 0)).font(.callout.weight(.semibold).monospacedDigit())
+                                        Text("→ \(Fmt.money(credits))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 2)
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(regime == .low ? Color.green : (regime == .surge ? Color.orange : Color.accentColor))
+                                .disabled(!canAfford)
+                                .help(canAfford
+                                      ? "Spend \(Fmt.money(amt)) cash at \(Fmt.trim(mult, 2))× spot for \(Fmt.money(credits)) of cloud rental burst credits."
+                                      : "Needs \(Fmt.money(amt)) cash; you have \(Fmt.money(max(0, s.cash))).")
+                            }
                         }
                     }
+                    .padding(10)
+                    .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
                 }
-                .padding(10)
-                .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
             }
         }
     }
@@ -346,12 +432,16 @@ private struct OwnedRow: View {
             let unit = Economy.resaleValue(a, state, unitCost: batch.unitCost, purchased: batch.purchased)
             let dep = Economy.resaleSummary(a, state, batch: batch)
             let depDrop = max(0, 1.0 - dep.ageFactor)
+            let isIdleOlder = dep.genFactor < 0.99 && sellable > 0
             HStack {
                 Photo(key: a.image, size: .icon).frame(width: 44, height: 30).clipShape(.rect(cornerRadius: 6)).acceleratorPhotoLabel(a)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
                         Text("\(Fmt.int(batch.count))× \(a.name)").font(.callout.weight(.semibold))
-                        if dep.genFactor < 0.99 || depDrop >= 0.15 {
+                        if isIdleOlder {
+                            Pill(text: "\(Fmt.int(sellable)) idle · older", color: Color.orange, symbol: "clock.arrow.circlepath")
+                                .help(dep.tooltip)
+                        } else if dep.genFactor < 0.99 || depDrop >= 0.15 {
                             Pill(text: "−\(Fmt.pct(depDrop, decimals: 0)) dep.",
                                  color: dep.genFactor < 0.90 ? Color.orange : Color.secondary,
                                  symbol: dep.genFactor < 0.90 ? "arrow.down.right" : nil)
@@ -369,6 +459,10 @@ private struct OwnedRow: View {
                 Button("Sell…") { sellQty = min(max(1, sellQty), max(1, sellable)); confirming = true }
                     .help(sellable == 0 ? "All chips of this type are currently busy. Click for details." : "Sell up to \(Fmt.plural(sellable, "idle chip")) for \(Fmt.money(unit)) each. \(dep.tooltip)")
             }
+            .padding(.horizontal, isIdleOlder ? 8 : 0)
+            .padding(.vertical, isIdleOlder ? 5 : 0)
+            .background(isIdleOlder ? Color.orange.opacity(0.06) : Color.clear, in: .rect(cornerRadius: Theme.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(isIdleOlder ? Color.orange.opacity(0.24) : Color.clear, lineWidth: isIdleOlder ? 0.6 : 0))
             .popover(isPresented: $confirming) {
                 // 3.9: only idle chips can be sold (sellHardware), so the picker stops there and says so.
                 let n = min(sellQty, sellable)

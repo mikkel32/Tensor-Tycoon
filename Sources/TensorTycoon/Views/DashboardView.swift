@@ -10,14 +10,29 @@ struct DashboardView: View {
     var body: some View {
         let s = store.game
         let d = store.derived
+        let simpleMode = s.frontier.simpleMode
         let labs = d.labs
         let race = Agenda.race(labs)
         let needs = Agenda.needs(s, advice: d.advice)
+        let topNeed = needs.first
         let upcoming = Agenda.upcoming(s, watch: d.watch, bonuses: d.bonuses)
         let steps = EraGuide.steps(s)
-        let stepsLeft = steps.contains { !$0.done }
+        let firstUndoneStep = steps.first { !$0.done }
+        let stepsLeft = firstUndoneStep != nil
+        let healthTiles = Health.tiles(s, pools: d.pools)
         let liveRSI = s.rsiRuns.filter { $0.status != .halted }
         let liveRuns = s.runs.filter { $0.status == .running || $0.status == .postTraining || $0.status == .paused }.count
+        let hasSmallLab = Progression.isSmallLab(s)
+        let hasOpportunities = OpportunitiesStrip.hasContent(s)
+        let hasFrontierPulse = FrontierPulseStrip.hasContent(s)
+        let hasFoundingKit = !s.kit.isEmpty || FoundingKit.researchMultiplier(s) > 1
+        let hasFoundingContract: Bool = {
+            guard let c = s.founding.current else { return false }
+            if c.status == .offered || c.status.live { return true }
+            return c.ended.map { GameCalendar.daysBetween($0, s.date) < 90 } ?? false
+        }()
+        let hasCorp = s.corp.engaged || s.isPublic
+        let hasSemi = s.semi.engaged
         let hasFamilies = !s.families.families.isEmpty || !s.families.jobs.isEmpty
         let hasOrgs = !s.swarms.isEmpty || !s.orgs.isEmpty || s.xenoInsight > 0 || !s.alienArchs.isEmpty
         let hasAdvanced = !s.advanced.programmes.isEmpty || !s.advanced.solicitations.isEmpty
@@ -25,59 +40,194 @@ struct DashboardView: View {
 
         Page(title: "Today", subtitle: "Your dashboard: what needs you, how the race stands, the business and the work in progress.", screen: .dashboard) {
             ScreenHint(.dashboard)
-            TodayHeader(state: s, derived: d, race: race)
-            HealthStrip(tiles: Health.tiles(s, pools: d.pools))   // 3.9
-            CommandStrip(state: s)
-            if Progression.isSmallLab(s) { SmallLabStrip(state: s) }
-            OpportunitiesStrip(state: s)
-            FrontierPulseStrip(state: s)
+            TodayHeader(state: s, derived: d, race: race, simpleMode: simpleMode)
 
-            DashboardSection(title: "Needs you", symbol: "exclamationmark.bubble.fill",
-                             subtitle: needs.isEmpty ? "Nothing waiting on you" : "\(Fmt.plural(needs.count, "item")) to look at") {
-                NeedsYouCard(needs: needs, stepsLeft: stepsLeft)
-                GettingStarted(state: s, steps: steps)
-                FoundingKitCard(state: s)   // 3.5
-                FoundingContractDashboardCard(state: s)   // 3.9
-            } right: {
-                ComingUpCard(items: upcoming, today: s.date)
-                SinceLastMonthCard(state: s)
-            }
+            if simpleMode {
+                let remainingNeeds = topNeed.map { top in needs.filter { $0.id != top.id }.count } ?? needs.count
+                let coreHealth = healthTiles.filter { $0.id != "ahead" || $0.tone != .good }
+                let racePart = race.rank.map { "#\($0) of \(race.labs)" } ?? "Unranked"
+                let bizPart = d.runRate >= 1 ? "\(Fmt.money(d.runRate))/yr" : "Pre-revenue"
+                let moreToolsCount =
+                    (hasSmallLab ? 1 : 0) + (hasOpportunities ? 1 : 0) + (hasFrontierPulse ? 1 : 0)
+                    + (hasFoundingKit ? 1 : 0) + (hasFoundingContract ? 1 : 0) + 1
+                    + 6 + (hasCorp ? 1 : 0) + 2 + (hasSemi ? 1 : 0) + 1
+                    + (hasFamilies ? 1 : 0) + (!liveRSI.isEmpty ? 1 : 0) + (hasOrgs ? 1 : 0)
+                    + (hasAdvanced ? 1 : 0) + (hasScience ? 1 : 0) + 1
+                let moreSummary = "\(Fmt.plural(moreToolsCount, "tool")) · \(Fmt.plural(liveRuns + liveRSI.count, "live run"))"
 
-            DashboardSection(title: "The race", symbol: "flag.checkered",
-                             subtitle: race.rank.map { "#\($0) of \(race.labs) · \(race.gap)" } ?? "Release a model to enter the rankings") {
-                RaceCard(labs: labs, race: d.race36, state: s)
-                TopLabsCard(labs: labs)
-                BenchmarkRaceCard(set: d.indexSet, board: d.board, saturated: s.benchSaturated)
-            } right: {
-                ProgressionCard(state: s)   // 3.7
-                MilestonesCard()
-                RivalWatchList(rows: Array(d.watch.prefix(5)))
-                PulseCard()
-                LatestNewsCard(news: Array(s.news.prefix(6)))
-            }
+                BestNextMoveBanner(
+                    topNeed: topNeed,
+                    fallbackAdvice: d.advice.first,
+                    fallbackStep: firstUndoneStep,
+                    remainingCount: remainingNeeds
+                )
+                HealthStrip(tiles: coreHealth, compact: true)
+                CommandStrip(state: s)
 
-            DashboardSection(title: "Business", symbol: "chart.pie.fill",
-                             subtitle: d.runRate >= 1 ? "Run-rate \(Fmt.money(d.runRate))/yr · cash \(Fmt.money(s.cash))" : "Pre-revenue · cash \(Fmt.money(s.cash))") {
-                RevenueCard(state: s)
-                BusinessCard(state: s, derived: d)
-                if s.corp.engaged || s.isPublic { CorporateCard(state: s) }   // 3.5
-            } right: {
-                WorldCard()
-                NationsCard(state: s)   // 3.7
-                if s.semi.engaged { SemiconductorCard(state: s) }   // 3.5
-            }
+                DashboardSection(
+                    title: "Needs you",
+                    symbol: "exclamationmark.bubble.fill",
+                    subtitle: remainingNeeds == 0
+                        ? (needs.isEmpty ? "Nothing waiting on you" : "Top item highlighted above")
+                        : "\(Fmt.plural(remainingNeeds, "more item")) to look at"
+                ) {
+                    NeedsYouCard(needs: needs, stepsLeft: stepsLeft, excludedID: topNeed?.id)
+                    GettingStarted(state: s, steps: steps)
+                } right: {
+                    ComingUpCard(items: upcoming, today: s.date, maxShown: 4)
+                }
 
-            DashboardSection(title: "Programmes", symbol: "square.stack.3d.up.fill",
-                             subtitle: liveRuns == 0 ? "No training runs in progress" : "\(Fmt.plural(liveRuns, "training run")) in progress") {
-                ActiveRunsCard(state: s)
-                if hasFamilies { ModelFamiliesCard(state: s) }   // 3.5
-                if !liveRSI.isEmpty { RSIStatusCard(runs: liveRSI) }
-                if hasOrgs { AgentOrgsDashboardCard(state: s) }   // 3.6
-            } right: {
-                if hasAdvanced { AdvancedProjectsCard(state: s) }   // 3.5
-                if hasScience { ScienceDashboardCard(state: s) }   // 3.6
-                FunDashboardCard()
+                DashboardSection(
+                    title: "The race & Business",
+                    symbol: "chart.line.uptrend.xyaxis",
+                    subtitle: "\(racePart) · \(bizPart) · cash \(Fmt.money(s.cash))"
+                ) {
+                    RaceCard(labs: labs, race: d.race36, state: s)
+                    TopLabsCard(labs: labs)
+                } right: {
+                    RevenueCard(state: s)
+                    BusinessCard(state: s, derived: d)
+                }
+
+                CalmDisclosure(
+                    "More tools & live programmes",
+                    symbol: "square.grid.2x2",
+                    summary: moreSummary,
+                    accent: Color.indigo,
+                    initiallyExpanded: false
+                ) {
+                    VStack(alignment: .leading, spacing: Theme.gap) {
+                        if hasSmallLab { SmallLabStrip(state: s) }
+                        if hasOpportunities { OpportunitiesStrip(state: s) }
+                        if hasFrontierPulse { FrontierPulseStrip(state: s) }
+
+                        if hasFoundingKit || hasFoundingContract {
+                            DashboardColumns {
+                                FoundingKitCard(state: s)
+                                FoundingContractDashboardCard(state: s)
+                            } right: {
+                                SinceLastMonthCard(state: s)
+                            }
+                        } else {
+                            SinceLastMonthCard(state: s)
+                        }
+
+                        DashboardSection(
+                            title: "More race & world",
+                            symbol: "flag.checkered",
+                            subtitle: "Benchmarks, rivals, milestones and news"
+                        ) {
+                            BenchmarkRaceCard(set: d.indexSet, board: d.board, saturated: s.benchSaturated)
+                            ProgressionCard(state: s)
+                            MilestonesCard()
+                        } right: {
+                            RivalWatchList(rows: Array(d.watch.prefix(5)))
+                            PulseCard()
+                            LatestNewsCard(news: Array(s.news.prefix(6)))
+                        }
+
+                        DashboardSection(
+                            title: "More business & nations",
+                            symbol: "building.2.fill",
+                            subtitle: "Global standing, policy and subsidiaries"
+                        ) {
+                            WorldCard()
+                            if hasCorp { CorporateCard(state: s) }
+                        } right: {
+                            NationsCard(state: s)
+                            if hasSemi { SemiconductorCard(state: s) }
+                        }
+
+                        DashboardSection(
+                            title: "Programmes",
+                            symbol: "square.stack.3d.up.fill",
+                            subtitle: liveRuns == 0 ? "No training runs in progress" : "\(Fmt.plural(liveRuns, "training run")) in progress"
+                        ) {
+                            ActiveRunsCard(state: s)
+                            if hasFamilies { ModelFamiliesCard(state: s) }
+                            if !liveRSI.isEmpty { RSIStatusCard(runs: liveRSI) }
+                            if hasOrgs { AgentOrgsDashboardCard(state: s) }
+                        } right: {
+                            if hasAdvanced { AdvancedProjectsCard(state: s) }
+                            if hasScience { ScienceDashboardCard(state: s) }
+                            FunDashboardCard()
+                        }
+                    }
+                }
+            } else {
+                HealthStrip(tiles: healthTiles, compact: false)   // 3.9
+                CommandStrip(state: s)
+                if hasSmallLab { SmallLabStrip(state: s) }
+                OpportunitiesStrip(state: s)
+                FrontierPulseStrip(state: s)
+
+                DashboardSection(title: "Needs you", symbol: "exclamationmark.bubble.fill",
+                                 subtitle: needs.isEmpty ? "Nothing waiting on you" : "\(Fmt.plural(needs.count, "item")) to look at") {
+                    NeedsYouCard(needs: needs, stepsLeft: stepsLeft)
+                    GettingStarted(state: s, steps: steps)
+                    FoundingKitCard(state: s)   // 3.5
+                    FoundingContractDashboardCard(state: s)   // 3.9
+                } right: {
+                    ComingUpCard(items: upcoming, today: s.date)
+                    SinceLastMonthCard(state: s)
+                }
+
+                DashboardSection(title: "The race", symbol: "flag.checkered",
+                                 subtitle: race.rank.map { "#\($0) of \(race.labs) · \(race.gap)" } ?? "Release a model to enter the rankings") {
+                    RaceCard(labs: labs, race: d.race36, state: s)
+                    TopLabsCard(labs: labs)
+                    BenchmarkRaceCard(set: d.indexSet, board: d.board, saturated: s.benchSaturated)
+                } right: {
+                    ProgressionCard(state: s)   // 3.7
+                    MilestonesCard()
+                    RivalWatchList(rows: Array(d.watch.prefix(5)))
+                    PulseCard()
+                    LatestNewsCard(news: Array(s.news.prefix(6)))
+                }
+
+                DashboardSection(title: "Business", symbol: "chart.pie.fill",
+                                 subtitle: d.runRate >= 1 ? "Run-rate \(Fmt.money(d.runRate))/yr · cash \(Fmt.money(s.cash))" : "Pre-revenue · cash \(Fmt.money(s.cash))") {
+                    RevenueCard(state: s)
+                    BusinessCard(state: s, derived: d)
+                    if hasCorp { CorporateCard(state: s) }   // 3.5
+                } right: {
+                    WorldCard()
+                    NationsCard(state: s)   // 3.7
+                    if hasSemi { SemiconductorCard(state: s) }   // 3.5
+                }
+
+                DashboardSection(title: "Programmes", symbol: "square.stack.3d.up.fill",
+                                 subtitle: liveRuns == 0 ? "No training runs in progress" : "\(Fmt.plural(liveRuns, "training run")) in progress") {
+                    ActiveRunsCard(state: s)
+                    if hasFamilies { ModelFamiliesCard(state: s) }   // 3.5
+                    if !liveRSI.isEmpty { RSIStatusCard(runs: liveRSI) }
+                    if hasOrgs { AgentOrgsDashboardCard(state: s) }   // 3.6
+                } right: {
+                    if hasAdvanced { AdvancedProjectsCard(state: s) }   // 3.5
+                    if hasScience { ScienceDashboardCard(state: s) }   // 3.6
+                    FunDashboardCard()
+                }
             }
+        }
+    }
+}
+
+/// Two side-by-side dashboard columns that keep their own heights.
+private struct DashboardColumns<Left: View, Right: View>: View {
+    let left: Left
+    let right: Right
+
+    init(@ViewBuilder left: () -> Left, @ViewBuilder right: () -> Right) {
+        self.left = left()
+        self.right = right()
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Theme.gap) {
+            VStack(spacing: Theme.gap) { left }
+                .frame(maxWidth: .infinity, alignment: .top)
+            VStack(spacing: Theme.gap) { right }
+                .frame(maxWidth: .infinity, alignment: .top)
         }
     }
 }
@@ -101,12 +251,7 @@ private struct DashboardSection<Left: View, Right: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             SectionHeader(title, symbol: symbol, subtitle: subtitle)
-            HStack(alignment: .top, spacing: Theme.gap) {
-                VStack(spacing: Theme.gap) { left }
-                    .frame(maxWidth: .infinity, alignment: .top)
-                VStack(spacing: Theme.gap) { right }
-                    .frame(maxWidth: .infinity, alignment: .top)
-            }
+            DashboardColumns { left } right: { right }
         }
         .padding(.top, Theme.Space.s)
     }
@@ -116,9 +261,11 @@ private struct DashboardSection<Left: View, Right: View>: View {
 
 /// Who you are and the date, then four numbers: your place in the race, cash and runway, revenue and its trend, valuation.
 private struct TodayHeader: View {
+    @Environment(GameStore.self) private var store
     let state: GameState
     let derived: Derived
     let race: Agenda.Race
+    let simpleMode: Bool
 
     var body: some View {
         let s = state
@@ -126,6 +273,36 @@ private struct TodayHeader: View {
         let day = GameCalendar.daysBetween(s.startDate, s.date) + 1
         let change = Agenda.revenueChange(s)
         VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "calendar")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.secondary)
+                        .accessibilityHidden(true)
+                    Text("\(s.date.gameLong) · day \(Fmt.int(day))")
+                        .font(.callout.weight(.semibold).monospacedDigit())
+                    if s.year >= 2034 {
+                        let epoch = s.frontier.epochTier > 0 ? EpochEngine.current(s) : EpochEngine.all[1]
+                        Pill(text: "Epoch \(epoch.tier) · \(epoch.short)", color: Color.purple, symbol: epoch.symbol)
+                            .help("\(epoch.name) — \(epoch.summary)")
+                    }
+                }
+                Spacer(minLength: 8)
+                Picker("Dashboard mode", selection: Binding(
+                    get: { simpleMode },
+                    set: { newValue in
+                        store.mutateUI { $0.frontier.simpleMode = newValue }
+                    }
+                )) {
+                    Text("Simple").tag(true)
+                    Text("Full").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 136)
+                .help("Simple shows your best next move, vital signs, and two core sections. Full expands every strip and card.")
+                .accessibilityLabel("Dashboard mode")
+            }
             // Your biggest site or your office: a stand-in photo, never the real thing.
             HeroBanner(image: heroImage(s), height: 150, illustrative: true) {
                 HStack(alignment: .bottom) {
@@ -137,8 +314,6 @@ private struct TodayHeader: View {
                                 .minimumScaleFactor(0.75)
                             PhotoPill(text: s.doctrine.title, symbol: s.doctrine.symbol)
                         }
-                        Text("\(s.date.gameLong) · day \(Fmt.int(day))")
-                            .font(.callout.weight(.semibold).monospacedDigit())
                         Text("\(Economy.office(s, s.officeLevel).name) · \(Fmt.plural(s.employees.count + 1, "person", "people")) · \(Fmt.plural(d.totalChips, "accelerator")) · \(Fmt.count(d.h100e)) H100e")
                             .font(.callout).opacity(0.9)
                     }
@@ -188,18 +363,206 @@ private struct TodayHeader: View {
     }
 }
 
+/// 4.2: ONE unmistakable card crowning the #1 item from `d.advice` or `Agenda.needs`, with a 1-line reason and 1-click action.
+private struct BestNextMoveBanner: View {
+    @Environment(GameStore.self) private var store
+    let topNeed: Agenda.Need?
+    let fallbackAdvice: AdvisorItem?
+    let fallbackStep: EraGuide.Step?
+    let remainingCount: Int
+
+    var body: some View {
+        if let need = topNeed {
+            switch need.kind {
+            case .advice(let item):
+                adviceBanner(item)
+            case .decision(let decision):
+                let left = Agenda.daysLeft(decision, today: store.game.date)
+                let tint: Color = left <= 3 ? Color.orange : Color.blue
+                let fallback = Agenda.defaultAnswer(decision, store.game).map { " it resolves as \"\($0)\"" } ?? " it resolves on its own"
+                let detail = left <= 0
+                    ? "Today is the last day; then\(fallback)."
+                    : "\(Fmt.plural(left, "day")) left; then\(fallback)."
+                bannerShell(
+                    tint: tint,
+                    badgeText: "Best next move",
+                    badgeSymbol: "sparkles",
+                    levelText: left <= 3 ? "Due soon" : "Inbox",
+                    symbol: "tray.full.fill",
+                    title: decision.title,
+                    detail: detail
+                ) {
+                    Button("Answer") { store.openDecisionID = decision.id }
+                        .buttonStyle(.borderedProminent)
+                        .tint(tint)
+                } secondary: {
+                    EmptyView()
+                }
+            case .alert(let alert):
+                let tint = alert.tint
+                bannerShell(
+                    tint: tint,
+                    badgeText: "Best next move",
+                    badgeSymbol: "sparkles",
+                    levelText: alert.critical ? "Urgent" : "Alert",
+                    symbol: alert.celebrate ? "star.circle.fill" : alert.alertKind.symbol,
+                    title: alert.title,
+                    detail: alert.body
+                ) {
+                    Button(alert.target.map { "Open \($0.title)" } ?? "Review") { store.follow(alert) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(tint)
+                } secondary: {
+                    EmptyView()
+                }
+            }
+        } else if let item = fallbackAdvice {
+            adviceBanner(item)
+        } else if let step = fallbackStep {
+            let reward = FoundingKit.questsActive(store.game) ? FoundingKit.questReward(step.key)?.text : nil
+            let detail = reward.map { "\(step.detail) · Reward: \($0)" } ?? step.detail
+            bannerShell(
+                tint: Color.accentColor,
+                badgeText: "Best next move",
+                badgeSymbol: "sparkles",
+                levelText: "Next step",
+                symbol: "checklist",
+                title: step.title,
+                detail: detail
+            ) {
+                Button("Open \(step.screen.title)") { store.open(step.screen) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.accentColor)
+            } secondary: {
+                EmptyView()
+            }
+        } else {
+            bannerShell(
+                tint: Color.green,
+                badgeText: "All clear",
+                badgeSymbol: "checkmark.seal.fill",
+                levelText: nil,
+                symbol: "checkmark.circle.fill",
+                title: "Everything is running smoothly",
+                detail: "No urgent blockers waiting on you — advance the clock or design your next model."
+            ) {
+                Button("Open Model Lab") { store.open(.lab) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.green)
+            } secondary: {
+                EmptyView()
+            }
+        }
+    }
+
+    private func adviceBanner(_ item: AdvisorItem) -> some View {
+        let tint = AdviceRow.color(item.level)
+        let levelText: String? = item.level == .urgent ? "Urgent" : (item.level == .warning ? "Recommended" : nil)
+        return bannerShell(
+            tint: tint,
+            badgeText: "Best next move",
+            badgeSymbol: "sparkles",
+            levelText: levelText,
+            symbol: item.symbol,
+            title: item.title,
+            detail: item.detail
+        ) {
+            if item.fix != nil {
+                Button(item.fixLabel.isEmpty ? "Fix it" : item.fixLabel) { store.applyFix(item) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(tint)
+            } else {
+                Button("Open \(item.screen.title)") { openAdviceScreen(item) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(tint)
+            }
+        } secondary: {
+            if item.fix != nil {
+                Button("Open \(item.screen.title)") { openAdviceScreen(item) }
+                    .buttonStyle(.link)
+                    .font(.caption)
+            }
+        }
+    }
+
+    private func openAdviceScreen(_ item: AdvisorItem) {
+        if item.screen == .semiconductors {
+            store.openSemiconductors(Semis.advisorTab(for: item.id))
+        } else {
+            store.open(item.screen)
+        }
+    }
+
+    private func bannerShell<Primary: View, Secondary: View>(
+        tint: Color,
+        badgeText: String,
+        badgeSymbol: String,
+        levelText: String?,
+        symbol: String,
+        title: String,
+        detail: String,
+        @ViewBuilder primary: () -> Primary,
+        @ViewBuilder secondary: () -> Secondary
+    ) -> some View {
+        HStack(alignment: .center, spacing: 14) {
+            Image(systemName: symbol)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(tint)
+                .frame(width: 40, height: 40)
+                .background(tint.opacity(0.14), in: .rect(cornerRadius: Theme.Radius.inset))
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    BestBadge(text: badgeText, color: tint, symbol: badgeSymbol)
+                    if let levelText {
+                        Pill(text: levelText, color: tint)
+                    }
+                    if remainingCount > 0 {
+                        Text("\(Fmt.plural(remainingCount, "more item")) below")
+                            .font(.caption2)
+                            .foregroundStyle(Color.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(Color.primary)
+                    .lineLimit(1)
+                Text(detail)
+                    .font(.callout)
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            VStack(alignment: .trailing, spacing: 4) {
+                primary()
+                secondary()
+            }
+            .fixedSize()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tint.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.card))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).strokeBorder(tint.opacity(0.32), lineWidth: 1))
+    }
+}
+
 /// 3.9: the lab's vital signs, each coloured by whether it needs you, each a link to the screen behind it.
 private struct HealthStrip: View {
     @Environment(GameStore.self) private var store
     let tiles: [Health.Tile]
+    var compact: Bool = false
 
     var body: some View {
-        KPIRow(minWidth: 200) {
+        KPIRow(minWidth: compact ? 185 : 200) {
             ForEach(tiles) { t in
-                let tint: Color = switch t.tone { case .good: Theme.good; case .watch: .orange; case .bad: Theme.bad }
+                let tint: Color = switch t.tone { case .good: Theme.good; case .watch: Color.orange; case .bad: Theme.bad }
                 let statusWord = t.tone == .good ? "Fine" : (t.tone == .watch ? "Watch" : "Needs attention")
                 Button { store.open(t.screen) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: compact ? 3 : 4) {
                         HStack(spacing: 6) {
                             Image(systemName: t.symbol).font(.caption.weight(.bold)).foregroundStyle(tint).accessibilityHidden(true)
                             Text(t.title).font(TypeRamp.label).foregroundStyle(.secondary).lineLimit(1)
@@ -207,9 +570,13 @@ private struct HealthStrip: View {
                             Circle().fill(tint).frame(width: 8, height: 8).accessibilityHidden(true)
                         }
                         Text(t.value).font(.headline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
-                        Text(t.detail).font(.caption).foregroundStyle(.secondary).lineLimit(3, reservesSpace: true).multilineTextAlignment(.leading)
+                        if compact {
+                            Text(t.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        } else {
+                            Text(t.detail).font(.caption).foregroundStyle(.secondary).lineLimit(3, reservesSpace: true).multilineTextAlignment(.leading)
+                        }
                     }
-                    .padding(12)
+                    .padding(compact ? 10 : 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.background.secondary, in: .rect(cornerRadius: Theme.Radius.tile))
                     .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile).strokeBorder(t.tone == .good ? Theme.hairline : tint.opacity(0.6), lineWidth: t.tone == .good ? 0.6 : 1))
@@ -325,6 +692,12 @@ private struct OpportunitiesStrip: View {
     @Environment(GameStore.self) private var store
     let state: GameState
 
+    static func hasContent(_ s: GameState) -> Bool {
+        ResearchLab.canPaperSprint(s) == nil
+            || s.culturePoints > 0
+            || !TraitSynergies.nearMiss(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit).isEmpty
+    }
+
     var body: some View {
         let s = state
         let sprintReady = ResearchLab.canPaperSprint(s) == nil
@@ -388,6 +761,14 @@ private struct OpportunitiesStrip: View {
 private struct FrontierPulseStrip: View {
     @Environment(GameStore.self) private var store
     let state: GameState
+
+    static func hasContent(_ s: GameState) -> Bool {
+        let f = s.frontier
+        let showSpot = f.spotMultiplier.isFinite && f.spotMultiplier > 0
+            && (f.spotSellEnabled || abs(f.spotMultiplier - 1.0) >= 0.05 || f.spotRevenueMonth > 0)
+        return showSpot || !f.academicPartnerID.isEmpty || !f.boardDirectiveID.isEmpty
+            || f.communityForksCount > 0 || f.communityForksRP > 0
+    }
 
     var body: some View {
         let f = state.frontier
@@ -654,47 +1035,64 @@ private struct NeedsYouCard: View {
     let needs: [Agenda.Need]
     /// Opening steps still to do (the Next steps card): the empty state points there.
     let stepsLeft: Bool
+    /// When the top item is crowned in `BestNextMoveBanner`, skip repeating it here.
+    var excludedID: String? = nil
     @State private var showAll = false
 
+    private var visibleNeeds: [Agenda.Need] {
+        guard let excludedID else { return needs }
+        return needs.filter { $0.id != excludedID }
+    }
+
     var body: some View {
-        let shown = showAll ? needs : Array(needs.prefix(3))
+        let items = visibleNeeds
+        let shown = showAll ? items : Array(items.prefix(3))
         Card {
-            CardHeader(title: "Needs you", symbol: "exclamationmark.bubble.fill", subtitle: subtitle) {
+            CardHeader(title: "Needs you", symbol: "exclamationmark.bubble.fill", subtitle: subtitle(items)) {
                 HStack(spacing: 10) {
                     HelpButton(term: .chiefOfStaff)
                     Button("Delegates") { store.open(.operations) }.buttonStyle(.link)
                 }
             }
-            if needs.isEmpty {
+            if items.isEmpty {
                 HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "checkmark.circle.fill").font(.title3).foregroundStyle(.green)
+                    Image(systemName: "checkmark.circle.fill").font(.title3).foregroundStyle(Color.green)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Nothing needs you right now.").font(.callout.weight(.semibold))
-                        Text(stepsLeft ? "Work through Next steps to get your lab going, then let the clock run."
-                                       : "Let the clock run. Delegates on Operations can take more of the routine work.")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if !needs.isEmpty && excludedID != nil {
+                            Text("Your top item is highlighted above.").font(.callout.weight(.semibold))
+                            Text("Nothing else is waiting right now — handle it above or let the clock run.")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text("Nothing needs you right now.").font(.callout.weight(.semibold))
+                            Text(stepsLeft ? "Work through Next steps to get your lab going, then let the clock run."
+                                           : "Let the clock run. Delegates on Operations can take more of the routine work.")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             } else {
                 ForEach(shown) { n in NeedRow(need: n) }
-                if needs.count > 3 {
-                    Button(showAll ? "Show only the top 3" : "Show all \(needs.count)") { showAll.toggle() }
+                if items.count > 3 {
+                    Button(showAll ? "Show only the top 3" : "Show all \(items.count)") { showAll.toggle() }
                         .buttonStyle(.link)
                 }
             }
         }
     }
 
-    private var subtitle: String {
-        guard !needs.isEmpty else { return "From your Chief of Staff, inbox and alerts" }
-        let quick = needs.filter { n in
+    private func subtitle(_ items: [Agenda.Need]) -> String {
+        if items.isEmpty {
+            return (!needs.isEmpty && excludedID != nil) ? "Top priority shown above" : "From your Chief of Staff, inbox and alerts"
+        }
+        let quick = items.filter { n in
             switch n.kind {
             case .advice(let a): a.fix != nil
             case .decision, .alert: true
             }
         }.count
-        return "\(Fmt.plural(needs.count, "item")), \(quick) with a one-click action"
+        return "\(Fmt.plural(items.count, "item")), \(quick) with a one-click action"
     }
 }
 
@@ -876,10 +1274,11 @@ private struct ComingUpCard: View {
     @Environment(GameStore.self) private var store
     let items: [Agenda.Upcoming]
     let today: Date
+    var maxShown: Int = 7
     @State private var showAll = false
 
     var body: some View {
-        let shown = showAll ? items : Array(items.prefix(7))
+        let shown = showAll ? items : Array(items.prefix(maxShown))
         Card {
             CardHeader(title: "Coming up", symbol: "calendar.badge.clock", subtitle: "The next six months, soonest first") {
                 Button("Rival Watch") { store.open(.rivalWatch) }.buttonStyle(.link)
@@ -889,7 +1288,7 @@ private struct ComingUpCard: View {
                          action: "Open Model Lab", screen: .lab)
             }
             ForEach(shown) { u in UpcomingRow(item: u, today: today) }
-            if items.count > 7 {
+            if items.count > maxShown {
                 Button(showAll ? "Show fewer" : "Show all \(items.count)") { showAll.toggle() }
                     .buttonStyle(.link)
             }

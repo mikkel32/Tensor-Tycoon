@@ -388,6 +388,82 @@ enum Economy {
         pools(s).reduce(0) { $0 + Double($1.total) * $1.accel.bf16 / HardwareCatalog.h100.bf16 }
     }
 
+    /// Single source of truth comparing available buyable and rentable accelerators against your current fleet's
+    /// dense peak petaFLOPS per daily dollar (4-year amortisation + site power for owned chips; quote × 24h for rentals).
+    /// Ratios are relative to `currentFleetPFPerDollar` (> 1.0 means better compute/$ than your current fleet);
+    /// when the fleet is empty, `currentFleetPFPerDollar` is 0 and available candidates report ratio 1.0.
+    static func fleetUpgradeComparison(_ s: GameState) -> (bestBuy: Accelerator?, bestBuyRatio: Double, bestRent: Accelerator?, bestRentRatio: Double, currentFleetPFPerDollar: Double) {
+        let site = s.sites.first { $0.kind != .garage } ?? s.sites.first
+        let pue = site?.pue ?? 1.4
+        let powerPrice = site?.powerPrice ?? 0.1
+        let powerEff = EpochEngine.powerEfficiency(s)
+
+        var totalPF = 0.0
+        var totalDailyCost = 0.0
+        for p in pools(s) where p.total > 0 && p.accel.best > 0 {
+            let pf = Double(p.total) * (p.accel.best / 1000.0)
+            let cost = chipDailyCost(p.accel, count: p.total, state: s)
+            if pf.isFinite && cost.isFinite && cost > 0 {
+                totalPF += pf
+                totalDailyCost += cost
+            }
+        }
+        let currentFleetPFPerDollar = totalDailyCost > 0 ? totalPF / totalDailyCost : 0.0
+
+        func isBetter(_ score: Double, _ candidate: Accelerator, than bestScore: Double, _ best: Accelerator?) -> Bool {
+            guard score > 0, score.isFinite else { return false }
+            guard let best else { return true }
+            if score != bestScore { return score > bestScore }
+            if candidate.best != best.best { return candidate.best > best.best }
+            return candidate.id < best.id
+        }
+
+        var bestBuy: Accelerator? = nil
+        var bestBuyScore = 0.0
+        var bestRent: Accelerator? = nil
+        var bestRentScore = 0.0
+
+        for a in HardwareCatalog.everything where a.best > 0 {
+            guard Partners.blocker(a, s) == nil else { continue }
+            let pf = a.best / 1000.0
+
+            if canBuy(a, s),
+               (a.vendor != .custom || allocationLimit(a, s) > 0),
+               let buyPrice = price(a, s), buyPrice > 0, buyPrice.isFinite {
+                let unit = buyPrice + Semis.siliconCost(a.id, s)
+                let daily = unit / (4 * 365) + chipKW(a) * pue * 24 * powerPrice * powerEff
+                if daily > 0, daily.isFinite {
+                    let score = pf / daily
+                    if isBetter(score, a, than: bestBuyScore, bestBuy) {
+                        bestBuy = a
+                        bestBuyScore = score
+                    }
+                }
+            }
+
+            if canRent(a, s),
+               rentalRoom(a, s) > 0,
+               let rq = rentQuote(a, s), rq > 0, rq.isFinite {
+                let daily = rq * 24
+                if daily > 0, daily.isFinite {
+                    let score = pf / daily
+                    if isBetter(score, a, than: bestRentScore, bestRent) {
+                        bestRent = a
+                        bestRentScore = score
+                    }
+                }
+            }
+        }
+
+        let bestBuyRatio = bestBuy != nil ? fleetRatioSafe(bestBuyScore, against: currentFleetPFPerDollar) : 0.0
+        let bestRentRatio = bestRent != nil ? fleetRatioSafe(bestRentScore, against: currentFleetPFPerDollar) : 0.0
+        return (bestBuy, bestBuyRatio, bestRent, bestRentRatio, currentFleetPFPerDollar)
+    }
+
+    private static func fleetRatioSafe(_ score: Double, against baseline: Double) -> Double {
+        baseline > 0 ? score / baseline : 1.0
+    }
+
     // MARK: Costs
 
     /// Effective $/day for `count` chips: power + 4-year amortisation for chips you own, the rental rate for chips
@@ -397,7 +473,7 @@ enum Economy {
         let unit = (price(a, s) ?? (a.price ?? 0)) + Semis.siliconCost(a.id, s)   // 3.9: your own chips amortise their silicon too
         let amort = unit / (4 * 365)
         let site = s.sites.first { $0.kind != .garage } ?? s.sites.first
-        let power = chipKW(a) * (site?.pue ?? 1.4) * 24 * (site?.powerPrice ?? 0.1)
+        let power = chipKW(a) * (site?.pue ?? 1.4) * 24 * (site?.powerPrice ?? 0.1) * EpochEngine.powerEfficiency(s)
         let rentals = s.rentals.filter { $0.accelID == a.id }
         let rented = rentals.reduce(0) { $0 + $1.count }
         if rented > 0 {

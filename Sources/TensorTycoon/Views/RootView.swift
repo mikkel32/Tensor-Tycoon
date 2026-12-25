@@ -218,6 +218,8 @@ struct ScreenRouter: View {
 struct Sidebar: View {
     @Environment(GameStore.self) private var store
     @State private var filter = ""
+    @AppStorage("sidebar.expandedSections") private var expandedSectionsRaw = ""
+    @State private var manuallyCollapsed: Set<String> = []
 
     private struct SearchSection {
         let name: String
@@ -225,29 +227,95 @@ struct Sidebar: View {
         let items: [(screen: Screen, lowerTitle: String)]
     }
 
-    private static let searchIndex: [SearchSection] = Screen.sections.map { section in
-        SearchSection(
+    private static let coreOrder: [Screen] = [
+        .dashboard, .publicProgram, .publicFunding,
+        .research, .lab, .training, .models,
+        .hardware, .compute, .strategy, .finance, .leaderboard,
+    ]
+    private static let coreSet: Set<Screen> = Set(coreOrder)
+
+    private static let coreSearchItems: [(screen: Screen, lowerTitle: String)] = coreOrder.map {
+        ($0, $0 == .dashboard ? "dashboard today" : $0.title.lowercased())
+    }
+
+    private static let specialistSections: [SearchSection] = Screen.sections.compactMap { section in
+        let remaining = section.1.filter { !coreSet.contains($0) }
+        guard !remaining.isEmpty else { return nil }
+        return SearchSection(
             name: section.0,
             lowerName: section.0.lowercased(),
-            items: section.1.map { ($0, $0.title.lowercased()) }
+            items: remaining.map { ($0, $0.title.lowercased()) }
+        )
+    }
+
+    private static let screenToSection: [Screen: String] = {
+        var map: [Screen: String] = [:]
+        for section in specialistSections {
+            for item in section.items { map[item.screen] = section.name }
+        }
+        return map
+    }()
+
+    private var expandedSections: Set<String> {
+        Set(expandedSectionsRaw.split(separator: ",").map(String.init))
+    }
+
+    private func isSectionExpanded(_ name: String, autoExpand: Bool, forceOpen: Bool) -> Bool {
+        if forceOpen { return true }
+        if expandedSections.contains(name) { return true }
+        if autoExpand && !manuallyCollapsed.contains(name) { return true }
+        return false
+    }
+
+    private func setSectionExpanded(_ name: String, _ expanded: Bool) {
+        var set = expandedSections
+        if expanded {
+            manuallyCollapsed.remove(name)
+            set.insert(name)
+        } else {
+            manuallyCollapsed.insert(name)
+            set.remove(name)
+        }
+        expandedSectionsRaw = set.sorted().joined(separator: ",")
+    }
+
+    private func expandedBinding(_ name: String, autoExpand: Bool, forceOpen: Bool) -> Binding<Bool> {
+        Binding(
+            get: { isSectionExpanded(name, autoExpand: autoExpand, forceOpen: forceOpen) },
+            set: { newValue in
+                guard !forceOpen else { return }
+                setSectionExpanded(name, newValue)
+            }
         )
     }
 
     var body: some View {
         if store.hasGame {
             list(store.sidebar)
+                .onChange(of: store.screen) { _, newScreen in
+                    if let name = Self.screenToSection[newScreen] {
+                        manuallyCollapsed.remove(name)
+                    }
+                }
         }
     }
 
     private func list(_ sb: SidebarSnapshot) -> some View {
         let selection = Binding(get: { store.screen }, set: { store.open($0) })
         let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
+        let isFiltering = !q.isEmpty
         let hasActiveStrip = sb.activeRunName != nil || sb.activeDesignName != nil || sb.readyChipsToDeploy >= 64 || sb.inboxCount > 0
-        let visibleSections: [(name: String, items: [Screen])] = Self.searchIndex.compactMap { section in
-            let sectionMatches = !q.isEmpty && section.lowerName.contains(q)
+        let coreMatchesSection = isFiltering && "core".contains(q)
+        let visibleCore: [Screen] = Self.coreSearchItems.compactMap { item in
+            guard shown(item.screen, isPublic: sb.isPublicProgram) else { return nil }
+            if !isFiltering || coreMatchesSection || item.lowerTitle.contains(q) { return item.screen }
+            return nil
+        }
+        let visibleSpecialists: [(name: String, items: [Screen])] = Self.specialistSections.compactMap { section in
+            let sectionMatches = isFiltering && section.lowerName.contains(q)
             let visible: [Screen] = section.items.compactMap { item in
                 guard shown(item.screen, isPublic: sb.isPublicProgram) else { return nil }
-                if q.isEmpty || sectionMatches || item.lowerTitle.contains(q) { return item.screen }
+                if !isFiltering || sectionMatches || item.lowerTitle.contains(q) { return item.screen }
                 return nil
             }
             return visible.isEmpty ? nil : (section.name, visible)
@@ -281,7 +349,7 @@ struct Sidebar: View {
                 .padding(.vertical, 4)
                 .background(Color.primary.opacity(0.06), in: .rect(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.hairline, lineWidth: 0.5))
-                if hasActiveStrip && q.isEmpty {
+                if hasActiveStrip && !isFiltering {
                     VStack(alignment: .leading, spacing: 4) {
                         if let run = sb.activeRunName {
                             SidebarActivePill(symbol: "chart.line.downtrend.xyaxis", text: "\(run) · \(sb.activeRunPct)%", tint: .purple,
@@ -314,7 +382,7 @@ struct Sidebar: View {
             .padding(.vertical, 4)
             .selectionDisabled()
 
-            if visibleSections.isEmpty {
+            if visibleCore.isEmpty && visibleSpecialists.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("No screens match \"\(filter)\".")
                         .font(.caption)
@@ -326,29 +394,38 @@ struct Sidebar: View {
                 .padding(.vertical, 8)
                 .selectionDisabled()
             } else {
-                ForEach(visibleSections, id: \.name) { section in
-                    Section(section.name) {
+                if !visibleCore.isEmpty {
+                    Section {
+                        ForEach(visibleCore) { screen in
+                            sidebarRow(screen, sb: sb)
+                        }
+                    } header: {
+                        Text("Core")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.secondary)
+                    }
+                }
+                ForEach(visibleSpecialists, id: \.name) { section in
+                    let badgeTotal = section.items.reduce(0) { $0 + (sb.badges[$1] ?? 0) }
+                    let autoExpand = badgeTotal > 0 || section.items.contains(store.screen)
+                    let expanded = isSectionExpanded(section.name, autoExpand: autoExpand, forceOpen: isFiltering)
+                    Section(isExpanded: expandedBinding(section.name, autoExpand: autoExpand, forceOpen: isFiltering)) {
                         ForEach(section.items) { screen in
-                            let count = sb.badges[screen] ?? 0
-                            if screen == .publicFunding {
-                                // 3.10: the government's money tab is lit in purple.
-                                Label(screen.title, systemImage: screen.symbol)
-                                    .foregroundStyle(Color.purple).fontWeight(.semibold)
-                                    .listItemTint(.purple)
-                                    .listRowBackground(RoundedRectangle(cornerRadius: 6).fill(Color.purple.opacity(0.16)).padding(.horizontal, 6))
-                                    .badge(count)
-                                    .help(sidebarTooltip(screen, count: count))
-                                    .tag(screen)
-                            } else {
-                                Label {
-                                    Text(screen.title)
-                                } icon: {
-                                    Image(systemName: screen.symbol)
-                                        .foregroundStyle(screen.sectionColor)
-                                }
-                                .badge(count)
-                                .help(sidebarTooltip(screen, count: count))
-                                .tag(screen)
+                            sidebarRow(screen, sb: sb)
+                        }
+                    } header: {
+                        HStack(spacing: 6) {
+                            Text(section.name)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.secondary)
+                            if !expanded && badgeTotal > 0 {
+                                Text("\(badgeTotal)")
+                                    .font(.system(size: 9, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.accentColor, in: .capsule)
+                                    .accessibilityLabel("\(badgeTotal) active or unread")
                             }
                         }
                     }
@@ -356,6 +433,31 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
+    }
+
+    @ViewBuilder
+    private func sidebarRow(_ screen: Screen, sb: SidebarSnapshot) -> some View {
+        let count = sb.badges[screen] ?? 0
+        if screen == .publicFunding {
+            // 3.10: the government's money tab is lit in purple.
+            Label(screen.title, systemImage: screen.symbol)
+                .foregroundStyle(Color.purple).fontWeight(.semibold)
+                .listItemTint(.purple)
+                .listRowBackground(RoundedRectangle(cornerRadius: 6).fill(Color.purple.opacity(0.16)).padding(.horizontal, 6))
+                .badge(count)
+                .help(sidebarTooltip(screen, count: count))
+                .tag(screen)
+        } else {
+            Label {
+                Text(screen.title)
+            } icon: {
+                Image(systemName: screen.symbol)
+                    .foregroundStyle(screen.sectionColor)
+            }
+            .badge(count)
+            .help(sidebarTooltip(screen, count: count))
+            .tag(screen)
+        }
     }
 
     private func sidebarShortcut(_ screen: Screen) -> String? {

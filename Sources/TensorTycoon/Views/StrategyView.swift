@@ -7,6 +7,9 @@ struct StrategyView: View {
 
     var body: some View {
         let s = store.game
+        let bestPerk = bestNextPerk(state: s)
+        let traitSections = TraitEffectsCard.sections(s.traits).filter { !$0.rows.isEmpty }
+        let traitCount = traitSections.reduce(0) { $0 + $1.rows.count }
         Page(title: "Strategy & Traits", subtitle: "Who your lab is: the doctrine you founded it on, your own background, the culture you build with culture points — and the board that judges you.", screen: .strategy) {
             HeroBanner(image: "sf_skyline", height: 150) {
                 HStack(alignment: .bottom) {
@@ -35,7 +38,27 @@ struct StrategyView: View {
             }
 
             if !s.isPublicProgram {
-                BoardDirectiveCard(state: s)
+                let hasActiveDirective = !s.frontier.boardDirectiveID.isEmpty
+                    && Board.directiveProgress(s) != nil
+                    && Board.directiveProgressLabels(s) != nil
+                if hasActiveDirective {
+                    BoardDirectiveCard(state: s)
+                } else {
+                    let optionsCount = Board.directiveOptions(s).count
+                    let doneCount = s.frontier.boardDirectivesDone
+                    let directiveSummary = optionsCount > 0
+                        ? "Board directives · \(Fmt.int(doneCount)) completed · \(Fmt.int(optionsCount)) optional 90-day \(optionsCount == 1 ? "goal" : "goals")"
+                        : "Board directives · \(Fmt.int(doneCount)) completed · none available right now"
+                    CalmDisclosure(
+                        "Quarterly board directive",
+                        symbol: "scope",
+                        summary: directiveSummary,
+                        accent: doneCount > 0 ? Color.green : Color.secondary,
+                        initiallyExpanded: false
+                    ) {
+                        BoardDirectiveCard(state: s, embedded: true)
+                    }
+                }
             }
 
             CardGrid(minWidth: 340, maxColumns: 3) {
@@ -53,8 +76,22 @@ struct StrategyView: View {
 
             VictoryCard(state: s)
             if s.isPublicProgram { PublicMandateCard(state: s) }
-            CultureTree(state: s, category: $cultureCategory, highlightedBranch: $highlightedBranch)
-            TraitEffectsCard(traits: s.traits)
+            if let best = bestPerk {
+                BestNextPerkBanner(pick: best)
+            }
+            CultureTree(state: s, category: $cultureCategory, highlightedBranch: $highlightedBranch, bestPerkID: bestPerk?.perk.id)
+            let traitSummary = traitCount > 0
+                ? "Full modifier sheet · \(traitCount) active \(traitCount == 1 ? "bonus" : "bonuses")"
+                : "Full modifier sheet · no active bonuses yet"
+            CalmDisclosure(
+                "All trait effects",
+                symbol: "list.bullet.rectangle",
+                summary: traitSummary,
+                accent: traitCount > 0 ? Color.purple : Color.secondary,
+                initiallyExpanded: false
+            ) {
+                TraitEffectsCard(traits: s.traits, embedded: true, precomputedSections: traitSections)
+            }
         }
     }
 }
@@ -391,6 +428,7 @@ private struct BuildSynergyCard: View {
 private struct BoardDirectiveCard: View {
     @Environment(GameStore.self) private var store
     let state: GameState
+    var embedded: Bool = false
     @State private var confirmAbandon = false
 
     var body: some View {
@@ -399,16 +437,52 @@ private struct BoardDirectiveCard: View {
         let badgeColor: Color = doneCount > 0 ? Color.green : Color.secondary
         let badgeSymbol = doneCount > 0 ? "checkmark.seal.fill" : "flag"
 
-        Card {
-            CardHeader(
-                title: "Quarterly board directive",
-                symbol: "scope",
-                subtitle: "Optional 90-day stretch goals you choose. No harsh miss penalty — only a gentle −1 confidence."
-            ) {
-                Pill(text: "\(Fmt.int(doneCount)) done", color: badgeColor, symbol: badgeSymbol)
-                    .help("Total optional quarterly board directives completed in this run.")
+        Group {
+            if embedded {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
+                    HStack(spacing: 8) {
+                        Text("Optional 90-day stretch goals you choose. No harsh miss penalty — only a gentle −1 confidence.")
+                            .font(.caption)
+                            .foregroundStyle(Color.secondary)
+                        Spacer(minLength: 8)
+                        Pill(text: "\(Fmt.int(doneCount)) done", color: badgeColor, symbol: badgeSymbol)
+                            .help("Total optional quarterly board directives completed in this run.")
+                    }
+                    directiveContent(s)
+                }
+            } else {
+                Card {
+                    CardHeader(
+                        title: "Quarterly board directive",
+                        symbol: "scope",
+                        subtitle: "Optional 90-day stretch goals you choose. No harsh miss penalty — only a gentle −1 confidence."
+                    ) {
+                        Pill(text: "\(Fmt.int(doneCount)) done", color: badgeColor, symbol: badgeSymbol)
+                            .help("Total optional quarterly board directives completed in this run.")
+                    }
+                    directiveContent(s)
+                }
             }
+        }
+        .confirmationDialog(
+            "Abandon active directive?",
+            isPresented: $confirmAbandon,
+            titleVisibility: .visible
+        ) {
+            Button("Abandon directive", role: .destructive) {
+                store.act("Board directive dropped") {
+                    Board.abandonDirective(&$0)
+                    return nil
+                }
+            }
+            Button("Keep going", role: .cancel) {}
+        } message: {
+            Text("Drops \"\(s.frontier.boardDirectiveTitle)\" with no penalty so you can pick a different 90-day goal.")
+        }
+    }
 
+    @ViewBuilder
+    private func directiveContent(_ s: GameState) -> some View {
             if !s.frontier.boardDirectiveID.isEmpty,
                let prog = Board.directiveProgress(s),
                let labels = Board.directiveProgressLabels(s) {
@@ -543,22 +617,6 @@ private struct BoardDirectiveCard: View {
                     }
                 }
             }
-        }
-        .confirmationDialog(
-            "Abandon active directive?",
-            isPresented: $confirmAbandon,
-            titleVisibility: .visible
-        ) {
-            Button("Abandon directive", role: .destructive) {
-                store.act("Board directive dropped") {
-                    Board.abandonDirective(&$0)
-                    return nil
-                }
-            }
-            Button("Keep going", role: .cancel) {}
-        } message: {
-            Text("Drops \"\(s.frontier.boardDirectiveTitle)\" with no penalty so you can pick a different 90-day goal.")
-        }
     }
 }
 
@@ -613,11 +671,102 @@ private enum CultureCategory: String, CaseIterable, Identifiable {
     }
 }
 
+private struct BestNextPerk {
+    let perk: CulturePerk
+    let reason: String
+    let completesSynergy: Bool
+    let completesCapstone: Bool
+}
+
+private func bestNextPerk(state s: GameState) -> BestNextPerk? {
+    let nearMiss = TraitSynergies.nearMiss(doctrine: s.doctrine, background: s.background, perks: s.perks, kit: s.kit)
+    let affordable: [CulturePerk] = CultureCatalog.all.filter { perk in
+        guard !s.perks.contains(perk.id), s.culturePoints >= perk.cost else { return false }
+        if perk.tier > 1 {
+            guard let prev = CultureCatalog.all.first(where: { $0.branch == perk.branch && $0.tier == perk.tier - 1 }),
+                  s.perks.contains(prev.id) else {
+                return false
+            }
+        }
+        return true
+    }
+    guard !affordable.isEmpty else { return nil }
+
+    let candidates: [BestNextPerk] = affordable.map { perk in
+        let trial = s.perks.union([perk.id])
+        let matchedSynergy = nearMiss.first { syn in
+            syn.isActive(doctrine: s.doctrine, background: s.background, perks: trial, kit: s.kit)
+        }
+        let branchPerks = CultureCatalog.all.filter { $0.branch == perk.branch }
+        let finishesCapstone = branchPerks.count == 5 && branchPerks.allSatisfy { trial.contains($0.id) }
+
+        let reason: String
+        if let syn = matchedSynergy, finishesCapstone {
+            reason = "Completes \(syn.name) + masters \(perk.branch.rawValue) (\(perk.cost) CP)"
+        } else if let syn = matchedSynergy {
+            reason = "Completes \(syn.name) synergy (\(perk.branch.rawValue) · \(perk.cost) CP)"
+        } else if finishesCapstone {
+            reason = "Masters \(perk.branch.rawValue) capstone (\(perk.cost) CP)"
+        } else {
+            reason = "\(perk.branch.rawValue) T\(perk.tier) · \(perk.effect)"
+        }
+        return BestNextPerk(
+            perk: perk,
+            reason: reason,
+            completesSynergy: matchedSynergy != nil,
+            completesCapstone: finishesCapstone
+        )
+    }
+
+    func rank(_ c: BestNextPerk) -> (Int, Int, Int, Int, String) {
+        let priority = (c.completesSynergy || c.completesCapstone) ? 0 : 1
+        let bonusTie = (c.completesSynergy && c.completesCapstone) ? 0 : (c.completesSynergy ? 1 : (c.completesCapstone ? 2 : 3))
+        return (priority, c.perk.cost, bonusTie, c.perk.tier, c.perk.id)
+    }
+    return candidates.min { rank($0) < rank($1) }
+}
+
+private struct BestNextPerkBanner: View {
+    @Environment(GameStore.self) private var store
+    let pick: BestNextPerk
+
+    var body: some View {
+        HStack(spacing: 10) {
+            BestBadge(text: "Best pick", color: .green, symbol: "star.fill")
+            Text(pick.perk.name)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+            Text("· \(pick.reason)")
+                .font(.caption)
+                .foregroundStyle(Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 8)
+            Button {
+                store.act("Adopted \(pick.perk.name)") { $0.adoptPerk(pick.perk.id) }
+            } label: {
+                Label("Adopt · \(pick.perk.cost) CP", systemImage: "plus.circle.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .tint(.green)
+            .help("Adopt \(pick.perk.name) (\(pick.perk.branch.rawValue) Tier \(pick.perk.tier), \(pick.perk.cost) CP): \(pick.perk.effect)")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.green.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.inset))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(Color.green.opacity(0.32), lineWidth: 1))
+    }
+}
+
 private struct CultureTree: View {
     @Environment(GameStore.self) private var store
     let state: GameState
     @Binding var category: CultureCategory
     @Binding var highlightedBranch: CultureBranch?
+    var bestPerkID: String? = nil
     @State private var resettingBranch: CultureBranch?
     @State private var droppingPerk: CulturePerk?
 
@@ -651,6 +800,7 @@ private struct CultureTree: View {
                                     state: s,
                                     isMastered: mastered.contains(branch),
                                     isHighlighted: highlightedBranch == branch,
+                                    bestPerkID: bestPerkID,
                                     onReset: { resettingBranch = branch },
                                     onDropPerk: { droppingPerk = $0 }
                                 )
@@ -674,6 +824,7 @@ private struct CultureTree: View {
                             state: s,
                             isMastered: mastered.contains(branch),
                             isHighlighted: highlightedBranch == branch,
+                            bestPerkID: bestPerkID,
                             onReset: { resettingBranch = branch },
                             onDropPerk: { droppingPerk = $0 }
                         )
@@ -743,6 +894,7 @@ private struct CultureBranchColumn: View {
     let state: GameState
     let isMastered: Bool
     var isHighlighted = false
+    var bestPerkID: String? = nil
     let onReset: () -> Void
     let onDropPerk: (CulturePerk) -> Void
 
@@ -785,7 +937,7 @@ private struct CultureBranchColumn: View {
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(isMastered ? Color.yellow.opacity(0.55) : Theme.hairline, lineWidth: 1))
 
             ForEach(branchPerks) { p in
-                PerkTile(perk: p, state: s, onDrop: { onDropPerk(p) })
+                PerkTile(perk: p, state: s, isBest: bestPerkID == p.id, onDrop: { onDropPerk(p) })
             }
 
             if spent > 0 {
@@ -810,6 +962,7 @@ private struct PerkTile: View {
     @Environment(GameStore.self) private var store
     let perk: CulturePerk
     let state: GameState
+    var isBest: Bool = false
     let onDrop: () -> Void
 
     var body: some View {
@@ -857,13 +1010,16 @@ private struct PerkTile: View {
                 store.act("Adopted \(perk.name)") { $0.adoptPerk(perk.id) }
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("Tier \(perk.tier)").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
-                        Spacer()
+                    HStack(spacing: 4) {
+                        Text("Tier \(perk.tier)").font(.caption2.weight(.bold)).foregroundStyle(Color.secondary)
+                        if isBest {
+                            BestBadge(text: "Best", color: .green, symbol: "star.fill")
+                        }
+                        Spacer(minLength: 2)
                         if !unlocked {
-                            Image(systemName: "lock.fill").foregroundStyle(.secondary)
+                            Image(systemName: "lock.fill").foregroundStyle(Color.secondary)
                         } else {
-                            Text("\(perk.cost) CP").font(.caption2.weight(.bold)).foregroundStyle(affordable ? Color.accentColor : Color.secondary)
+                            Text("\(perk.cost) CP").font(.caption2.weight(.bold)).foregroundStyle(isBest ? Color.green : (affordable ? Color.accentColor : Color.secondary))
                         }
                     }
                     Text(perk.name).font(.callout.weight(.semibold)).lineLimit(2, reservesSpace: true)
@@ -871,8 +1027,8 @@ private struct PerkTile: View {
                 }
                 .padding(9)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.secondary.opacity(0.06), in: .rect(cornerRadius: Theme.Radius.inset))
-                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(unlocked && affordable ? Color.accentColor.opacity(0.6) : .clear, lineWidth: 1))
+                .background(isBest ? Color.green.opacity(0.08) : Color.secondary.opacity(0.06), in: .rect(cornerRadius: Theme.Radius.inset))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(isBest ? Color.green.opacity(0.65) : (unlocked && affordable ? Color.accentColor.opacity(0.6) : Color.clear), lineWidth: isBest ? 1.5 : 1))
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -885,16 +1041,33 @@ private struct PerkTile: View {
 
 private struct TraitEffectsCard: View {
     let traits: TraitBonuses
+    var embedded: Bool = false
+    var precomputedSections: [Section]? = nil
 
     var body: some View {
-        let sections = TraitEffectsCard.sections(traits).filter { !$0.rows.isEmpty }
+        let sections = precomputedSections ?? TraitEffectsCard.sections(traits).filter { !$0.rows.isEmpty }
         let total = sections.reduce(0) { $0 + $1.rows.count }
-        Card {
-            CardHeader(
-                "All trait effects",
-                symbol: "list.bullet.rectangle",
-                subtitle: "Doctrine + background + culture + masteries + founding kit + synergies (\(total) active modifiers)"
-            )
+        if embedded {
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
+                Text("Doctrine + background + culture + masteries + founding kit + synergies (\(total) active modifiers)")
+                    .font(.caption)
+                    .foregroundStyle(Color.secondary)
+                effectsGrid(sections)
+            }
+        } else {
+            Card {
+                CardHeader(
+                    "All trait effects",
+                    symbol: "list.bullet.rectangle",
+                    subtitle: "Doctrine + background + culture + masteries + founding kit + synergies (\(total) active modifiers)"
+                )
+                effectsGrid(sections)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func effectsGrid(_ sections: [Section]) -> some View {
             if sections.isEmpty {
                 Text("No active trait modifiers yet.").font(.caption).foregroundStyle(.secondary)
             } else {
@@ -928,7 +1101,6 @@ private struct TraitEffectsCard: View {
                     }
                 }
             }
-        }
     }
 
     struct Row: Identifiable {

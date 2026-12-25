@@ -59,7 +59,10 @@ enum Sim {
         Arena.daily(&s)   // 3.9: the live model arena
         if GameCalendar.components(s.date).day % 7 == 1 { Progression.weekly(&s) }   // 3.7: company stages
 
-        if s.date.ym != oldMonth { Monthly.close(&s) }
+        if s.date.ym != oldMonth {
+            EpochEngine.monthly(&s)
+            Monthly.close(&s)
+        }
         Achievements.check(&s)
         checkSolvency(&s)
         Fun.daily(&s)   // 3.5: conferences, challenges, hackathons, scenarios
@@ -402,7 +405,8 @@ enum Sim {
         let cohesion = ResearchLab.cohesionBonus(s)
         let withCohesion = coreTotal * (1.0 + cohesion)
         let academicRP = ResearchLab.academicRPBonus(s, baseRate: withCohesion)
-        let baseTotal = withCohesion + academicRP
+        let epochMult = EpochEngine.rpMultiplier(s)
+        let baseTotal = (withCohesion + academicRP) * epochMult
         let grandTotal = baseTotal * foundingKitMult + rsiRP + swarmRP
         return ResearchBreakdown(
             founder: founder,
@@ -676,7 +680,7 @@ enum Sim {
                 * Nations.powerFactor(s, location: site.locationID)   // 3.7: energy policy where the site is
         }
         power += AdvancedProjects.facilityPowerDay(s)   // 3.8: classified facilities draw their site's power
-        power *= Power.billFactor(s)   // traits, alien materials, infrastructure teams, energy discoveries, cooling programmes, an energy subsidiary (floored)
+        power *= max(0.1, Power.billFactor(s) * EpochEngine.powerEfficiency(s))   // traits, alien materials, infrastructure teams, energy discoveries, cooling programmes, an energy subsidiary, epoch efficiency (floored)
         // 3.8: a new colo's first month is paid up front (`setup`), so it bills only once it's ready, like a term lease.
         let sites = s.sites.reduce(0) { $0 + ($1.isReady(s.date) ? $1.monthlyFee : 0) } / 30.4
         let office = (Economy.office(s, s.officeLevel).monthly + HQ.satelliteRent(s)) / 30.4   // 3.5: local rent; 3.4 overhaul: satellite offices

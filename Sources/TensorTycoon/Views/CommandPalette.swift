@@ -121,6 +121,22 @@ struct CommandPalette: View {
     private var all: [Item] {
         var out: [Item] = []
         let s = store.state
+        // v4.2: top-priority Best next move jump opening the single highest-leverage advisor item.
+        if s != nil, let top = store.derived.advice.first {
+            out.append(Item(
+                id: "best-next-move",
+                title: "Best next move: \(top.title)",
+                detail: "\(top.screen.title) · \(top.detail)",
+                symbol: top.symbol,
+                keywords: "best next move advice recommendation chief of staff top priority action \(top.screen.rawValue) \(top.title)"
+            ) { st in
+                if case .openDecision(let id) = top.fix {
+                    st.openDecisionID = id
+                } else {
+                    st.open(top.screen)
+                }
+            })
+        }
         if let b = s?.briefings.first {
             out.append(Item(id: "briefing", title: "Read the \(b.month.gameMonth) briefing", detail: b.headline, symbol: "doc.text.magnifyingglass",
                             keywords: "briefing month report summary") { $0.openBriefing(b.id) })
@@ -128,6 +144,38 @@ struct CommandPalette: View {
         for d in (s?.decisions ?? []).filter({ !Alerts.isUrgent($0) }) {
             out.append(Item(id: "inbox-\(d.id)", title: "Answer: \(d.title)", detail: "Waiting in your inbox", symbol: "tray.full.fill",
                             keywords: "inbox decision offer answer") { $0.openDecisionID = d.id })
+        }
+        // v4.2: 1-click Simple/Full dashboard view toggle & Endless Epochs (2034–2050+) jump.
+        if let s {
+            let isSimple = s.frontier.simpleMode
+            out.append(Item(
+                id: "toggle-dashboard-mode",
+                title: "Switch Dashboard: Simple / Full view",
+                detail: isSimple
+                    ? "Currently Simple view (calm shortlist) · click for Full view"
+                    : "Currently Full view (all cards) · click for Simple view",
+                symbol: isSimple ? "rectangle.grid.2x2.fill" : "sparkles.rectangle.stack",
+                keywords: "switch dashboard simple full view calm mode toggle minimal focused"
+            ) { st in
+                let next = !st.game.frontier.simpleMode
+                st.mutate { $0.frontier.simpleMode = next }
+                st.show(next ? "Dashboard switched to Simple view" : "Dashboard switched to Full view")
+            })
+            let tier = max(0, s.frontier.epochTier)
+            let epochLabel: String = switch tier {
+            case 1: "Epoch I"
+            case 2: "Epoch II"
+            case 3: "Epoch III"
+            case 4: "Epoch IV"
+            default: tier > 4 ? "Epoch \(tier)" : "Unlocks 2034"
+            }
+            out.append(Item(
+                id: "v42-endless-epochs",
+                title: "Endless Epochs (2034–2050+)",
+                detail: "Progression · \(epochLabel) · unlimited Frontier Programmes & 2035–2048 hardware",
+                symbol: "infinity.circle.fill",
+                keywords: "endless epochs epoch 2034 2035 2048 2050 post 2034 progression frontier programmes hardware tier"
+            ) { $0.open(.progression) })
         }
         out.append(Item(id: "pause", title: store.speed == 0 ? "Resume the game" : "Pause the game", detail: "Toggle simulation clock", symbol: store.speed == 0 ? "play.fill" : "pause.fill",
                         keywords: "pause play resume speed time", shortcut: "⇧⌘P") { $0.togglePause() })

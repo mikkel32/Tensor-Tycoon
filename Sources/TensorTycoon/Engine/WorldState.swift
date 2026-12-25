@@ -25,6 +25,8 @@ enum World {
         var playerH100e: Double = 0
         /// 3.7: the pull of national AI strategies on adoption (Nations.adoptionPull; 0 in the replay of history).
         var national: Double = 0
+        /// 4.2: active technological epoch tier (EpochEngine; 0 prior to 2034).
+        var epochTier: Int = 0
     }
 
     /// The best capability on the market: the frontier curve, or more if a released model (yours or a rival's) is ahead.
@@ -45,12 +47,13 @@ enum World {
         }
         return Inputs(y: s.year, capability: c, chatMoment: s.chatMoment, pricePressure: s.market.apiPricePressure, openNearFrontier: open,
                       passed: s.lawsPassed, failed: s.lawsFailed, politicalCapital: s.politicalCapital, playerH100e: Economy.h100e(s),
-                      national: Nations.adoptionPull(s))
+                      national: Nations.adoptionPull(s), epochTier: s.frontier.epochTier)
     }
 
     /// Power per H100-equivalent of AI compute (kW), servers and cooling included: newer chips do more per watt.
     static func kwPerH100e(_ y: Double) -> Double {
-        interpolate([(2016, 2.2), (2020, 2.0), (2023, 1.8), (2026, 1.4), (2028, 0.95), (2030, 0.65), (2035, 0.2)], at: y)
+        interpolate([(2016, 2.2), (2020, 2.0), (2023, 1.8), (2026, 1.4), (2028, 0.95), (2030, 0.65),
+                     (2035, 0.2), (2040, 0.11), (2045, 0.06), (2050, 0.035), (2060, 0.02)], at: y)
     }
 
     /// Average electricity use of the whole world (GW), growing about 2.5% a year.
@@ -117,8 +120,10 @@ enum World {
         // Mood and concern. Useful AI warms people up; job losses and fear cool them down. Concern settles slowly
         // toward a level that rises with capability; incidents push it up in between (`shock`).
         let base = baselineConcern(i.capability)
+        let epochRelief = i.epochTier > 0 ? EpochEngine.all[clamp(i.epochTier, 0, EpochEngine.all.count - 1)].powerBonus : 0
         var mood = 50 + 14 * (w.averageAdoption - 0.3) - 3 * w.jobPressure - 0.3 * max(0, w.concern - 25)
         if i.passed.contains("robot_tax") { mood += 3 }
+        if epochRelief > 0 { mood += 5 * epochRelief }
         w.sentiment = clamp(w.sentiment + (clamp(mood, 10, 85) - w.sentiment) * 0.1, 0, 100)
         w.concern = clamp(w.concern + (base - w.concern) * 0.04, 0, 100)
 
@@ -133,13 +138,16 @@ enum World {
         }
 
         // Energy: the world's AI fleet (yours on top, once it's bigger than a typical lab's) and what it draws.
+        // Post-2035 orbital solar and fusion baseload expand planetary capacity and gently ease grid strain.
         let fleet = Economy.worldFleet(y)
         w.computeH100e = fleet + max(0, i.playerH100e - 0.1 * fleet)
         w.powerGW = w.computeH100e * kwPerH100e(y) / 1e6
-        let share = max(0, w.powerGW) / max(1, worldPowerGW(y))
+        let post2035Cap = y > 2035 ? min(1.5, (y - 2035) * 0.04) : 0
+        let worldGW = worldPowerGW(y) * (1.0 + post2035Cap + epochRelief)
+        let share = max(0, w.powerGW) / max(1, worldGW)
         let yearAgo = w.history.count >= 12 ? w.history[w.history.count - 12].aiShare / 100 : share
         w.gridShock *= 0.9
-        let rawStress = 900 * share + 3_500 * max(0, share - yearAgo) + w.gridShock
+        let rawStress = 900 * share + 3_500 * max(0, share - yearAgo) + w.gridShock - 18 * epochRelief
         w.gridStress = rawStress.isFinite ? clamp(rawStress, 0, 100) : 0
         w.aiShare = share.isFinite ? share : 0
     }

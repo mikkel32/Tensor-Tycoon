@@ -533,11 +533,143 @@ enum Advisor {
                 .security)
         }
 
+        // 4.2: gentle post-2034 Endless Epoch milestone tip (reading `s.frontier.epochTier` directly).
+        if s.year >= 2034 {
+            let tier = max(0, s.frontier.epochTier)
+            let roman: String = switch tier {
+            case 1: "I"
+            case 2: "II"
+            case 3: "III"
+            case 4: "IV"
+            default: tier > 4 ? "\(tier)" : ""
+            }
+            let title = tier > 0 ? "Endless Epoch \(roman) active" : "Endless Epochs open (2034+)"
+            let progNote = s.programLevelsTotal > 0
+                ? " (\(Fmt.int(s.programLevelsTotal)) Frontier Programme level\(s.programLevelsTotal == 1 ? "" : "s") completed)"
+                : ""
+            add("epoch-milestone", .info, "infinity.circle.fill", title,
+                "Keep scaling past 2034 with unlimited Frontier Programmes\(progNote) and 2035–2048 hardware. Review your Epoch tier (I–IV) on Progression.",
+                .progression)
+        }
+
         out += Semis.advisorItems(s)   // 3.5: semiconductors (nothing until you're in the business)
         let today = s.date
         // 3.9: an inbox offer with three days or less to go comes back even if it was hidden, so it never answers itself unseen.
         let dueSoon = Set(s.decisions.filter { !Alerts.isUrgent($0) && Agenda.daysLeft($0, today: today) <= 3 }.map { "inbox-\($0.id)" })
-        return out.filter { item in dueSoon.contains(item.id) || (s.snoozed[item.id].map { $0 <= today } ?? true) }.sorted { $0.level > $1.level }
+        let ranked = out
+            .filter { item in dueSoon.contains(item.id) || (s.snoozed[item.id].map { $0 <= today } ?? true) }
+            .enumerated()
+            .sorted { a, b in
+                let ra = leverageRank(a.element), rb = leverageRank(b.element)
+                if ra != rb { return ra < rb }
+                if a.element.level != b.element.level { return a.element.level > b.element.level }
+                return a.offset < b.offset
+            }
+            .map(\.element)
+
+        // 4.2: keep the shortlist calm and focused — never drop urgent or expiring-inbox items, cap lower-priority noise.
+        let simple = s.frontier.simpleMode
+        let maxWarnings = simple ? 3 : 5
+        let maxInfo = simple ? 3 : 4
+        let maxTotal = simple ? 5 : 8
+        var kept: [AdvisorItem] = []
+        var warnCount = 0
+        var infoCount = 0
+        for item in ranked {
+            if item.level == .urgent || dueSoon.contains(item.id) {
+                kept.append(item)
+                continue
+            }
+            guard kept.count < maxTotal else { continue }
+            switch item.level {
+            case .warning:
+                guard warnCount < maxWarnings else { continue }
+                warnCount += 1
+                kept.append(item)
+            case .info:
+                guard infoCount < maxInfo else { continue }
+                infoCount += 1
+                kept.append(item)
+            case .urgent:
+                kept.append(item)
+            }
+        }
+        return kept
+    }
+
+    /// 4.2: orders advice by real gameplay leverage so index 0 is always the single best next move:
+    /// bankruptcy/critical -> huge model/hardware upgrade -> stalled research -> Paper Sprint / synergy / collab / directive.
+    private static func leverageRank(_ item: AdvisorItem) -> Int {
+        let id = item.id
+        // Tier 1: existential / safety critical (.urgent)
+        if item.level == .urgent {
+            if id == "cash" { return 0 }
+            if id == "runway" { return 1 }
+            if id == "no-live-model" { return 2 }
+            if id == "board" { return 3 }
+            if id == "swarm-align" { return 4 }
+            if id.hasPrefix("rsi-") { return 5 }
+            if id == "offers" { return 6 }
+            if id.hasPrefix("sla-") { return 7 }
+            return 9
+        }
+        // Tier 2: urgent offers, active serving crises & huge model/hardware upgrades
+        if id == "offers" { return 10 }
+        if id.hasPrefix("sla-") { return 11 }
+        if id.hasPrefix("rsi-") { return 12 }
+        if id.hasPrefix("deploy-") && item.level == .warning { return 13 }
+        if id.hasPrefix("capacity-") { return 14 }
+        if id.hasPrefix("release-") { return 15 }
+        if id.hasPrefix("run-") { return 16 }
+        if id == "garage-power" { return 17 }
+        if id == "power-bound" { return 18 }
+        if id == "idle" { return 19 }
+        if id.hasPrefix("ops-") { return 20 }
+        // Tier 3: stalled/blocked/empty research & operational blockers
+        if id == "signature" { return 21 }
+        if id == "research-blocked" { return 22 }
+        if id == "research-stalled" { return 23 }
+        if id == "research" { return 24 }
+        if id == "research-chips" { return 25 }
+        if id.hasPrefix("rental-") { return 26 }
+        if id == "security" { return 27 }
+        if id == "weight-defense" { return 28 }
+        if id.hasPrefix("semi-offsale-") || id.hasPrefix("semi-supply-") || id.hasPrefix("semi-late-") { return 29 }
+        if id.hasPrefix("watch-") { return 30 }
+        if id.hasPrefix("xeno-path-") || id == "xeno-offers" { return 31 }
+        if id == "pay" { return 32 }
+        if id.hasPrefix("inbox-") && item.level == .warning { return 33 }
+        if item.level == .warning {
+            if id.hasPrefix("semi-idle-") || id == "semi-bottleneck" || id == "semi-software" || id.hasPrefix("semi-diebank-") { return 34 }
+            if id == "waiting-chips" || id.hasPrefix("idle-rental-") || id.hasPrefix("rent-ramp-") { return 35 }
+            return 39
+        }
+        // Tier 4: highest-leverage growth, Paper Sprint, synergies, collabs, directives & gentle tips (.info)
+        if id.hasPrefix("deploy-") { return 50 }
+        if id.hasPrefix("chat-") { return 51 }
+        if id.hasPrefix("agent-") { return 52 }
+        if id == "price" { return 53 }
+        if id == "next-run" { return 54 }
+        if id == "paper-sprint" { return 55 }
+        if id.hasPrefix("synergy-") { return 56 }
+        if id == "culture-cp" { return 57 }
+        if id == "academic-collab" { return 58 }
+        if id == "board-directive" { return 59 }
+        if id.hasPrefix("mastery-") { return 60 }
+        if id == "refine" { return 61 }
+        if id == "spot-surge" { return 62 }
+        if id == "epoch-milestone" { return 63 }
+        if id == "indie-contest" { return 64 }
+        if id == "leads" { return 65 }
+        if id == "office" { return 66 }
+        if id.hasPrefix("inbox-") { return 67 }
+        if id == "promote-team" { return 68 }
+        if id.hasPrefix("semi-") { return 69 }
+        if id.hasPrefix("xeno-") { return 70 }
+        if id == "waiting-chips" || id.hasPrefix("idle-rental-") || id.hasPrefix("rent-ramp-") { return 71 }
+        if id == "swarm-chips" || id.hasPrefix("phase-") || id.hasPrefix("fab-") { return 72 }
+        if id.hasPrefix("distress-") || id.hasPrefix("pricewar-") || id == "correction" { return 73 }
+        return 79
     }
 
     /// 3.9: true when a perk is tier 1 or its preceding tier in the same branch is already owned.

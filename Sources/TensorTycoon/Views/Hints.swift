@@ -24,7 +24,7 @@ enum HintStore {
 }
 
 /// The first-visit hint for a screen: what it's for and the first useful thing to do, until dismissed. One line at the
-/// top of a page's content: `ScreenHint(.models)`. Uses refreshed v4.0 guidance for screens with new mechanics and falls
+/// top of a page's content: `ScreenHint(.models)`. Uses refreshed v4.2 guidance for screens with newer mechanics and falls
 /// back to `ScreenGuide` for all others.
 struct ScreenHint: View {
     @AppStorage(HintStore.seenKey) private var seen = ""
@@ -74,15 +74,29 @@ struct ScreenHint: View {
         }
     }
 
-    /// Updated v4.0 hint copy where mechanics changed (Paper Sprints, Boutique LoRA, Lean path, 1/1/2/3/4 CP culture).
+    /// Updated v4.2 hint copy covering Simple/Full mode, Best badges & vs current verdicts, and Endless Post-2034 Epochs (I–IV).
     private static func resolvedHint(for screen: Screen) -> ScreenGuide.Hint? {
         switch screen {
+        case .dashboard:
+            return ScreenGuide.Hint(
+                title: "Today",
+                text: "Simple view keeps your dashboard calm with the single best next move at the top; switch to Full view anytime (or via ⌘K) when you want every card and metric on screen.",
+                firstStep: "Follow the Best next move banner first, and toggle Simple / Full view to match your pace.",
+                term: .chiefOfStaff
+            )
         case .lab:
             return ScreenGuide.Hint(
                 title: "Model Lab",
-                text: "Design a base pre-training run or a Boutique LoRA fine-tune (≤16 GPUs, sharp domain specialist). Every choice updates the forecast on the right: Intelligence Index, confidence band, cost and duration. Completed runs also feed empirical RP insights into research.",
-                firstStep: "Pick a recipe card — including Boutique LoRA for lean labs — check the forecast, then start training.",
+                text: "Design a base pre-training run or a Boutique LoRA fine-tune (≤16 GPUs). Best badges mark top options and vs current verdicts show the gain against your live model before you commit; completed runs also add bonus RP.",
+                firstStep: "Pick a recipe card, check Best badges and the vs current verdict, then start training.",
                 term: .forecast
+            )
+        case .models:
+            return ScreenGuide.Hint(
+                title: "Models & Serving",
+                text: "Release finished models, assign serving chips and set API prices. Best badges flag the strongest fit and vs current verdicts show at a glance whether a swap actually beats what you serve today.",
+                firstStep: "Release your best model, then deploy chips to it or let the capacity delegate scale serving.",
+                term: .servingCapacity
             )
         case .training:
             return ScreenGuide.Hint(
@@ -94,7 +108,7 @@ struct ScreenHint: View {
         case .research:
             return ScreenGuide.Hint(
                 title: "Research",
-                text: "Researchers generate research points with no hard RP cap — leftover points bank automatically for your next project, and completed training runs add bonus RP. Hit 25%/50%/75%/100% Category Mastery tiers for speed and RP bonuses, or fund a Paper Sprint (\(ResearchLab.paperSprintCooldownDays)-day cooldown) for an instant burst.",
+                text: "Leftover RP banks with no hard cap, and finished runs add bonus RP. Hit Category Mastery tiers for speed and RP bonuses, run Paper Sprints (\(ResearchLab.paperSprintCooldownDays)-day cooldown), and keep scaling past 2034 with unlimited Frontier Programmes.",
                 firstStep: "Queue techniques (or enable the research director), and use Paper Sprint when cash is healthy.",
                 term: .researchPoints
             )
@@ -108,15 +122,15 @@ struct ScreenHint: View {
         case .hardware:
             return ScreenGuide.Hint(
                 title: "Hardware Store",
-                text: "Real accelerators with real specs. Rent cloud chips by the hour, reserve them for a discount, or buy chips for a site you own. Early garages start at 4 kW and can upgrade to 16 kW ($45K).",
-                firstStep: "Upgrade your garage circuit or rent a few chips to start training; buy once utilization is steady.",
+                text: "Compare real accelerators and roadmap chips through 2048. Best badges mark top value picks and vs current verdicts compare each chip directly against your active fleet. Early garages start at 4 kW and upgrade to 16 kW ($45K).",
+                firstStep: "Upgrade your garage circuit or rent a few chips to start; follow Best badges once utilization is steady.",
                 term: .reservedCloud
             )
         case .progression:
             return ScreenGuide.Hint(
                 title: "Progression",
-                text: "Track your stage from Garage to Civilisational. Small labs benefit from Small-Lab Agility, and can graduate via the standard scale path or the Lean/Specialist path (domain ranks, accepted papers or Indie & Efficiency wins) without hyperscale burn.",
-                firstStep: "Pick the criterion closest to clearing — or win an Indie & Efficiency contest to fast-track your jump.",
+                text: "Track your stage from Garage to Civilisational via scale or the Lean/Specialist path (domain ranks, papers or Indie wins). After 2034, Endless Epochs (I–IV) unlock unlimited Frontier Programmes and 2035–2048 hardware.",
+                firstStep: "Pick the criterion closest to clearing — or check your Endless Epoch tier (I–IV) once you pass 2034.",
                 term: .indieEfficiencyTrack
             )
         case .events:

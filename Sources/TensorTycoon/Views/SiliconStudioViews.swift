@@ -401,32 +401,44 @@ struct ChipPresetStrip: View {
                    symbol: "square.grid.4x3.fill", tint: .purple, locked: s.year < waferFrom,
                    node: latestNode, die: "wafer_scale", stacks: 16, focus: .inference, link: .optical, verification: 2),
         ]
+        let bestPresetID: String? = presets
+            .filter { !$0.locked }
+            .max { a, b in
+                let sa = SemiCatalog.node(a.node).tfmm * SemiCatalog.die(a.die).siliconArea * (a.focus == .training ? 1.05 : 1.0) + Double(a.stacks) * 10
+                let sb = SemiCatalog.node(b.node).tfmm * SemiCatalog.die(b.die).siliconArea * (b.focus == .training ? 1.05 : 1.0) + Double(b.stacks) * 10
+                return sa < sb
+            }?.id
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
                 ForEach(presets) { p in
+                    let isBest = p.id == bestPresetID
                     Button {
                         apply(p.node, p.die, p.stacks, p.focus, p.link, p.verification)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            HStack {
+                            HStack(spacing: 6) {
                                 Image(systemName: p.symbol).foregroundStyle(p.tint)
-                                Spacer()
-                                if p.locked { Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary) }
+                                Spacer(minLength: 4)
+                                if p.locked {
+                                    Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary)
+                                } else if isBest {
+                                    BestBadge(text: "Best today", color: Color.green, symbol: "star.fill")
+                                }
                             }
                             Text(p.title).font(.caption.weight(.bold)).lineLimit(1)
                             Text(p.blurb).font(.caption2).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
                         }
                         .padding(10)
-                        .frame(width: 176, alignment: .leading)
+                        .frame(width: 192, alignment: .leading)
                         .background(p.tint.opacity(0.10), in: .rect(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.tint.opacity(0.32), lineWidth: 0.8))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(isBest ? Color.green.opacity(0.55) : p.tint.opacity(0.32), lineWidth: isBest ? 1.1 : 0.8))
                         .contentShape(.rect(cornerRadius: 10))
                     }
                     .buttonStyle(.plain)
                     .disabled(p.locked)
                     .opacity(p.locked ? 0.5 : 1)
-                    .help(p.locked ? "Locked: \(p.blurb)" : "Apply \(p.title) preset.")
-                    .accessibilityLabel("\(p.title)\(p.locked ? ", locked" : "")")
+                    .help(p.locked ? "Locked: \(p.blurb)" : (isBest ? "Best today — \(p.blurb)" : "Apply \(p.title) preset."))
+                    .accessibilityLabel("\(p.title)\(isBest ? ", best today" : (p.locked ? ", locked" : ""))")
                     .accessibilityHint(p.blurb)
                 }
             }
@@ -435,6 +447,32 @@ struct ChipPresetStrip: View {
 }
 
 // MARK: - Normalized comparison bars vs reference merchant GPU
+
+private func siliconDraftVerdict(spec: Semis.Spec, ref: Accelerator, state: GameState, bonuses: ResearchBonuses, estUnitCost: Double, ec: (mine: [Semis.Economics], train: Semis.Economics?, serve: Semis.Economics?)) -> (label: String, delta: String, positive: Bool, detail: String) {
+    let perfW = spec.bf16 / max(1, spec.tdpW)
+    let refPerfW = ref.bf16 / max(1, ref.tdpW)
+    let pfwRatio = perfW / max(1e-6, refPerfW)
+    let pfwPct = Int(((pfwRatio - 1) * 100).rounded())
+    let pfwWord = "\(pfwPct >= 0 ? "+" : "−")\(abs(pfwPct))% PF/W"
+
+    let isInference = spec.trainFactor < 0.75
+    let dayCost = (Semis.systemCost(state) + estUnitCost) / (4 * 365) + spec.tdpW / 1000 * 1.4 * 24 * 0.1
+    let mfuEst = spec.mfu * Semis.softwareMFU(max(0.5, state.semi.software)) * spec.trainFactor
+    let trainPF = spec.fp8 * mfuEst / 1000
+    let servePF = spec.fp8 * Physics.servingUtilization(bonuses) * Semis.softwareServe(max(0.5, state.semi.software)) / 1000
+    let myCost = isInference ? (servePF > 0 ? dayCost / servePF : .infinity) : (trainPF > 0 ? dayCost / trainPF : .infinity)
+
+    let refEco = Semis.economics(ref, rent: false, state, bonuses) ?? (isInference ? ec.serve : ec.train)
+    let refCost = isInference ? (refEco?.serveCost ?? .infinity) : (refEco?.trainCost ?? .infinity)
+    let costKnown = myCost.isFinite && refCost.isFinite && refCost > 0
+    let costPct = costKnown ? Int(((myCost / refCost - 1) * 100).rounded()) : 0
+    let positive = costKnown ? (myCost < refCost || (pfwRatio >= 1.0 && costPct <= 5)) : pfwRatio >= 1.0
+    let delta = costKnown ? "\(pfwWord) · \(costPct <= 0 ? "−" : "+")\(abs(costPct))% $/PF-d" : pfwWord
+    let detail = costKnown
+        ? "\(Fmt.money(myCost)) vs \(Fmt.money(refCost))/PF-d (\(refEco?.name ?? ref.name))"
+        : "\(Fmt.trim(perfW, 2)) vs \(Fmt.trim(refPerfW, 2)) TF/W"
+    return (label: "vs. \(ref.name):", delta: delta, positive: positive, detail: detail)
+}
 
 struct ChipComparisonBars: View {
     let spec: Semis.Spec
@@ -455,6 +493,7 @@ struct ChipComparisonBars: View {
             ("Perf / W", perfW / max(1e-6, refPerfW), "\(Fmt.trim(perfW, 2)) TF/W", .green),
         ]
         let ec = Semis.computeEconomics(state, bonuses)
+        let verdict = siliconDraftVerdict(spec: spec, ref: ref, state: state, bonuses: bonuses, estUnitCost: estUnitCost, ec: ec)
         let dayCost = (Semis.systemCost(state) + estUnitCost) / (4 * 365) + spec.tdpW / 1000 * 1.4 * 24 * 0.1
         let mfuEst = spec.mfu * Semis.softwareMFU(max(0.5, state.semi.software)) * spec.trainFactor
         let trainPF = spec.fp8 * mfuEst / 1000
@@ -463,6 +502,7 @@ struct ChipComparisonBars: View {
         let myServe = servePF > 0 ? dayCost / servePF : .infinity
 
         VStack(alignment: .leading, spacing: 6) {
+            VerdictRow(label: verdict.label, delta: verdict.delta, positive: verdict.positive, detail: verdict.detail)
             HStack {
                 Text("vs. \(ref.name)").font(.caption.weight(.semibold))
                 Spacer()
@@ -656,6 +696,10 @@ struct SupplyKitPlannerCard: View {
             let pickedFoundry = offeredFoundries.first { $0.id == foundryID } ?? offeredFoundries.first
             let maxRoom = pickedFoundry.map { max(100, Semis.waferCap($0, n, s).value - Semis.waferBooked(s, foundry: $0.id, node: n.id)) } ?? 100
             let kit = Semis.planSupplyKit(for: activeDesign, targetWafers: wafers, months: months, foundryID: pickedFoundry?.id, s)
+            let kitSpec = Semis.spec(activeDesign, bin: 0, s)
+            let kitRef = Silicon.reference(s)
+            let kitEc = Semis.computeEconomics(s, store.derived.bonuses)
+            let kitVerdict = siliconDraftVerdict(spec: kitSpec, ref: kitRef, state: s, bonuses: store.derived.bonuses, estUnitCost: kit.estUnitCost, ec: kitEc)
             Card {
                 CardHeader("1-click balanced supply kit", symbol: "shippingbox.and.arrow.backward.fill",
                            subtitle: "Books foundry wafers plus matching advanced packaging and HBM in one atomic transaction — timed to qualification with 1-month refundable deposits.")
@@ -686,6 +730,7 @@ struct SupplyKitPlannerCard: View {
                     waferPresetButton("Max (\(Fmt.count(maxRoom)))", active: abs(wafers - maxRoom) < 1) { wafers = maxRoom }
                     Spacer()
                 }
+                VerdictRow(label: "\(activeDesign.name) \(kitVerdict.label)", delta: kitVerdict.delta, positive: kitVerdict.positive, detail: kitVerdict.detail)
                 EqualColumns(minWidth: 140, spacing: 10, maxColumns: 5) {
                     MetricTile(label: "Expected chips/mo", value: Fmt.count(kit.expectedChipsMonth), symbol: "cpu")
                     MetricTile(label: "Start delay", value: kit.startDelayMonths == 0 ? "Lead time" : "+\(kit.startDelayMonths) mo", symbol: "calendar")

@@ -1738,6 +1738,10 @@ struct LabFrontierState: Codable, Hashable, Sendable, DefaultValue {
     @D var foundryWafersTotal: Double = 0
     // Counters for legacy/UI
     @D var paperSprintsDone: Int = 0
+    // 4.2: endless post-2034 epochs & calm UI mode
+    @D var epochTier: Int = 0
+    @D var lastEpochEventYear: Int = 0
+    @D var simpleMode: Bool = true
 }
 
 // MARK: - Self-improvement (RSI)

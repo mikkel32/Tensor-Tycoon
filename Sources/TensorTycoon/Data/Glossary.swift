@@ -18,9 +18,11 @@ enum GlossaryTerm: String, CaseIterable, Identifiable, Sendable {
     // Rivals
     case forecastBand, leapfrog, codeRed, marketCorrection, pulse
     // Safety and the frontier
-    case safetyThresholds, securityLevels, honeypotCheckpoints, redTeamBounty, politicalCapital, rsi, swarms, alignmentDrift, deceptionProbes, c2paProvenance, alienTech
+    case safetyThresholds, securityLevels, honeypotCheckpoints, redTeamBounty, politicalCapital, rsi, swarms, alignmentDrift, deceptionProbes, c2paProvenance, alienTech, endlessEpochs
     // The world
     case stakeholders, publicMood, regulation, consequences
+    // 4.2 Endless horizon & clarity
+    case orbitalCompute, subLandauer, adiabaticComputing, simpleFullMode, bestBadges
 
     var id: String { rawValue }
 }
@@ -587,6 +589,38 @@ extension GlossaryTerm {
                           definition: "Next-generation sequence-mixing layers built to shatter quadratic KV-cache and context bottlenecks: Sparse (NSA/DSA), Linear (Delta-Rule) and Dual-Path Hybrid.",
                           detail: "Sparse attention skips low-salience tokens natively on hardware; Linear Delta-Rule replaces quadratic memory with compact recurrent state; Dual-Path Hybrid interleaves both for sharp recall at massive context lengths. Pair them with NorMuon or Scion optimizers in the Model Lab for top efficiency on wide and MoE runs.",
                           screen: .lab, aliases: ["sparse attention", "nsa", "dsa", "linear attention", "delta rule", "dual path", "dual-path hybrid", "hybrid attention"])
+
+        // MARK: 4.2 Endless horizon & clarity
+        case .endlessEpochs:
+            GlossaryEntry(title: "Endless epochs (Epochs I–IV)", category: .frontier,
+                          definition: "Four post-2034 progression tiers that carry your lab past the historical timeline: Autonomous Science (I), Orbital & Photonic (II), Planetary Intelligence (III), and Kardashev Horizon (IV).",
+                          detail: "Tracked on your lab's epoch tier, each milestone pairs with late-decade hardware, technologies, commercial moonshots, science, events, benchmarks and 12 unlimited Frontier Programmes so long runs keep escalating. Your highest epoch reached appears in your epilogue highlights and on the Legacy screen.",
+                          screen: .legacy, aliases: ["epoch", "epochs", "endless", "post-2034", "autonomous science", "orbital and photonic", "planetary intelligence", "kardashev horizon"])
+        case .orbitalCompute:
+            GlossaryEntry(title: "Orbital compute", category: .compute,
+                          definition: "Sun-synchronous orbital accelerator pods and solar TPU constellations that run on unobstructed sunlight and radiate waste heat directly into deep space.",
+                          detail: "By sidestepping terrestrial grid queues and cooling-water limits, orbital compute expands late-2030s and 2040s capacity via laser cross-links back to Earth. Expect steep launch capex, radiation-hardened silicon and latency budgets best suited to training and async batch decode.",
+                          screen: .datacenters, aliases: ["orbital", "orbital tpu", "solar tpu", "space compute", "space datacenter", "sun-synchronous", "orbital relay"])
+        case .subLandauer:
+            GlossaryEntry(title: "Sub-Landauer computing", category: .compute,
+                          definition: "Computing strategies that push below the conventional heat floor set by Landauer's principle — the kT ln 2 energy dissipated whenever a bit is irreversibly erased.",
+                          detail: "Ordinary CMOS burns orders of magnitude more heat per transition than the thermodynamic floor. Keeping intermediate steps logically reversible until readout cuts joules per FLOP and rack heat density, enabling late-2040s planetary-scale clusters.",
+                          screen: .research, aliases: ["landauer", "landauer limit", "sub-landauer", "reversible", "bit erasure", "thermodynamic limit"])
+        case .adiabaticComputing:
+            GlossaryEntry(title: "Adiabatic computing", category: .compute,
+                          definition: "Reversible clock-powered circuitry that gradually recycles switching charge instead of dumping it to ground as waste heat.",
+                          detail: "Designed alongside sub-Landauer research, adiabatic chips trade resonant clock overhead and slower switching rates for sharply lower energy per operation — letting denser wafer stacks and orbital or fusion-coupled pods deliver more intelligence per watt.",
+                          screen: .semiconductors, aliases: ["adiabatic", "reversible computing", "charge recovery", "energy recovery", "adiabatic logic", "reversible chip"])
+        case .simpleFullMode:
+            GlossaryEntry(title: "Simple / Full mode", category: .company,
+                          definition: "A clarity toggle that switches between the calm Simple dashboard (default) and the expanded Full diagnostic layout.",
+                          detail: "Simple mode keeps headline decisions and next steps clear while tucking dense secondary controls behind one-click CalmDisclosure cards. Flip to Full mode whenever you want every telemetry readout, dial and diagnostic table visible simultaneously.",
+                          screen: .dashboard, aliases: ["simple mode", "full mode", "calm mode", "calm disclosure", "ui density", "progressive disclosure"])
+        case .bestBadges:
+            GlossaryEntry(title: "BestBadge & VerdictRow", category: .company,
+                          definition: "Compact comparison badges and one-line delta rows that spotlight the strongest option and show whether a pick improves on your current baseline.",
+                          detail: "Shown across Hardware, Model Lab, Research, Strategy, Silicon, Datacenters and Products so upgrades stand out at a glance — green arrows indicate gains over today's baseline, amber arrows mark trade-offs.",
+                          screen: .hardware, aliases: ["best badge", "verdict row", "best", "upgrade badge", "comparison", "delta row", "what's better"])
         }
     }
 }

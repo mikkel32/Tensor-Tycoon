@@ -548,6 +548,24 @@ enum BenchmarkCatalog {
           "Elementary science questions that need a book of facts plus common sense.", human: "92%"),  // saturates ~2021.52
         b("coqa", "CoQA", "reading", .knowledge, YM(2018, 8), mid: -0.383, scale: 0.454, sat: 88.8, unit: "F1",
           "127,000 questions asked in conversations about a passage — answers depend on the dialogue so far.", human: "88.8 F1"),  // saturates ~2019.19
+
+        // MARK: Projected 2030–2042 frontier suite (4.2)
+        b("nobel_bench_2030", "NobelBench-2030", "science", .science, YM(2030, 3), mid: 10.8, scale: 0.58, sat: 80,
+          "Novel experimental hypotheses, apparatus synthesis and negative-result diagnosis graded by independent lab replication."),
+        b("lean_conjecture_2031", "LeanConjecture-31", "formal_math", .math, YM(2031, 6), mid: 11.4, scale: 0.52, sat: 80,
+          "Open research-grade conjectures requiring novel proof strategies checked end to end by a Lean kernel."),
+        b("metr_quarter_horizon", "METR Quarter Horizon", "long_horizon", .agentic, YM(2033, 2), mid: 12.1, scale: 0.65, sat: 78,
+          "Three-month autonomous R&D and engineering campaigns spanning planning, hiring of sub-agents and live production maintenance."),
+        b("roboswarm_field_2034", "RoboSwarm Field Suite", "robotics_manip", .agentic, YM(2034, 9), mid: 12.7, scale: 0.62, sat: 78,
+          "Coordinated multi-robot assembly, disaster recovery and precision agriculture tasks across unpredictable outdoor sites."),
+        b("worldsim_causal_2036", "WorldSim-Causal", "worldsim", .multimodal, YM(2036, 4), mid: 13.2, scale: 0.65, sat: 78,
+          "Long-horizon counterfactual physics, soft-body contact and multi-agent social simulation rolled out in real time."),
+        b("autoresearch_century", "AutoResearch-2038", "ml_research", .agentic, YM(2038, 1), mid: 13.9, scale: 0.68, sat: 76,
+          "End-to-end discovery of new learning algorithms, kernels and scaling laws verified on held-out compute budgets."),
+        b("proofsynth_os_2040", "ProofSynth-OS", "swe_long", .code, YM(2040, 5), mid: 14.5, scale: 0.60, sat: 76,
+          "Synthesise and formally verify memory-safe operating-system subsystems, drivers and cryptographic protocols from high-level specs."),
+        b("econ_gdpval_2042", "GDPval-2042 (Global)", "economic", .agentic, YM(2042, 8), mid: 15.2, scale: 0.70, sat: 75,
+          "Full-firm economic output benchmark spanning energy scheduling, R&D allocation, logistics and cross-border compliance."),
     ]
 
     static let realByID: [String: Benchmark] = Dictionary(uniqueKeysWithValues: real.map { ($0.id, $0) })

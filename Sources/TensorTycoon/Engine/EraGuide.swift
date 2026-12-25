@@ -52,6 +52,8 @@ enum EraGuide {
         let creditsNote = s.cloudCredits > 0 ? " and \(Fmt.money(s.cloudCredits)) in cloud credits" : ""
         let agilityNote = agilityPct > 0 ? " — granting +\(agilityPct)% Small-Lab Agility RP (tapers to 1× at 30 staff)" : ""
         world.append("You start with \(s.employees.count) staff\(creditsNote)\(agilityNote).")
+        let modeLabel = s.frontier.simpleMode ? "Simple view" : "Full view"
+        world.append("Your Dashboard opens in \(modeLabel) — switch Simple / Full anytime (or via ⌘K), follow Best badges & vs current verdicts, and keep playing past 2034 in Endless Epochs (I–IV).")
         // 3.5: the time traveller's notes see twice as far ahead.
         let foresight = s.kit.contains("time_traveller")
         let soon = EventCatalog.historical.filter { $0.date > s.date && $0.date < GameCalendar.addMonths(s.date, foresight ? 48 : 24) }
@@ -84,7 +86,7 @@ enum EraGuide {
         var out: [Step] = [
             Step(title: "Queue research", detail: "The research director keeps it full; hit Category Mastery tiers and run Paper Sprints when cash is healthy.",
                  screen: .research, done: !s.researchQueue.isEmpty || s.researched.count > 15, key: "research"),
-            Step(title: "Train your first model", detail: "Design a base run or a LoRA boutique fine-tune in the Model Lab; completed runs also feed bonus RP into research.",
+            Step(title: "Train your first model", detail: "Design a base run or LoRA boutique fine-tune in Model Lab — follow Best badges and vs current verdicts; finished runs add bonus RP.",
                  screen: .lab, done: !s.runs.isEmpty, key: "train"),
             Step(title: "Ship an API", detail: "Release a model, give it servers and an API price. The capacity delegate keeps it served.",
                  screen: .models, done: s.models.contains { $0.released && !$0.deployments.isEmpty }, key: "ship"),
@@ -98,7 +100,7 @@ enum EraGuide {
                         screen: .team, done: s.employees.count >= 5, key: "hire"))
         out.append(Step(title: "Scale compute", detail: y < 2021 ? "Upgrade your garage circuit to 16 kW ($45K) or rent GPUs by the month before buying." : "Upgrade your garage to 16 kW ($45K), rent cloud capacity with your credits, and plan a datacenter later.",
                         screen: .hardware, done: Economy.totalChips(s) > 64, key: "compute"))
-        out.append(Step(title: "Hand off the chores", detail: "Capacity, renewals, raises and leads start on; turn on auto-train, auto-launch or idle-chip leasing when ready.",
+        out.append(Step(title: "Hand off the chores", detail: "Toggle Dashboard between Simple and Full view anytime (or via ⌘K). Capacity, renewals, raises and leads start on; turn on more delegates when ready.",
                         screen: .operations, done: s.ops.anyOn, key: "ops"))
         out.append(Step(title: "Raise money", detail: "Sell equity or borrow to fund bigger runs — or clear the Lean/Specialist path to move up cheaply.",
                         screen: .funding, done: s.rounds.count > 1 || !s.loans.isEmpty, key: "raise"))
@@ -113,6 +115,15 @@ enum EraGuide {
             out.append(Step(title: "First profitable month", detail: "Revenue beats running costs for a whole month.",
                             screen: .finance, done: s.history.contains { $0.revenue > 0 && $0.revenue > $0.opex }, key: "profit"))
         }
+        // 4.2: calm Endless Epochs milestone step shown only once approaching/past 2034.
+        if y >= 2034 || s.frontier.epochTier > 0 {
+            let tier = max(0, s.frontier.epochTier)
+            out.append(Step(
+                title: "Endless Epochs (I–IV)",
+                detail: "Past 2034, keep scaling with unlimited Frontier Programmes and 2035–2048 hardware. Review your tier on Progression.",
+                screen: .progression, done: tier >= 4
+            ))
+        }
         return out
     }
 
@@ -122,7 +133,7 @@ enum EraGuide {
         var out: [Step] = [
             Step(title: "Queue research", detail: "Finished research is the first thing the committee looks for. Pick a focus.",
                  screen: .research, done: !s.researchQueue.isEmpty || s.researched.count > 15, key: "research"),
-            Step(title: "Train your first model", detail: "Design it in the Model Lab; the forecast tells you what you'll get.",
+            Step(title: "Train your first model", detail: "Design it in Model Lab — Best badges and vs current verdicts highlight upgrades before you commit.",
                  screen: .lab, done: !s.runs.isEmpty, key: "train"),
             Step(title: "Grow the team", detail: "Researchers speed up research; ML engineers make training cheaper.",
                  screen: .team, done: s.employees.count >= 6, key: "hire"),
@@ -140,6 +151,14 @@ enum EraGuide {
                             screen: .publicFunding, done: p.commissionsDelivered > 0, key: "agency"))
             out.append(Step(title: "Become a National programme", detail: "Three delivered missions, with oversight and safety high enough, expands the programme.",
                             screen: .publicProgram, done: p.level >= 2, key: "level2"))
+        }
+        if s.year >= 2034 || s.frontier.epochTier > 0 {
+            let tier = max(0, s.frontier.epochTier)
+            out.append(Step(
+                title: "Endless Epochs (I–IV)",
+                detail: "Past 2034, keep scaling with unlimited Frontier Programmes and 2035–2048 hardware. Review your tier on Progression.",
+                screen: .progression, done: tier >= 4
+            ))
         }
         return out
     }

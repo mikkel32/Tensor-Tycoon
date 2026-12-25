@@ -112,7 +112,9 @@ struct EpilogueContent: View {
                         Label(k.title, systemImage: k.symbol)
                             .font(.system(size: 34, weight: .heavy))
                         Text(k.tagline).font(.callout).opacity(0.92)
-                        Text("\(s.startDate.gameMonth) – \((s.endings.endedOn ?? s.date).gameMonth)").font(.caption).opacity(0.8)
+                        let yrs = Fmt.trim(Endings.yearsSimulated(s), 1)
+                        let epochTag = Endings.epochInfo(s.frontier.epochTier).map { " · Epoch \($0.roman): \($0.name)" } ?? ""
+                        Text("\(s.startDate.gameMonth) – \((s.endings.endedOn ?? s.date).gameMonth) · \(yrs) \(yrs == "1" ? "yr" : "yrs")\(epochTag)").font(.caption).opacity(0.8)
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 2) {
@@ -184,6 +186,12 @@ struct EpilogueContent: View {
 
     /// Maps each sentence from `Endings.highlights(s)` to a crisp category pill.
     private static func highlightMeta(_ text: String) -> (label: String, symbol: String, color: Color) {
+        if text.hasPrefix("reached Epoch ") {
+            return ("Epoch reached", "sparkles.rectangle.stack.fill", Color.cyan)
+        }
+        if text.hasPrefix("simulated ") {
+            return ("Years simulated", "calendar.badge.clock", Color.blue)
+        }
         if text.hasPrefix("mastered ") {
             return ("Mastered branches", "theatermasks.fill", .teal)
         }
@@ -206,7 +214,11 @@ struct EpilogueContent: View {
     private func numbers(_ s: GameState) -> some View {
         let best = s.models.max { $0.index < $1.index }
         LazyVGrid(columns: Theme.tileColumns, spacing: Theme.Space.m) {
-            StatTile(title: "Years in business", value: Fmt.trim(Double(GameCalendar.daysBetween(s.startDate, s.endings.endedOn ?? s.date)) / 365.25, 1), symbol: "calendar")
+            let epoch = Endings.epochInfo(s.frontier.epochTier)
+            StatTile(title: "Years simulated", value: Fmt.trim(Endings.yearsSimulated(s), 1), detail: "in business", symbol: "calendar")
+            StatTile(title: "Epoch reached", value: epoch.map { "Epoch \($0.roman)" } ?? "Pre-Epoch",
+                     detail: epoch?.name ?? "Through 2034",
+                     symbol: "sparkles.rectangle.stack.fill", tint: s.frontier.epochTier > 0 ? Color.cyan : Color.secondary)
             StatTile(title: "Peak valuation", value: Fmt.money(Endings.peakValuation(s)), symbol: "chart.line.uptrend.xyaxis", tint: .green)
             StatTile(title: "Best year of revenue", value: Fmt.money(Endings.bestYearRevenue(s)), symbol: "dollarsign.circle.fill", tint: .green)
             StatTile(title: "Lifetime revenue", value: Fmt.money(s.lifetimeRevenue), symbol: "banknote.fill", tint: .green)
@@ -394,7 +406,8 @@ struct LegacyView: View {
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(s.companyName).font(.title.weight(.bold))
-                        Text("Founded \(s.startDate.gameMonth) · \(Fmt.plural(Endings.timeline(s).count, "moment")) in its history · retiring now: \(retire.title)")
+                        let epochTag = Endings.epochInfo(s.frontier.epochTier).map { " · Epoch \($0.roman): \($0.name)" } ?? ""
+                        Text("Founded \(s.startDate.gameMonth) · \(Fmt.plural(Endings.timeline(s).count, "moment")) in its history\(epochTag) · retiring now: \(retire.title)")
                             .font(.callout).opacity(0.9)
                     }
                     Spacer()
@@ -521,6 +534,10 @@ private struct ArcsCard: View {
             SpecRow(label: "Months out of the race", value: "\(s.endings.irrelevant)", tone: s.endings.irrelevant >= 12 ? .warning : nil)
                 .help("Reaching 12+ months far behind the frontier unlocks the Race Moved On ending offer.")
             SpecRow(label: "Near misses", value: "\(s.endings.nearMisses.count)")
+            let epoch = Endings.epochInfo(s.frontier.epochTier)
+            SpecRow(label: "Epoch reached", value: epoch.map { "Epoch \($0.roman) · \($0.name)" } ?? "Pre-Epoch (through 2034)",
+                    tone: s.frontier.epochTier > 0 ? .good : nil)
+                .help("Post-2034 endless epochs: Autonomous Science (I), Orbital & Photonic (II), Planetary Intelligence (III), Kardashev Horizon (IV).")
             if let r = s.endings.brinkRisk {
                 Label("A model shipped against your red team's advice; the patch is tested in the wild until \(r.gameMonth).", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)

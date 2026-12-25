@@ -11,6 +11,44 @@ struct ModelsView: View {
         let liveModels = s.models.filter { $0.released && !$0.retired }
         let models = s.models.filter { showRetired || !$0.retired }
             .sorted { ($0.id == focus ? 1 : 0, $0.created) > ($1.id == focus ? 1 : 0, $1.created) }
+        let d = store.derived
+        let b = d.bonuses
+        let indexOf: (AIModel) -> Double = { m in
+            d.entry(m.id)?.index ?? BenchmarkCatalog.index(Leaderboard.profile(m), set: d.indexSet)
+        }
+        let strongestLive = liveModels.max(by: { indexOf($0) < indexOf($1) })
+        let strongestID = strongestLive?.id
+        let strongestIndex = strongestLive.map(indexOf)
+        let cheapestID: UUID? = liveModels.count >= 2
+            ? liveModels.compactMap { m -> (id: UUID, cost: Double)? in
+                let c = Economy.servingCostPerM(m, s, bonuses: b)
+                return c.isFinite && c > 0 ? (m.id, c) : nil
+            }.min(by: { $0.cost < $1.cost })?.id
+            : nil
+        let bestRival = d.board.filter { $0.released && !$0.isPlayer }.max(by: { $0.index < $1.index })
+        let bestUnreleased = s.models.filter { !$0.released && !$0.retired }.max(by: { indexOf($0) < indexOf($1) })
+        let bestUnreleasedIdx = bestUnreleased.map(indexOf)
+        let hasKVQuant = Physics.allowedKVQuant(b).count > 1
+        let hasCache = b.researched.contains("prompt_caching")
+        let hasFP8 = b.has(.int8Serving)
+        let upgradeReasonByID: [UUID: String] = Dictionary(uniqueKeysWithValues: liveModels.compactMap { m -> (UUID, String)? in
+            let idx = indexOf(m)
+            if let u = bestUnreleased, let uIdx = bestUnreleasedIdx, uIdx > idx + 0.5 {
+                return (m.id, "Unreleased \(u.name) beats it by +\(Fmt.trim(uIdx - idx, 1)) pts — ready to release and replace.")
+            }
+            if m.id != strongestID && m.id != cheapestID, let sIdx = strongestIndex, sIdx - idx >= 4.0 {
+                return (m.id, "Trails your strongest model by \(Fmt.trim(sIdx - idx, 1)) pts — consider replacing or retiring.")
+            }
+            var servingGaps: [String] = []
+            if hasFP8 && m.servingPrecision == .bf16 { servingGaps.append("FP8 serving") }
+            if hasKVQuant && m.kvQuant == .fp16 { servingGaps.append("KV quant") }
+            if hasCache && !m.prefixCache { servingGaps.append("prefix cache") }
+            if Physics.canDisaggregate(m, bonuses: b) && !m.disaggregated { servingGaps.append("disaggregation") }
+            if !servingGaps.isEmpty {
+                return (m.id, "Unapplied serving upgrades: \(servingGaps.joined(separator: ", ")). Use Optimize all serving above.")
+            }
+            return nil
+        })
         let totalRevDay = liveModels.reduce(0.0) { $0 + $1.revenueDay }
         let totalCostDay = liveModels.reduce(0.0) { acc, m in
             acc + m.deployments.reduce(0.0) { sum, dep in
@@ -78,8 +116,16 @@ struct ModelsView: View {
             }
             LazyVStack(spacing: Theme.gap) {
                 ForEach(models) { m in
-                    ModelCard(model: m, state: s)
-                        .overlay(RoundedRectangle(cornerRadius: Theme.corner).strokeBorder(Color.accentColor, lineWidth: m.id == focus ? 2 : 0))
+                    ModelCard(
+                        model: m,
+                        state: s,
+                        isStrongest: m.id == strongestID,
+                        isCheapest: m.id == cheapestID,
+                        upgradeReason: upgradeReasonByID[m.id],
+                        bestRivalIndex: bestRival?.index,
+                        bestRivalName: bestRival?.model
+                    )
+                    .overlay(RoundedRectangle(cornerRadius: Theme.corner).strokeBorder(Color.accentColor, lineWidth: m.id == focus ? 2 : 0))
                 }
             }
         }
@@ -91,6 +137,11 @@ private struct ModelCard: View {
     @Environment(GameStore.self) private var store
     let model: AIModel
     let state: GameState
+    var isStrongest = false
+    var isCheapest = false
+    var upgradeReason: String? = nil
+    var bestRivalIndex: Double? = nil
+    var bestRivalName: String? = nil
     @State private var priceText = ""
     @State private var launch: LaunchPlan?   // 3.7: nil = your default plan
     @State private var addAccel = ""
@@ -109,6 +160,18 @@ private struct ModelCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(m.name).font(.title2.weight(.bold))
                     BadgeFlowLayout(spacing: 6) {
+                        if isStrongest {
+                            BestBadge(text: "Strongest")
+                                .help("Highest Intelligence Index among your live models.")
+                        }
+                        if isCheapest {
+                            BestBadge(text: "Cheapest", color: .teal, symbol: "dollarsign.circle.fill")
+                                .help("Lowest serving cost per 1M tokens among your live models.")
+                        }
+                        if let upgradeReason {
+                            BestBadge(text: "Upgrade ready", color: .orange, symbol: "arrow.up.circle.fill")
+                                .help(upgradeReason)
+                        }
                         if m.retired {
                             Pill(text: "Retired", color: .secondary)
                                 .help("Retired from serving and products. Restore anytime with Bring back.")
@@ -157,6 +220,13 @@ private struct ModelCard: View {
                     }
                     Text("\(Fmt.params(m.design.paramsB)) params\(m.design.isMoE ? " (\(Fmt.params(m.design.activeParamsB)) active)" : "") · \(Fmt.tokens(m.design.tokensT)) tokens · \(m.design.contextK >= 1000 ? "1M" : "\(m.design.contextK)K") context · trained \(m.created.gameShort)")
                         .font(.callout).foregroundStyle(.secondary)
+                    if m.released && !m.retired, let rival = bestRivalIndex {
+                        let idx = entry?.index ?? BenchmarkCatalog.index(p, set: d.indexSet)
+                        let delta = idx - rival
+                        let deltaText = abs(delta) < 0.05 ? "0.0 pts" : "\(delta > 0 ? "+" : "−")\(Fmt.trim(abs(delta), 1)) pts"
+                        let rivalDetail = bestRivalName.map { "\($0) (\(Fmt.score(rival)))" } ?? "world #1 (\(Fmt.score(rival)))"
+                        VerdictRow(label: "vs best rival", delta: deltaText, positive: delta >= -0.05, detail: rivalDetail)
+                    }
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 0) {

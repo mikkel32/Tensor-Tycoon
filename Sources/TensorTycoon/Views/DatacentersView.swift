@@ -152,6 +152,7 @@ private struct AddCapacityCard: View {
     var body: some View {
         let s = state
         let quotes = DCMarket.quotes(s, mw: mw, template: template)
+        let bestRateQuoteID = quotes.count > 1 ? quotes.min { ($0.monthly / max(1, $0.mw)) < ($1.monthly / max(1, $1.mw)) }?.id : nil
         Card {
             CardHeader("Add capacity", symbol: "plus.circle.fill", subtitle: "Pick how much and what for. Your chief of staff prices the best way to build it, lease it and buy it.")
             HStack(spacing: 12) {
@@ -172,7 +173,7 @@ private struct AddCapacityCard: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 12)], spacing: 12) {
-                ForEach(quotes) { q in QuoteTile(quote: q, state: s) }
+                ForEach(quotes) { q in QuoteTile(quote: q, state: s, isBestRate: q.id == bestRateQuoteID) }
             }
         }
     }
@@ -182,13 +183,17 @@ private struct QuoteTile: View {
     @Environment(GameStore.self) private var store
     let quote: CapacityQuote
     let state: GameState
+    var isBestRate: Bool = false
 
     var body: some View {
         let q = quote
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: 6) {
                 Label(q.kind.rawValue, systemImage: q.kind == .build ? "hammer.fill" : (q.kind == .lease ? "doc.text.fill" : "cart.fill"))
                     .font(.headline)
+                if isBestRate {
+                    BestBadge(text: "Best rate", color: Color.green, symbol: "star.fill")
+                }
                 Spacer()
                 Text(q.location.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -872,6 +877,9 @@ private struct LeaseCard: View {
         let days = DCMarket.leaseLeadDays(mw: mw, loc, s)
         let ramped = ramp && mw > 100
         let maxMW = DCMarket.maxLeaseMW(loc, s)
+        let hasImmersion = store.derived.bonuses.has(.immersion)
+        let bestCooling = Cooling.allCases.filter { $0 != .immersion || hasImmersion }.min { $0.basePUE < $1.basePUE }
+        let cheapestLocID = LocationCatalog.all.min { $0.powerPrice < $1.powerPrice }?.id
         Card {
             CardHeader("Lease space by the megawatt", symbol: "doc.text.fill",
                        subtitle: "Wholesale colocation: 1 MW to multi-GW, 1–15 years. Rent starts when space is handed over; big blocks are built to suit.")
@@ -886,10 +894,15 @@ private struct LeaseCard: View {
                     Picker("Term", selection: $years) {
                         ForEach([1, 2, 3, 5, 7, 10, 15], id: \.self) { y in Text(Fmt.plural(y, "year")).tag(y) }
                     }
-                    Picker("Cooling", selection: $cooling) {
-                        ForEach(Cooling.allCases) { c in
-                            let locked = c == .immersion && !store.derived.bonuses.has(.immersion)
-                            Text(locked ? "\(c.rawValue) (needs Immersion Cooling)" : c.rawValue).tag(c).disabled(locked)
+                    HStack(spacing: 8) {
+                        Picker("Cooling", selection: $cooling) {
+                            ForEach(Cooling.allCases) { c in
+                                let locked = c == .immersion && !hasImmersion
+                                Text(locked ? "\(c.rawValue) (needs Immersion Cooling)" : c.rawValue).tag(c).disabled(locked)
+                            }
+                        }
+                        if cooling == bestCooling {
+                            BestBadge(text: "Greenest", color: Color.teal, symbol: "leaf.fill")
                         }
                     }
                     Toggle("Hand over in quarterly tranches (blocks over 100 MW)", isOn: $ramp)
@@ -903,6 +916,12 @@ private struct LeaseCard: View {
                     SpecRow(label: ramped ? "First 25%" : "Handed over", value: GameCalendar.addDays(s.date, ramped ? Int(Double(days) * 0.6) : days).gameShort)
                     if ramped { SpecRow(label: "Fully handed over", value: "~\(GameCalendar.addDays(s.date, Int(Double(days) * 0.6) + 273).gameShort)") }
                     SpecRow(label: "PUE · power", value: "\(Fmt.trim(cooling.basePUE + 0.07 + loc.pueDelta * 0.5, 2)) · \(Fmt.price(loc.powerPrice * 1.1))/kWh")
+                    if locationID == cheapestLocID {
+                        HStack(spacing: 6) {
+                            BestBadge(text: "Best rate", color: Color.green, symbol: "star.fill")
+                            Spacer(minLength: 0)
+                        }
+                    }
                     if mw > maxMW { Text("Providers here can deliver at most \(Fmt.watts(maxMW * 1e6)) in one lease this year.").font(.caption).foregroundStyle(.red) }
                     Button {
                         store.act("Lease signed") { $0.leaseCapacity(locationID: locationID, mw: mw, years: years, cooling: cooling, ramp: ramp, toOwn: toOwn) }
@@ -931,12 +950,19 @@ private struct LeasingOutCard: View {
         let s = state
         let sublets = s.sites.filter { $0.subleasedKW > 0 }
         let chips = s.leases.values.reduce(0, +)
-        Card {
-            CardHeader("Leasing out", symbol: "arrow.up.right.square.fill",
-                       subtitle: "Two ways to earn from spare capacity: rent idle chips as a GPU cloud, or sublet empty space (tenants bring their own chips and pay their own power).")
+        let subKW = sublets.reduce(0.0) { $0 + $1.subleasedKW }
+        let summary = (chips == 0 && sublets.isEmpty)
+            ? "No idle chips or empty space leased out"
+            : "\(Fmt.int(chips)) chips leased · \(Fmt.watts(subKW * 1000)) sublet · +\(Fmt.money((s.leaseRevenueToday + s.subleaseRevenueToday) * 30.4))/mo"
+        CalmDisclosure("Leasing out & subleases",
+                       symbol: "arrow.up.right.square.fill",
+                       summary: summary,
+                       accent: (chips > 0 || !sublets.isEmpty) ? Color.purple : Color.secondary) {
+            Text("Two ways to earn from spare capacity: rent idle chips as a GPU cloud, or sublet empty space (tenants bring their own chips and pay their own power).")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             KPIRow {
                 StatTile(title: "Chips leased out", value: Fmt.int(chips), detail: "+\(Fmt.money(s.leaseRevenueToday * 30.4))/mo", symbol: "cpu", tint: .orange)
-                StatTile(title: "Space sublet", value: Fmt.watts(sublets.reduce(0) { $0 + $1.subleasedKW } * 1000),
+                StatTile(title: "Space sublet", value: Fmt.watts(subKW * 1000),
                          detail: "+\(Fmt.money(s.subleaseRevenueToday * 30.4))/mo", symbol: "person.2.badge.key.fill", tint: .purple)
             }
             ForEach(sublets) { site in
@@ -975,6 +1001,17 @@ private struct PowerDealCard: View {
         let site = campuses.first { $0.id == siteID }
         let loc = kind.onSite ? (site?.locationID ?? locationID) : locationID
         let q = Power.quote(kind, locationID: loc, siteID: kind.onSite ? site?.id : nil, mw: mw, s)
+        let openEnergyKinds = PowerKind.allCases.filter { $0.available(s) && $0.suppliesEnergy }
+        let bestRateKind: PowerKind? = openEnergyKinds.min { a, b in
+            let la = (a.locations?.contains(loc) == true) ? loc : (a.locations?.first ?? loc)
+            let lb = (b.locations?.contains(loc) == true) ? loc : (b.locations?.first ?? loc)
+            return a.priceMWh(s.year) * a.localPriceFactor(la) < b.priceMWh(s.year) * b.localPriceFactor(lb)
+        }
+        let greenestKind: PowerKind? = openEnergyKinds.filter(\.green).min { a, b in
+            let la = (a.locations?.contains(loc) == true) ? loc : (a.locations?.first ?? loc)
+            let lb = (b.locations?.contains(loc) == true) ? loc : (b.locations?.first ?? loc)
+            return a.priceMWh(s.year) * a.localPriceFactor(la) < b.priceMWh(s.year) * b.localPriceFactor(lb)
+        }
         Card {
             CardHeader("Sign a power deal", symbol: "powerplug.fill",
                        subtitle: "Purchase agreements lock in cheap, clean power for your sites in a region. On-site generation and grid upgrades raise how big a campus can grow.")
@@ -1012,12 +1049,31 @@ private struct PowerDealCard: View {
                 }
                 .frame(maxWidth: .infinity)
                 VStack(alignment: .leading, spacing: 6) {
+                    if kind == bestRateKind || kind == greenestKind {
+                        HStack(spacing: 6) {
+                            if kind == bestRateKind {
+                                BestBadge(text: "Best rate", color: Color.green, symbol: "star.fill")
+                            }
+                            if kind == greenestKind {
+                                BestBadge(text: "Greenest", color: Color.teal, symbol: "leaf.fill")
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
                     if kind.suppliesEnergy { SpecRow(label: "Energy price", value: "\(Fmt.money(q.priceMWh))/MWh") }
                     if kind.suppliesEnergy && kind.capacityFactor < 0.8 { SpecRow(label: "Nameplate", value: Fmt.watts(mw / kind.capacityFactor * 1e6)) }
                     SpecRow(label: "Up front", value: Fmt.money(q.upfront))
                     SpecRow(label: kind == .interconnect ? "Queue wait" : "First power", value: "\(Fmt.trim(q.months, 0)) months · \(GameCalendar.addDays(s.date, Int(q.months * 30.4)).gameShort)")
                     if kind.suppliesEnergy, let l = LocationCatalog.byID[loc] {
-                        SpecRow(label: "Local grid", value: "\(Fmt.money(l.powerPrice * 1000))/MWh")
+                        let gridMWh = l.powerPrice * 1000
+                        SpecRow(label: "Local grid", value: "\(Fmt.money(gridMWh))/MWh")
+                        if gridMWh > 0 {
+                            let diffPct = Int(((q.priceMWh / gridMWh - 1) * 100).rounded())
+                            VerdictRow(label: "vs. grid:",
+                                       delta: "\(diffPct <= 0 ? "−" : "+")\(abs(diffPct))% $/MWh",
+                                       positive: q.priceMWh < gridMWh,
+                                       detail: "\(Fmt.money(q.priceMWh)) vs \(Fmt.money(gridMWh))")
+                        }
                     }
                     if let e = q.error { Text(e).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
                     Button {
@@ -1079,9 +1135,18 @@ private struct QueueCard: View {
         let s = state
         let queued = s.powerContracts.filter { $0.kind == .interconnect }
         let siteNames = Dictionary(uniqueKeysWithValues: s.sites.map { ($0.id, $0.name) })
-        Card {
-            CardHeader("Grid interconnection queue", symbol: "point.3.connected.trianglepath.dotted",
-                       subtitle: "How long the utilities make you wait for a bigger connection this year (for 500 MW). Join from the power-deal form with a campus picked.")
+        let waits = LocationCatalog.all.map { Power.queueMonths($0, mw: 500, s) }
+        let shortest = waits.min() ?? 0
+        let longest = waits.max() ?? 0
+        let summary = queued.isEmpty
+            ? "No campuses waiting · waits \(Fmt.trim(shortest, 0))–\(Fmt.trim(longest, 0)) mo for 500 MW"
+            : "\(Fmt.plural(queued.count, "campus")) queued (\(Fmt.watts(queued.reduce(0) { $0 + $1.mw } * 1e6))) · waits \(Fmt.trim(shortest, 0))–\(Fmt.trim(longest, 0)) mo"
+        CalmDisclosure("Grid interconnection queue",
+                       symbol: "point.3.connected.trianglepath.dotted",
+                       summary: summary,
+                       accent: queued.isEmpty ? Color.secondary : Color.orange) {
+            Text("How long the utilities make you wait for a bigger connection this year (for 500 MW). Join from the power-deal form with a campus picked.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 10)], spacing: 10) {
                 ForEach(LocationCatalog.all) { l in
                     VStack(alignment: .leading, spacing: 2) {
@@ -1158,15 +1223,36 @@ private struct PowerOptionsCard: View {
 
     var body: some View {
         let s = state
+        let openDeals = PowerDeal.allCases.filter { $0.available(s) }
+        let bestRateDeal = openDeals.min { a, b in
+            if abs(a.priceMultiplier - b.priceMultiplier) > 1e-6 { return a.priceMultiplier < b.priceMultiplier }
+            return a.green > b.green
+        }
+        let greenestDeal = openDeals.filter { $0.green >= 1.0 }.min { a, b in
+            if abs(a.priceMultiplier - b.priceMultiplier) > 1e-6 { return a.priceMultiplier < b.priceMultiplier }
+            return a.rawValue < b.rawValue
+        } ?? openDeals.max { $0.green < $1.green }
         Card {
             CardHeader("How big can one new campus get?", symbol: "bolt.horizontal.fill",
                        subtitle: "Largest new site on each kind of power this year (best location). The grid queue and on-site generation push a site past these.")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 185), spacing: 10)], spacing: 10) {
                 ForEach(PowerDeal.allCases) { deal in
                     let cap = LocationCatalog.all.map { Campus.siteCapMW($0, deal, s) }.max() ?? 0
                     let open = deal.available(s)
+                    let isBestRate = open && deal == bestRateDeal
+                    let isGreenest = open && deal == greenestDeal
                     VStack(alignment: .leading, spacing: 3) {
                         Text(deal.rawValue).font(.caption.weight(.semibold)).lineLimit(1)
+                        if isBestRate || isGreenest {
+                            HStack(spacing: 4) {
+                                if isBestRate {
+                                    BestBadge(text: "Best rate", color: Color.green, symbol: "star.fill")
+                                }
+                                if isGreenest {
+                                    BestBadge(text: "Greenest", color: Color.teal, symbol: "leaf.fill")
+                                }
+                            }
+                        }
                         Text(open ? Fmt.watts(cap * 1e6) : "From \(Int(deal.availableFrom))").font(.title3.weight(.bold).monospacedDigit())
                             .foregroundStyle(open ? Color.primary : Color.secondary)
                         Text("\(Fmt.trim(deal.priceMultiplier, 2))× grid price").font(.caption2).foregroundStyle(.secondary)
@@ -1174,6 +1260,7 @@ private struct PowerOptionsCard: View {
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(isBestRate ? Color.green.opacity(0.45) : (isGreenest ? Color.teal.opacity(0.35) : Color.clear), lineWidth: 0.9))
                     .opacity(open ? 1 : 0.6)
                 }
             }
@@ -1201,6 +1288,11 @@ struct BuildSiteSheet: View {
         let mw = min(capacityMW, capMW)
         let kw = mw * 1000
         let deals = PowerDeal.allCases.filter { $0.available(s) && (kind == .datacenter || $0.siteCapMW == 0 || $0 == .nuclear) }
+        let hasImmersion = store.derived.bonuses.has(.immersion)
+        let bestCooling = Cooling.allCases.filter { $0 != .immersion || hasImmersion }.min { $0.basePUE < $1.basePUE }
+        let bestRateDeal = deals.min { $0.priceMultiplier < $1.priceMultiplier }
+        let cheapestLocID = LocationCatalog.all.min { $0.powerPrice < $1.powerPrice }?.id
+        let lowestPUELocID = LocationCatalog.all.min { $0.pueDelta < $1.pueDelta }?.id
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Text("New site").font(.title2.weight(.bold))
@@ -1251,6 +1343,16 @@ struct BuildSiteSheet: View {
                                         Image(systemName: "network").font(.caption).foregroundStyle(.blue)
                                     }
                                 }
+                                if l.id == cheapestLocID || l.id == lowestPUELocID {
+                                    HStack(spacing: 4) {
+                                        if l.id == cheapestLocID {
+                                            BestBadge(text: "Best rate", color: Color.green, symbol: "star.fill")
+                                        }
+                                        if l.id == lowestPUELocID {
+                                            BestBadge(text: "Greenest", color: Color.teal, symbol: "leaf.fill")
+                                        }
+                                    }
+                                }
                                 Text("\(Fmt.price(l.powerPrice))/kWh · PUE \(l.pueDelta >= 0 ? "+" : "")\(Fmt.trim(l.pueDelta, 2)) · grid ≤\(Fmt.watts(l.gridCap(s.year) * 1e6)) · queue \(Fmt.trim(Power.queueMonths(l, mw: 500, s), 0)) mo")
                                     .font(.caption2).foregroundStyle(.secondary)
                             }
@@ -1267,8 +1369,13 @@ struct BuildSiteSheet: View {
 
             HStack(alignment: .top, spacing: 20) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Picker("Power", selection: $power) {
-                        ForEach(deals) { p in Text(p.rawValue).tag(p) }
+                    HStack(spacing: 8) {
+                        Picker("Power", selection: $power) {
+                            ForEach(deals) { p in Text(p.rawValue).tag(p) }
+                        }
+                        if power == bestRateDeal {
+                            BestBadge(text: "Best rate", color: Color.green, symbol: "star.fill")
+                        }
                     }
                     Text(power.blurb).font(.caption).foregroundStyle(.secondary)
                     HStack {
@@ -1279,10 +1386,15 @@ struct BuildSiteSheet: View {
                     LogSlider(value: $capacityMW, range: kind == .colo ? 0.05...Campus.coloCapMW : 5...max(6, capMW))
                     Text("Up to \(Fmt.watts(capMW * 1e6)) here on \(power.rawValue.lowercased()) · ≈ \(Fmt.count(kw / Economy.chipKW(HardwareCatalog.h100))) H100s or \(Fmt.count(kw / Economy.chipKW(HardwareCatalog.get("gb200")!))) GB200s")
                         .font(.caption).foregroundStyle(.secondary)
-                    Picker("Cooling", selection: $cooling) {
-                        ForEach(Cooling.allCases) { c in
-                            let locked = c == .immersion && !store.derived.bonuses.has(.immersion)
-                            Text(locked ? "\(c.rawValue) (needs Immersion Cooling)" : c.rawValue).tag(c).disabled(locked)
+                    HStack(spacing: 8) {
+                        Picker("Cooling", selection: $cooling) {
+                            ForEach(Cooling.allCases) { c in
+                                let locked = c == .immersion && !hasImmersion
+                                Text(locked ? "\(c.rawValue) (needs Immersion Cooling)" : c.rawValue).tag(c).disabled(locked)
+                            }
+                        }
+                        if cooling == bestCooling {
+                            BestBadge(text: "Greenest", color: Color.teal, symbol: "leaf.fill")
                         }
                     }
                     TextField("Site name", text: $name).textFieldStyle(.roundedBorder)

@@ -277,6 +277,8 @@ struct TechTreeView: View {
         let blocked: Set<Int> = blockerIndex.map { Set(layout.descendants[$0]) } ?? []
         let totalRP = ResearchLab.totalDailyRP(s, store.derived.bonuses)
         let qRate = ResearchLab.queueRate(s, total: totalRP)
+        let bestRec = ResearchLab.recommendations(s, limit: 1).first
+        let bestID = bestRec?.id
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         let xenoGated: [Bool] = layout.nodes.map { n in
             n.item.id.hasPrefix("xeno_") && !XenoScience.researchUnlocked(n.item.id, s)
@@ -307,7 +309,7 @@ struct TechTreeView: View {
             eraJumpBar(layout: layout, currentYear: Int(s.year))
             legend(year: s.year, layout: layout)
             if let i = selected {
-                TechDetailPanel(index: i, path: path, statuses: statuses, state: s, queueRate: qRate) { id in
+                TechDetailPanel(index: i, path: path, statuses: statuses, state: s, queueRate: qRate, bestRec: bestRec) { id in
                     select(id)
                     scrollTarget = id
                 }
@@ -315,7 +317,7 @@ struct TechTreeView: View {
                 Text("Click any technique to see prerequisites and downstream unlocks. Double-click an available technique to queue it, or right-click for instant actions.")
                     .font(TypeRamp.caption).foregroundStyle(.secondary)
             }
-            graph(layout: layout, statuses: statuses, selected: selected, path: path, childSet: childSet, visible: visible, xenoGated: xenoGated, filtering: filtering, shown: shown, queueRate: qRate)
+            graph(layout: layout, statuses: statuses, selected: selected, path: path, childSet: childSet, visible: visible, xenoGated: xenoGated, filtering: filtering, shown: shown, queueRate: qRate, bestID: bestID)
         }
         .onAppear {
             refreshBlockersIfNeeded(s, layout: layout, statuses: statuses)
@@ -515,7 +517,7 @@ struct TechTreeView: View {
 
     // MARK: Graph
 
-    private func graph(layout: TechTreeLayout, statuses: [TechStatus], selected: Int?, path: Set<Int>, childSet: Set<Int>, visible: [Bool], xenoGated: [Bool], filtering: Bool, shown: Int, queueRate: Double) -> some View {
+    private func graph(layout: TechTreeLayout, statuses: [TechStatus], selected: Int?, path: Set<Int>, childSet: Set<Int>, visible: [Bool], xenoGated: [Bool], filtering: Bool, shown: Int, queueRate: Double, bestID: String?) -> some View {
         let z = zoom
         let onPath: Set<Int> = selected.map { path.union([$0]) } ?? []
         let masteries = Dictionary(uniqueKeysWithValues: ResearchCatalog.categoryMastery(state.researched).map { ($0.category, $0) })
@@ -590,6 +592,7 @@ struct TechTreeView: View {
                         let id = n.item.id
                         let st = statuses[i]
                         let meta = nodeMeta[i]
+                        let isBest = id == bestID
                         TechNodeView(name: n.item.name, category: n.item.category, year: n.item.year, status: st,
                                      isAuto: meta.isAuto,
                                      progress: meta.progress,
@@ -598,7 +601,8 @@ struct TechTreeView: View {
                                      dimmed: filtering && !visible[i] && selected != i && !path.contains(i) && !childSet.contains(i),
                                      missing: meta.missing,
                                      etaDays: meta.etaDays,
-                                     isXenoGated: xenoGated[i]) {
+                                     isXenoGated: xenoGated[i],
+                                     isBest: isBest) {
                             select(selectedID == id ? nil : id)
                         }
                         .equatable()
@@ -630,6 +634,7 @@ struct TechTreeView: View {
                         .frame(width: TechTreeLayout.nodeWidth, height: TechTreeLayout.nodeHeight)
                         .scaleEffect(z)
                         .position(x: n.center.x * z, y: n.center.y * z)
+                        .zIndex(isBest ? 2 : (selected == i ? 1 : 0))
                         .id(id)
                     }
                 }
@@ -789,17 +794,18 @@ private struct TechNodeView: View, Equatable {
     let missing: Int
     var etaDays: Double? = nil
     var isXenoGated: Bool = false
+    var isBest: Bool = false
     let action: () -> Void
 
     static func == (a: TechNodeView, b: TechNodeView) -> Bool {
         a.name == b.name && a.status == b.status && a.isAuto == b.isAuto && a.progress == b.progress && a.selected == b.selected
             && a.onPath == b.onPath && a.isChild == b.isChild && a.dimmed == b.dimmed && a.missing == b.missing
-            && a.etaDays == b.etaDays && a.isXenoGated == b.isXenoGated
+            && a.etaDays == b.etaDays && a.isXenoGated == b.isXenoGated && a.isBest == b.isBest
     }
 
     var body: some View {
         let tint = status.color
-        let border: Color = selected ? Theme.accent : (onPath ? Theme.accent.opacity(0.7) : (isChild ? Color.purple.opacity(0.8) : tint.opacity(status == .locked ? 0.35 : 0.8)))
+        let border: Color = selected ? Theme.accent : (onPath ? Theme.accent.opacity(0.7) : (isChild ? Color.purple.opacity(0.8) : (isBest ? Color.green.opacity(0.9) : tint.opacity(status == .locked ? 0.35 : 0.8))))
         Button(action: action) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .top, spacing: 5) {
@@ -839,13 +845,21 @@ private struct TechNodeView: View, Equatable {
                 }
             }
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control)
-                .strokeBorder(border, lineWidth: selected ? 3 : ((onPath || isChild) ? 2 : 1)))
+                .strokeBorder(border, lineWidth: selected ? 3 : ((onPath || isChild || isBest) ? 2 : 1)))
+            .overlay(alignment: .topTrailing) {
+                if isBest {
+                    BestBadge(text: "Best", color: Color.green, symbol: "star.fill")
+                        .scaleEffect(0.82, anchor: .bottomTrailing)
+                        .offset(x: -2, y: -4)
+                        .accessibilityHidden(true)
+                }
+            }
             .contentShape(.rect(cornerRadius: Theme.Radius.control))
         }
         .buttonStyle(.plain)
         .opacity(dimmed ? 0.22 : 1)
         .help(help)
-        .accessibilityLabel("\(name), \(category.rawValue), \(status.word)\(isAuto ? ", auto-selected" : "")\(missing > 0 ? ", needs \(missing) more" : "")")
+        .accessibilityLabel("\(name), \(category.rawValue), \(status.word)\(isBest ? ", best next pick" : "")\(isAuto ? ", auto-selected" : "")\(missing > 0 ? ", needs \(missing) more" : "")")
         .accessibilityHint("Shows the technique and the path to it")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -887,6 +901,7 @@ private struct TechNodeView: View, Equatable {
 
     private var help: String {
         var text = "\(name) (\(category.rawValue), \(year >= 2027 ? "Future" : "\(Int(year))")) — \(status.word)"
+        if isBest { text += " · Recommended next pick" }
         if isAuto { text += " (auto-selected by director)" }
         if let etaDays { text += " (~\(Fmt.days(etaDays)) at current queue speed)" }
         if isXenoGated { text += ". Locked until you acquire an alien artifact." }
@@ -911,6 +926,7 @@ private struct TechDetailPanel: View {
     let statuses: [TechStatus]
     let state: GameState
     let queueRate: Double
+    var bestRec: ResearchLab.Recommendation? = nil
     let onSelect: (String?) -> Void
 
     var body: some View {
@@ -918,10 +934,12 @@ private struct TechDetailPanel: View {
         let s = state
         let item = layout.nodes[index].item
         let status = statuses[index]
+        let isBest = bestRec?.id == item.id
         // Remaining steps, in an order you could research them: shallowest first.
         let steps = path.filter { statuses[$0] != .researched }
             .sorted { (layout.depth[$0], layout.nodes[$0].item.year) < (layout.depth[$1], layout.nodes[$1].item.year) }
         let done = path.count - steps.count
+        let isBlocked = status != .researched && ResearchLab.blocked(s, item.id)
         let lockedReason: String? = {
             guard status == .locked else { return nil }
             if let why = ResearchLab.blockReason(s, item.id) { return why }   // 3.9: names the alien find it needs, or the blocked prerequisite
@@ -929,76 +947,131 @@ private struct TechDetailPanel: View {
             return names.isEmpty ? nil : "Locked by: " + names.joined(separator: ", ")
         }()
         let unlocks = layout.children[index].map { layout.nodes[$0].item }
-        HStack(alignment: .top, spacing: Theme.gap) {
-            ResearchCard.make(item, state: s, showActions: false, queueRate: queueRate).equatable()
-                .frame(maxWidth: 380)
-            Card {
-                CardHeader(title: "Path to here", symbol: "point.topleft.down.to.point.bottomright.curvepath.fill",
-                           subtitle: path.isEmpty ? "No prerequisites." : "\(done) of \(path.count) prerequisites researched") {
-                    Button { onSelect(nil) } label: { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.hierarchical) }
-                        .buttonStyle(.borderless)
-                        .help("Close")
-                        .accessibilityLabel("Close details")
+        let itemCost = status == .researched ? 0 : Sim.researchCost(item, year: s.year)
+        let itemDone = s.researchProgress[item.id] ?? 0
+        let itemMult = ResearchLab.itemSpeedMultiplier(s, item)
+        let itemEff = status == .researched ? 0 : max(0, (itemCost - itemDone) / max(0.1, itemMult))
+        let stepRows: [(idx: Int, item: ResearchItem, cost: Double, effective: Double)] = steps.map { idx in
+            let stItem = layout.nodes[idx].item
+            let c = Sim.researchCost(stItem, year: s.year)
+            let doneRP = s.researchProgress[stItem.id] ?? 0
+            let mult = ResearchLab.itemSpeedMultiplier(s, stItem)
+            return (idx, stItem, c, max(0, (c - doneRP) / max(0.1, mult)))
+        }
+        let pathEffective = stepRows.reduce(itemEff) { $0 + $1.effective }
+        let etaText: String = {
+            if status == .researched { return "Completed" }
+            if queueRate > 0.01 {
+                return steps.isEmpty ? "~\(Fmt.days(pathEffective / queueRate)) ETA" : "~\(Fmt.days(pathEffective / queueRate)) incl. prereqs"
+            }
+            return "\(Fmt.count(itemCost)) RP (0 RP/d to queue)"
+        }()
+        let resultMult = s.researchResults[item.id] ?? 1.0
+        let firstEffect = item.shownEffects.first.map { ResearchCatalog.describe($0, r: status == .researched ? resultMult : 1.0) }
+        let multNote = (status != .researched && itemMult > 1.05) ? " · ×\(Fmt.trim(itemMult, 2)) speed" : ""
+        let verdictLabel: String = {
+            if isBest { return "Best next pick" }
+            if status == .researched { return "Researched (\(Fmt.trim(resultMult, 2))×)" }
+            if isBlocked { return "Blocked" }
+            if status == .locked { return "Queueable path" }
+            return item.category.rawValue
+        }()
+        let verdictDelta: String = {
+            if status == .researched { return firstEffect ?? "Completed" }
+            if isBlocked { return "Cannot queue yet" }
+            return etaText
+        }()
+        let verdictPositive: Bool = status == .researched ? resultMult >= 0.8 : !isBlocked
+        let verdictDetail: String = {
+            if status == .researched { return "" }
+            if isBlocked { return lockedReason ?? "Missing unlock" }
+            let core: String
+            if isBest, let reason = bestRec?.reason {
+                core = firstEffect.map { "\(reason) — \($0)" } ?? reason
+            } else if let firstEffect {
+                core = firstEffect
+            } else if let firstUnlock = unlocks.first {
+                core = "Unlocks \(firstUnlock.name)"
+            } else {
+                core = item.blurb
+            }
+            return core + multNote
+        }()
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            HStack(spacing: 8) {
+                if isBest {
+                    BestBadge(text: "Best", color: Color.green, symbol: "star.fill")
                 }
-                if let lockedReason {
-                    Label(lockedReason, systemImage: "lock.fill").font(TypeRamp.caption).foregroundStyle(Theme.warning)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if !steps.isEmpty {
-                    let itemCost = status == .researched ? 0 : Sim.researchCost(item, year: s.year)
-                    let stepRows: [(idx: Int, item: ResearchItem, cost: Double, effective: Double)] = steps.map { idx in
-                        let stItem = layout.nodes[idx].item
-                        let c = Sim.researchCost(stItem, year: s.year)
-                        let doneRP = s.researchProgress[stItem.id] ?? 0
-                        let mult = ResearchLab.itemSpeedMultiplier(s, stItem)
-                        return (idx, stItem, c, max(0, (c - doneRP) / max(0.1, mult)))
+                VerdictRow(label: verdictLabel, delta: verdictDelta, positive: verdictPositive, detail: verdictDetail)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(isBest ? Color.green.opacity(0.08) : Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control)
+                .strokeBorder(isBest ? Color.green.opacity(0.32) : Theme.hairline, lineWidth: isBest ? 0.8 : 0.5))
+            .help(verdictDetail.isEmpty ? "\(verdictLabel): \(verdictDelta)" : "\(verdictLabel) · \(verdictDelta) · \(verdictDetail)")
+
+            HStack(alignment: .top, spacing: Theme.gap) {
+                ResearchCard.make(item, state: s, showActions: false, queueRate: queueRate).equatable()
+                    .frame(maxWidth: 380)
+                Card {
+                    CardHeader(title: "Path to here", symbol: "point.topleft.down.to.point.bottomright.curvepath.fill",
+                               subtitle: path.isEmpty ? "No prerequisites." : "\(done) of \(path.count) prerequisites researched") {
+                        Button { onSelect(nil) } label: { Image(systemName: "xmark.circle.fill").symbolRenderingMode(.hierarchical) }
+                            .buttonStyle(.borderless)
+                            .help("Close")
+                            .accessibilityLabel("Close details")
                     }
-                    let shownSteps = Array(stepRows.prefix(12))
-                    let total = stepRows.reduce(itemCost) { $0 + $1.cost }
-                    let itemEff = status == .researched ? 0 : max(0, (itemCost - (s.researchProgress[item.id] ?? 0)) / max(0.1, ResearchLab.itemSpeedMultiplier(s, item)))
-                    let pathEffective = stepRows.reduce(itemEff) { $0 + $1.effective }
-                    let etaNote = queueRate > 0.01 ? " · ~\(Fmt.days(pathEffective / queueRate)) at current speed" : ""
-                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                        ForEach(Array(shownSteps.enumerated()), id: \.element.idx) { n, row in
-                            Button { onSelect(row.item.id) } label: {
-                                HStack(spacing: 6) {
-                                    Text("\(n + 1).").font(TypeRamp.captionNumber).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
-                                    Image(systemName: statuses[row.idx].symbol).foregroundStyle(statuses[row.idx].color).font(.caption)
-                                        .accessibilityHidden(true)
-                                    Text(row.item.name).font(TypeRamp.caption).lineLimit(1)
-                                    Spacer(minLength: 0)
-                                    Text("\(Fmt.count(row.cost)) RP").font(TypeRamp.captionNumber).foregroundStyle(.secondary)
-                                }
-                                .contentShape(.rect)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Step \(n + 1): \(row.item.name), \(statuses[row.idx].word)")
-                        }
-                        if steps.count > 12 {
-                            Text("…and \(steps.count - 12) more").font(TypeRamp.micro).foregroundStyle(.secondary)
-                        }
+                    if let lockedReason {
+                        Label(lockedReason, systemImage: "lock.fill").font(TypeRamp.caption).foregroundStyle(Theme.warning)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    Text("About \(Fmt.count(total)) RP to get here from what you know today\(etaNote).")
-                        .font(TypeRamp.micro).foregroundStyle(.secondary)
-                }
-                if !unlocks.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Unlocks next").font(TypeRamp.caption.weight(.semibold)).foregroundStyle(.purple)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(unlocks) { u in
-                                    Button { onSelect(u.id) } label: {
-                                        Pill(text: u.name, color: .purple, symbol: "arrow.turn.down.right")
+                    if !steps.isEmpty {
+                        let shownSteps = Array(stepRows.prefix(12))
+                        let total = stepRows.reduce(itemCost) { $0 + $1.cost }
+                        let etaNote = queueRate > 0.01 ? " · ~\(Fmt.days(pathEffective / queueRate)) at current speed" : ""
+                        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                            ForEach(Array(shownSteps.enumerated()), id: \.element.idx) { n, row in
+                                Button { onSelect(row.item.id) } label: {
+                                    HStack(spacing: 6) {
+                                        Text("\(n + 1).").font(TypeRamp.captionNumber).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
+                                        Image(systemName: statuses[row.idx].symbol).foregroundStyle(statuses[row.idx].color).font(.caption)
+                                            .accessibilityHidden(true)
+                                        Text(row.item.name).font(TypeRamp.caption).lineLimit(1)
+                                        Spacer(minLength: 0)
+                                        Text("\(Fmt.count(row.cost)) RP").font(TypeRamp.captionNumber).foregroundStyle(.secondary)
                                     }
-                                    .buttonStyle(.plain)
+                                    .contentShape(.rect)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Step \(n + 1): \(row.item.name), \(statuses[row.idx].word)")
+                            }
+                            if steps.count > 12 {
+                                Text("…and \(steps.count - 12) more").font(TypeRamp.micro).foregroundStyle(.secondary)
+                            }
+                        }
+                        Text("About \(Fmt.count(total)) RP to get here from what you know today\(etaNote).")
+                            .font(TypeRamp.micro).foregroundStyle(.secondary)
+                    }
+                    if !unlocks.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Unlocks next").font(TypeRamp.caption.weight(.semibold)).foregroundStyle(.purple)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(unlocks) { u in
+                                        Button { onSelect(u.id) } label: {
+                                            Pill(text: u.name, color: .purple, symbol: "arrow.turn.down.right")
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                HStack {
-                    Spacer()
-                    researchButton(item, status: status, missing: steps.count)
+                    HStack {
+                        Spacer()
+                        researchButton(item, status: status, missing: steps.count)
+                    }
                 }
             }
         }

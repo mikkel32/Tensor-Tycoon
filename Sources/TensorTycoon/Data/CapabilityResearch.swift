@@ -128,6 +128,20 @@ extension ResearchCatalog {
         cap("cyber_defense", "Autonomous Cyber Defence", .safety, 2025.6, 5_000, ["vuln_discovery", "agents"],
             [.domain(.coding, 0.1), .domain(.agents, 0.05)],
             "Aug 2025: in a government challenge, autonomous systems found and patched dozens of real vulnerabilities in open-source software with no human help."),
+
+        // MARK: 2032–2042 capability expansion (4.2)
+        cap("whole_organ_twins", "Whole-Organ Physiological Twins", .science, 2032.4, 75_000, ["virtual_cell", "ai_scientist"],
+            [.domain(.science, 0.40), .domain(.reliability, 0.12)],
+            "Projected for 2032: multi-scale heart, liver and neural twins simulate pharmacology, immune cascades and long-term toxicity end to end before a compound enters human trials."),
+        cap("planetary_robotics_swarm", "Planetary-Scale Robotic Swarms", .multimodal, 2035.2, 140_000, ["home_robotics", "fleet_learning"],
+            [.domain(.robotics, 0.50), .domain(.agents, 0.18), .domain(.vision, 0.12)],
+            "Projected for 2035: coordinated fleets of industrial, construction and aerospace robots share spatial maps and dexterous skills seamlessly across continents and orbit."),
+        cap("verified_theorem_ecosystems", "Self-Evolving Formal Proof Ecosystems", .science, 2038.0, 240_000, ["math_discovery", "provable_agents"],
+            [.domain(.math, 0.48), .domain(.reliability, 0.18), .domain(.calibration, 0.15)],
+            "Projected for 2038: living machine-checked libraries unify pure mathematics, physics models and safety proofs so every new conjecture and controller inherits verifiable guarantees."),
+        cap("civilizational_memory", "Civilisational Episodic Memory", .agents, 2041.5, 420_000, ["lifelong_memory", "agent_orgs"],
+            [.domain(.memory, 0.55), .domain(.knowledge, 0.25), .domain(.social, 0.15)],
+            "Projected for 2041–42: institutional memory substrates index decades of global science, engineering logs and civic records with full provenance and zero-drift citation recall."),
     ]
 
     static let capabilityTechIDs: Set<String> = Set(capabilityTech.map(\.id))

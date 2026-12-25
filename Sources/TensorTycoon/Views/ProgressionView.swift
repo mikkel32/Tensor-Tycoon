@@ -17,6 +17,7 @@ struct ProgressionView: View {
                 SmallLabPlaybookCard(state: s)
             }
             StageLadder(state: s)
+            EndlessEpochHorizonCard(state: s)
             if let next = current.next {
                 NextStageCard(state: s, next: next)
             } else {
@@ -109,6 +110,137 @@ struct StageLadder: View {
         if st == .garage { return "start" }
         guard let d = state.progression.reached[st.rawValue] else { return "—" }
         return state.progression.credited.contains(st.rawValue) ? "before \(d.gameShort)" : d.gameShort
+    }
+}
+
+/// Endless post-2034 epoch roadmap so players clearly see progression continues far past the first 10 years.
+struct EndlessEpochHorizonCard: View {
+    let state: GameState
+
+    private struct EpochItem: Identifiable {
+        let tier: Int
+        let title: String
+        let window: String
+        let startYear: Int
+        let symbol: String
+        let tint: Color
+        let blurb: String
+        var id: Int { tier }
+    }
+
+    var body: some View {
+        let s = state
+        let startLabel = s.startDate.ym.year < 2034 ? "\(s.startDate.ym.year)–2033" : "Pre-2034"
+        let epochs: [EpochItem] = [
+            EpochItem(tier: 0, title: "Foundation & Frontier", window: startLabel, startYear: s.startDate.ym.year, symbol: "flag.fill", tint: Color.accentColor, blurb: "Garage to global frontier labs, scaling laws, custom silicon and sovereign deals."),
+            EpochItem(tier: 1, title: "Autonomous Science 2034", window: "2034–2038", startYear: 2034, symbol: "atom", tint: Color.teal, blurb: "Self-directing research labs compress decades of discovery into quarters."),
+            EpochItem(tier: 2, title: "Orbital & Photonic 2039", window: "2039–2043", startYear: 2039, symbol: "cpu.fill", tint: Color.blue, blurb: "Orbital compute constellations and photonic interconnects break terrestrial power limits."),
+            EpochItem(tier: 3, title: "Planetary Intelligence 2044", window: "2044–2048", startYear: 2044, symbol: "globe.americas.fill", tint: Color.indigo, blurb: "Global energy, robotics and science networks operate on unified reasoning fabrics."),
+            EpochItem(tier: 4, title: "Kardashev Horizon 2049", window: "2049+", startYear: 2049, symbol: "star.circle.fill", tint: Color.orange, blurb: "Endless post-scarcity era — push megascale compute, breakthroughs and legacy past 2050+.")
+        ]
+
+        let yearTier: Int = {
+            if s.year >= 2049 { return 4 }
+            if s.year >= 2044 { return 3 }
+            if s.year >= 2039 { return 2 }
+            if s.year >= 2034 { return 1 }
+            return 0
+        }()
+        let activeTier = clamp(max(s.frontier.epochTier, yearTier), 0, epochs.count - 1)
+        let active = epochs[activeTier]
+        let pillText = s.frontier.epochTier > 4
+            ? "Epoch 5+ · Tier \(s.frontier.epochTier)"
+            : "Epoch \(activeTier + 1)/\(epochs.count) · \(Int(s.year))"
+
+        Card {
+            CardHeader(
+                title: "Endless Epoch Horizon (2034–2050+)",
+                symbol: "infinity",
+                subtitle: "No hard 10-year stop — every decade opens a new era of frontier scale and endless milestones."
+            ) {
+                Pill(text: pillText, color: active.tint, symbol: active.symbol)
+            }
+
+            HStack(alignment: .top, spacing: 6) {
+                ForEach(epochs) { ep in
+                    let done = ep.tier < activeTier
+                    let current = ep.tier == activeTier
+                    let iconName = done ? "checkmark.circle.fill" : ep.symbol
+                    let iconColor: Color = current ? ep.tint : (done ? Color.green : Color.secondary.opacity(0.45))
+                    let titleColor: Color = (current || done) ? Color.primary : Color.secondary
+                    let fillColor: Color = current ? ep.tint.opacity(0.12) : (done ? Color.green.opacity(0.06) : Theme.insetFill.opacity(0.55))
+                    let borderColor: Color = current ? ep.tint.opacity(0.5) : (done ? Color.green.opacity(0.28) : Theme.hairline)
+                    let footText = current ? "Active" : (done ? "Passed" : ep.window)
+
+                    VStack(spacing: 4) {
+                        Image(systemName: iconName)
+                            .font(.title3)
+                            .foregroundStyle(iconColor)
+                            .frame(height: 24)
+                        Text(ep.title)
+                            .font(.caption.weight(current ? .bold : .medium))
+                            .foregroundStyle(titleColor)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2, reservesSpace: true)
+                            .minimumScaleFactor(0.75)
+                        Text(footText)
+                            .font(.caption2.monospacedDigit().weight(current ? .semibold : .regular))
+                            .foregroundStyle(current ? ep.tint : (done ? Color.green : Color.secondary))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 8)
+                    .background(fillColor, in: .rect(cornerRadius: Theme.Radius.inset))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.inset).strokeBorder(borderColor, lineWidth: current ? 1.2 : 0.6))
+                    .help("\(ep.title) (\(ep.window)): \(ep.blurb)")
+                    .accessibilityElement(children: .combine)
+
+                    if ep.tier < epochs.count - 1 {
+                        Image(systemName: "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(Color.secondary.opacity(0.4))
+                            .padding(.top, 14)
+                    }
+                }
+            }
+
+            if activeTier < epochs.count - 1 {
+                let next = epochs[activeTier + 1]
+                let spanStart = activeTier == 0 ? min(s.startDate.decimalYear, Double(next.startYear - 1)) : Double(active.startYear)
+                let span = max(1.0, Double(next.startYear) - spanStart)
+                let progress = clamp((s.year - spanStart) / span, 0, 1)
+                let yearsAway = max(0, Double(next.startYear) - s.year)
+                let eta = yearsAway < 1 ? "under 1y away" : "\(Int(yearsAway.rounded(.up)))y away"
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text("Next: \(next.title)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.primary)
+                        Text("· \(active.blurb)")
+                            .font(.caption2)
+                            .foregroundStyle(Color.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 8)
+                        Text(s.year >= Double(next.startYear) ? "Ready" : eta)
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(active.tint)
+                    }
+                    Meter(value: progress, tint: active.tint, height: 6)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "infinity")
+                        .foregroundStyle(Color.orange)
+                    Text("Endless frontier active — Year \(Int(s.year)) · Epoch tier \(max(s.frontier.epochTier, 4)). Keep scaling beyond 2050+ with no hard end date.")
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
     }
 }
 
@@ -294,109 +426,147 @@ struct SmallLabPlaybookCard: View {
         let nextLean = s.progression.current.next.map { Progression.leanCriteria(s, target: $0) } ?? []
         let leanReady = !nextLean.isEmpty && nextLean.allSatisfy(\.met)
         let creditsMaxed = s.boutiqueCreditsClaimed >= 8
-        Card {
-            CardHeader(title: "Small-Lab Playbook", symbol: "map.fill",
-                       subtitle: leanReady
-                           ? "All Lean path criteria are met — promotion happens on the next weekly check!"
-                           : "Fastest levers to build traction, earn credits, and qualify for the Lean promotion path.") {
-                HStack(spacing: 8) {
-                    if leanReady {
-                        Pill("Lean ready!", tone: .good)
+        let subtitle = leanReady
+            ? "All Lean path criteria are met — promotion happens on the next weekly check!"
+            : "Fastest levers to build traction, earn credits, and qualify for the Lean promotion path."
+
+        if s.progression.current == .garage {
+            Card {
+                CardHeader(title: "Small-Lab Playbook", symbol: "map.fill", subtitle: subtitle) {
+                    actionButtons(leanReady: leanReady)
+                }
+                playbookRows(s, indie: indie, activeContract: activeContract, completedGrant: completedGrant, creditsMaxed: creditsMaxed)
+            }
+        } else {
+            let indieLabel = Fmt.plural(s.indieContestWins, "indie win")
+            let grantSuffix = completedGrant ? " · grant done" : (activeContract != nil ? " · contract active" : "")
+            let summary = leanReady
+                ? "Lean ready for promotion · \(indieLabel) · \(s.boutiqueCreditsClaimed)/8 paper grants\(grantSuffix)"
+                : "\(indieLabel) · \(Fmt.money(s.cloudCredits)) credits · \(s.boutiqueCreditsClaimed)/8 paper grants\(grantSuffix)"
+            CalmDisclosure(
+                "Small-Lab Playbook",
+                symbol: "map.fill",
+                summary: summary,
+                accent: leanReady ? Theme.good : Color.teal,
+                initiallyExpanded: false
+            ) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(Color.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        actionButtons(leanReady: leanReady)
                     }
-                    Button("Model Lab · LoRA fine-tune") { store.open(.lab) }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .help("Open Model Lab to train or LoRA fine-tune a lean model")
-                    Button("Research") {
-                        store.researchTab = .tree
-                        store.open(.research)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("Open the research tree to queue quick papers and unlocks")
+                    playbookRows(s, indie: indie, activeContract: activeContract, completedGrant: completedGrant, creditsMaxed: creditsMaxed)
                 }
             }
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: s.indieContestWins >= 2 ? "checkmark.seal.fill" : "trophy.circle.fill")
-                        .foregroundStyle(s.indieContestWins >= 2 ? Theme.good : Color.orange)
-                        .frame(width: 20)
-                    VStack(alignment: .leading, spacing: 1) {
-                        if let indie {
-                            HStack(spacing: 6) {
-                                Text("Next Indie contest: \(indie.name)").font(.callout.weight(.semibold))
-                                if s.indieContestWins >= 2 {
-                                    Pill("Scale-up proof met", tone: .good)
-                                } else if s.indieContestWins >= 1 {
-                                    Pill("Startup proof met", tone: .good)
-                                }
-                            }
-                            let whenText = indie.daysAway == 0 ? "today" : "in \(Fmt.plural(indie.daysAway, "day"))"
-                            Text("\(indie.domain) focus · \(whenText). Win for prize cash + $250K cloud credits.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        } else {
-                            HStack(spacing: 6) {
-                                Text("Indie & Efficiency contest track open").font(.callout.weight(.semibold))
-                                if s.indieContestWins >= 2 {
-                                    Pill("Scale-up proof met", tone: .good)
-                                } else if s.indieContestWins >= 1 {
-                                    Pill("Startup proof met", tone: .good)
-                                }
-                            }
-                            Text("Enter lean models on Events & Records for prize cash and $250K cloud credits.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer()
-                    Button("Events") { store.open(.events) }.buttonStyle(.link).font(.caption)
-                }
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: creditsMaxed ? "checkmark.circle.fill" : "cloud.fill")
-                        .foregroundStyle(creditsMaxed ? Theme.good : Color.blue)
-                        .frame(width: 20)
-                    VStack(alignment: .leading, spacing: 1) {
+        }
+    }
+
+    @ViewBuilder
+    private func actionButtons(leanReady: Bool) -> some View {
+        HStack(spacing: 8) {
+            if leanReady {
+                Pill("Lean ready!", tone: .good)
+            }
+            Button("Model Lab · LoRA fine-tune") { store.open(.lab) }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .help("Open Model Lab to train or LoRA fine-tune a lean model")
+            Button("Research") {
+                store.researchTab = .tree
+                store.open(.research)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Open the research tree to queue quick papers and unlocks")
+        }
+    }
+
+    @ViewBuilder
+    private func playbookRows(_ s: GameState, indie: (name: String, daysAway: Int, domain: String)?, activeContract: FoundingContract?, completedGrant: Bool, creditsMaxed: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: s.indieContestWins >= 2 ? "checkmark.seal.fill" : "trophy.circle.fill")
+                    .foregroundStyle(s.indieContestWins >= 2 ? Theme.good : Color.orange)
+                    .frame(width: 20)
+                VStack(alignment: .leading, spacing: 1) {
+                    if let indie {
                         HStack(spacing: 6) {
-                            Text("Cloud credits: \(Fmt.money(s.cloudCredits))").font(.callout.weight(.semibold))
-                            if creditsMaxed {
-                                Pill("8/8 claimed", tone: .good)
+                            Text("Next Indie contest: \(indie.name)").font(.callout.weight(.semibold))
+                            if s.indieContestWins >= 2 {
+                                Pill("Scale-up proof met", tone: .good)
+                            } else if s.indieContestWins >= 1 {
+                                Pill("Startup proof met", tone: .good)
                             }
                         }
-                        if creditsMaxed {
-                            Text("All 8 boutique paper credit grants claimed! Keep publishing for reputation, talent, and Lean proof.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        } else {
-                            Text("Publish a paper → +$150K–$300K credits (\(s.boutiqueCreditsClaimed)/8 claimed).")
-                                .font(.caption).foregroundStyle(.secondary)
+                        let whenText = indie.daysAway == 0 ? "today" : "in \(Fmt.plural(indie.daysAway, "day"))"
+                        Text("\(indie.domain) focus · \(whenText). Win for prize cash + $250K cloud credits.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        HStack(spacing: 6) {
+                            Text("Indie & Efficiency contest track open").font(.callout.weight(.semibold))
+                            if s.indieContestWins >= 2 {
+                                Pill("Scale-up proof met", tone: .good)
+                            } else if s.indieContestWins >= 1 {
+                                Pill("Startup proof met", tone: .good)
+                            }
                         }
+                        Text("Enter lean models on Events & Records for prize cash and $250K cloud credits.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Button("Events") { store.open(.events) }.buttonStyle(.link).font(.caption)
+            }
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: creditsMaxed ? "checkmark.circle.fill" : "cloud.fill")
+                    .foregroundStyle(creditsMaxed ? Theme.good : Color.blue)
+                    .frame(width: 20)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        Text("Cloud credits: \(Fmt.money(s.cloudCredits))").font(.callout.weight(.semibold))
+                        if creditsMaxed {
+                            Pill("8/8 claimed", tone: .good)
+                        }
+                    }
+                    if creditsMaxed {
+                        Text("All 8 boutique paper credit grants claimed! Keep publishing for reputation, talent, and Lean proof.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("Publish a paper → +$150K–$300K credits (\(s.boutiqueCreditsClaimed)/8 claimed).")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Button("Research") {
+                    store.researchTab = .tree
+                    store.open(.research)
+                }.buttonStyle(.link).font(.caption)
+            }
+            if let fc = activeContract {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "doc.badge.gearshape.fill").foregroundStyle(.teal).frame(width: 20)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Founding contract: \(fc.agencyShort) \(fc.programme) (\(fc.status.title))").font(.callout.weight(.semibold))
+                        Text("\(fc.title) — completing your founding award counts toward Startup traction proof.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Research") {
-                        store.researchTab = .tree
-                        store.open(.research)
-                    }.buttonStyle(.link).font(.caption)
+                    Button("Dashboard") { store.open(.dashboard) }.buttonStyle(.link).font(.caption)
                 }
-                if let fc = activeContract {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "doc.badge.gearshape.fill").foregroundStyle(.teal).frame(width: 20)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Founding contract: \(fc.agencyShort) \(fc.programme) (\(fc.status.title))").font(.callout.weight(.semibold))
-                            Text("\(fc.title) — completing your founding award counts toward Startup traction proof.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("Dashboard") { store.open(.dashboard) }.buttonStyle(.link).font(.caption)
+            } else if completedGrant {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "checkmark.seal.fill").foregroundStyle(Theme.good).frame(width: 20)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Founding grant completed!").font(.callout.weight(.semibold))
+                        Text("Your completed founding award already satisfies the Startup Lean traction proof.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                } else if completedGrant {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "checkmark.seal.fill").foregroundStyle(Theme.good).frame(width: 20)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Founding grant completed!").font(.callout.weight(.semibold))
-                            Text("Your completed founding award already satisfies the Startup Lean traction proof.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("Dashboard") { store.open(.dashboard) }.buttonStyle(.link).font(.caption)
-                    }
+                    Spacer()
+                    Button("Dashboard") { store.open(.dashboard) }.buttonStyle(.link).font(.caption)
                 }
             }
         }

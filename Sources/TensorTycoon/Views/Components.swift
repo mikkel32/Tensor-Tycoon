@@ -1063,6 +1063,105 @@ struct LogBarRow: View {
     }
 }
 
+// MARK: - 4.2: calm clarity & "what's better" primitives
+
+/// Compact highlight badge marking the best option or a clear upgrade at a glance.
+struct BestBadge: View, Equatable {
+    var text: String = "Best"
+    var color: Color = .green
+    var symbol: String = "star.fill"
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: symbol).font(.caption2.weight(.bold))
+            Text(text).font(.caption2.weight(.semibold)).lineLimit(1)
+        }
+        .foregroundStyle(color)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(color.opacity(0.14), in: .capsule)
+        .overlay(Capsule().strokeBorder(color.opacity(0.28), lineWidth: 0.6))
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// One-line calm comparison readout showing why one choice beats your current baseline.
+struct VerdictRow: View, Equatable {
+    let label: String
+    let delta: String
+    var positive: Bool = true
+    var detail: String = ""
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: positive ? "arrow.up.right.circle.fill" : "arrow.down.right.circle.fill")
+                .font(.caption)
+                .foregroundStyle(positive ? Color.green : Color.orange)
+            Text(label).font(.caption.weight(.medium)).foregroundStyle(Color.secondary).lineLimit(1)
+            Text(delta).font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(positive ? Color.green : Color.orange)
+                .lineLimit(1)
+            if !detail.isEmpty {
+                Text("· \(detail)").font(.caption2).foregroundStyle(Color.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Quiet collapsible card container so secondary controls stay 1 click away without overloading the screen.
+struct CalmDisclosure<Content: View>: View {
+    let title: String
+    let symbol: String
+    let summary: String
+    var accent: Color = .secondary
+    @State private var expanded: Bool
+    private let content: () -> Content
+
+    init(_ title: String, symbol: String, summary: String, accent: Color = .secondary, initiallyExpanded: Bool = false, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.symbol = symbol
+        self.summary = summary
+        self.accent = accent
+        self._expanded = State(initialValue: initiallyExpanded)
+        self.content = content
+    }
+
+    var body: some View {
+        Card {
+            Button {
+                expanded.toggle()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: symbol)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(accent)
+                        .frame(width: 24, height: 24)
+                        .background(accent.opacity(0.12), in: .rect(cornerRadius: 6))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(title).font(.callout.weight(.semibold)).foregroundStyle(Color.primary)
+                        if !expanded && !summary.isEmpty {
+                            Text(summary).font(.caption).foregroundStyle(Color.secondary).lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                    Pill(text: expanded ? "Hide" : "Show", color: expanded ? Color.secondary : accent, symbol: expanded ? "chevron.up" : "chevron.down")
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(expanded ? "Collapse \(title)" : "Expand \(title)")
+            .accessibilityLabel("\(title), \(expanded ? "expanded" : "collapsed")")
+            if expanded {
+                Divider().padding(.vertical, 2)
+                content()
+            }
+        }
+    }
+}
+
 extension BenchKind {
     var color: Color {
         switch self {

@@ -904,7 +904,23 @@ enum Endings {
         return max(0, best)
     }
 
-    /// Read-only highlights of v3.9 run milestones (culture mastery, synergies, indie contests, paper sprints, run insights).
+    /// 4.2: Roman numeral and title for post-2034 endless epoch tiers (`s.frontier.epochTier`).
+    static func epochInfo(_ tier: Int) -> (roman: String, name: String)? {
+        switch tier {
+        case 1: ("I", "Autonomous Science")
+        case 2: ("II", "Orbital & Photonic")
+        case 3: ("III", "Planetary Intelligence")
+        case 4...: ("IV", "Kardashev Horizon")
+        default: nil
+        }
+    }
+
+    /// Elapsed simulated years from company founding to ending date (or today if still running).
+    static func yearsSimulated(_ s: GameState) -> Double {
+        max(0, Double(GameCalendar.daysBetween(s.startDate, s.endings.endedOn ?? s.date)) / 365.25)
+    }
+
+    /// Read-only highlights of v3.9–v4.2 run milestones (culture mastery, synergies, indie contests, paper sprints, run insights, epoch & years simulated).
     static func highlights(_ s: GameState) -> [String] {
         var parts: [String] = []
         let mastered = CultureCatalog.masteredBranches(s.perks)
@@ -926,6 +942,11 @@ enum Endings {
         if s.researchRunsRewarded > 0 {
             parts.append("turned \(s.researchRunsRewarded) training run\(s.researchRunsRewarded == 1 ? "" : "s") into fresh research insights")
         }
+        if let epoch = epochInfo(s.frontier.epochTier) {
+            parts.append("reached Epoch \(epoch.roman) — \(epoch.name)")
+        }
+        let yearsText = Fmt.trim(yearsSimulated(s), 1)
+        parts.append("simulated \(yearsText) \(yearsText == "1" ? "year" : "years")")
         return parts
     }
 
