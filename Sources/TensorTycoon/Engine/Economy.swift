@@ -197,20 +197,57 @@ enum Economy {
     }
 
     /// Sum of fleet weights over the catalogue (for normalising each chip's share). Cached per game day and
-    /// catalogue size: the hardware store asks for every chip's supply on every redraw.
-    nonisolated(unsafe) private static var totalsCache: (key: Int, cloud: Double, production: Double)?
+    /// catalogue signature: the hardware store asks for every chip's supply on every redraw.
+    private struct SupplyKey: Equatable {
+        var day: Int
+        var count: Int
+        var sig: UInt64
+    }
+
+    private final class SupplyTotalsCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entry: (key: SupplyKey, cloud: Double, production: Double)?
+
+        func get(_ key: SupplyKey) -> (cloud: Double, production: Double)? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let e = entry, e.key == key else { return nil }
+            return (e.cloud, e.production)
+        }
+
+        func set(_ key: SupplyKey, cloud: Double, production: Double) {
+            lock.lock()
+            defer { lock.unlock() }
+            entry = (key, cloud, production)
+        }
+    }
+
+    private static let totalsCache = SupplyTotalsCache()
+
+    private static func catalogSignature(_ catalog: [Accelerator]) -> UInt64 {
+        var h: UInt64 = 14_695_981_039_346_656_037
+        for b in catalog {
+            for byte in b.id.utf8 { h ^= UInt64(byte); h &*= 1_099_511_628_211 }
+            h ^= b.bf16.bitPattern; h &*= 1_099_511_628_211
+            h ^= UInt64((b.available.year * 12 + b.available.month) &* 4 + (b.rentable ? 2 : 0) + (b.purchasable ? 1 : 0)); h &*= 1_099_511_628_211
+            if let d = b.discontinued { h ^= UInt64(d.year * 12 + d.month); h &*= 1_099_511_628_211 }
+        }
+        return h
+    }
 
     static func supplyTotals(_ y: Double) -> (cloud: Double, production: Double) {
-        let key = Int(y * 365.25) &* 1_000 &+ HardwareCatalog.all.count
-        if let c = totalsCache, c.key == key { return (c.cloud, c.production) }
+        let catalog = HardwareCatalog.all
+        let day = y.isFinite ? Int(max(-1e7, min(1e7, y * 365.25))) : 0
+        let key = SupplyKey(day: day, count: catalog.count, sig: catalogSignature(catalog))
+        if let c = totalsCache.get(key) { return c }
         var cloud = 0.0, production = 0.0
-        for b in HardwareCatalog.all {
+        for b in catalog {
             let w = fleetWeight(b)
             guard w > 0 else { continue }
             if b.rentable { cloud += w * fleetLife(b, y) }
             if b.purchasable { production += w * productionLife(b, y) }
         }
-        totalsCache = (key, cloud, production)
+        totalsCache.set(key, cloud: cloud, production: production)
         return (cloud, production)
     }
 
@@ -251,7 +288,8 @@ enum Economy {
         let recent = s.orders.filter { $0.accelID == a.id && $0.ordered > cutoff }.reduce(0) { $0 + $1.count }
             + s.orderLog.filter { $0.accelID == a.id && $0.ordered > cutoff }.reduce(0) { $0 + $1.count }
         let cap = quarterlyProduction(a, s) * allocationShare(a, s) * Nations.exportCapFactor(s)   // 3.4 overhaul: the 2025 diffusion rule's Tier 2
-        return max(max(64, a.minOrder * 2), Int(cap) - recent)
+        let safeCap = cap.isFinite ? Int(max(0, min(Double(Int.max / 2), cap))) : Int.max / 2
+        return max(max(64, a.minOrder * 2), safeCap - recent)
     }
 
     /// Max chips of this type you can rent in total: a quarter of the world's cloud supply (more with partners
@@ -271,7 +309,7 @@ enum Economy {
 
     /// Chips two months of rent your cash, credits and revenue can cover.
     static func rentalCreditCap(_ a: Accelerator, _ s: GameState) -> Double {
-        let monthlyPerChip = (rent(a, s) ?? 1) * 24 * 30.4
+        let monthlyPerChip = (rentQuote(a, s) ?? 1) * 24 * 30.4
         // Garage and Startup labs get a 25% Startup Cloud Partner buffer on cloud credits for credit checks only.
         let credits = max(0, s.cloudCredits) * (s.progression.stage <= CompanyStage.startup.rawValue ? 1.25 : 1.0) + max(0, s.frontier.spotBurstCredits)
         return (max(0, s.cash) + credits + 2 * (s.history.last?.revenue ?? 0)) / max(1, 2 * monthlyPerChip)
@@ -472,17 +510,20 @@ enum Economy {
     static func chipDailyCost(_ a: Accelerator, count: Int, state s: GameState) -> Double {
         let unit = (price(a, s) ?? (a.price ?? 0)) + Semis.siliconCost(a.id, s)   // 3.9: your own chips amortise their silicon too
         let amort = unit / (4 * 365)
-        let site = s.sites.first { $0.kind != .garage } ?? s.sites.first
+        let readySites = Set(s.sites.lazy.filter { $0.isReady(s.date) }.map(\.id))
+        let site = s.sites.first { $0.isReady(s.date) && $0.kind != .garage }
+            ?? s.sites.first { $0.isReady(s.date) }
+            ?? s.sites.first
         let power = chipKW(a) * (site?.pue ?? 1.4) * 24 * (site?.powerPrice ?? 0.1) * EpochEngine.powerEfficiency(s)
         let rentals = s.rentals.filter { $0.accelID == a.id }
         let rented = rentals.reduce(0) { $0 + $1.count }
         if rented > 0 {
             let rentDay = rentals.reduce(0.0) { $0 + $1.hourly * 24 * Double($1.count) } / Double(rented)
-            let owned = s.owned.filter { $0.accelID == a.id }.reduce(0) { $0 + $1.count }
+            let owned = s.owned.filter { $0.accelID == a.id && readySites.contains($0.siteID) }.reduce(0) { $0 + $1.count }
             let share = Double(rented) / Double(rented + owned)
             return (share * rentDay + (1 - share) * (amort + power)) * Double(count)
         }
-        if a.purchasable || s.owned.contains(where: { $0.accelID == a.id }) {
+        if a.purchasable || s.owned.contains(where: { $0.accelID == a.id && readySites.contains($0.siteID) }) {
             return (amort + power) * Double(count)
         }
         return (rent(a, s) ?? 0) * 24 * Double(count)
@@ -648,14 +689,14 @@ enum Economy {
         // their own multiples (`Corporate.divisionValue`), never at the lab's.
         let rr = max(0, runRate(s) - 0.6 * hardwareRunRate(s) - Corporate.feeRunRate(s) - groupRunRate(s))
         var growth = 0.0
-        if s.history.count >= 7 {
-            let now = s.history.last!.recurringRevenue
+        if s.history.count >= 7, let last = s.history.last {
+            let now = last.recurringRevenue
             let then = s.history[s.history.count - 7].recurringRevenue
-            if then > 0 { growth = clamp(pow(now / then, 2) - 1, 0, 4) }
+            if then > 0 && now > 0 { growth = clamp(pow(now / then, 2) - 1, 0, 4) }
         }
         let momentum = Launches.valuationFactor(s)   // 3.8: what investors make of your recent rank changes
         let revVal = rr * Macro.revenueMultiple(y) * (1 + growth * 0.25) * crisis * momentum
-        let best = s.models.map { $0.released ? $0.c : $0.c - 0.15 }.max() ?? -5
+        let best = s.models.filter { !$0.retired && !$0.preview }.map { $0.released ? $0.c : $0.c - 0.15 }.max() ?? -5
         let gap = best - Macro.frontier(y)
         let age = Double(GameCalendar.daysBetween(s.startDate, s.date)) / 365
         let maturity = clamp(0.3 + age * 0.3, 0.3, 1.0)
@@ -803,9 +844,11 @@ enum Economy {
     }
 
     static func monthlyPayment(principal: Double, annualRate: Double, months: Int) -> Double {
+        guard months > 0 else { return max(0, principal) }
         let r = annualRate / 100 / 12
         guard r > 0 else { return principal / Double(months) }
-        return principal * r / (1 - pow(1 + r, -Double(months)))
+        let denom = 1 - pow(1 + r, -Double(months))
+        return denom > 0 ? principal * r / denom : principal / Double(months)
     }
 
     static func roundName(amount: Double, index: Int) -> String {

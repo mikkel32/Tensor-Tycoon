@@ -277,7 +277,7 @@ enum HQ {
         let months = s.history.filter { $0.month.ym.year == year }
         let turnover = months.reduce(s.month.revenue) { $0 + $1.revenue }
         guard turnover > 54_000_000 else { return 0 }
-        let paid = months.reduce(max(0, tax)) { $0 + $1.taxes }
+        let paid = months.reduce(s.month.taxes + max(0, tax)) { $0 + $1.taxes }
         let due = max(0, 0.01 * turnover - paid)
         guard due > 0 else { return 0 }
         s.hq.minimumTax += due
@@ -652,6 +652,10 @@ enum HQ {
             Sim.news(&s, d.ref == "compute" ? "Compute grant awarded" : "Grant awarded", "\(d.title.replacingOccurrences(of: "Grant offer: ", with: "").replacingOccurrences(of: "Compute grant: ", with: "")): \(Fmt.money(d.amount)).",
                      .finance, good: true)
         case ("hq_partner", 0):
+            guard !s.researched.contains(d.ref) else {
+                Sim.news(&s, "Partnership called off", "You've already finished that research, so you kept your stake.", .company)
+                return
+            }
             guard s.cash >= d.amount, let r = ResearchCatalog.byID[d.ref] else {
                 Sim.news(&s, "Partnership fell through", "You couldn't fund your share.", .company, good: false)
                 return

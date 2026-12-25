@@ -406,15 +406,15 @@ extension PTPlay {
             let before = s.decisions.count
             Science.resolve(&s, Decision(kind: Science.decisionKind, title: "", body: "", image: nil, options: [], date: s.date, ref: ref), option: 1)
             let refused = s.science.discoveries[0].choice.isEmpty && s.decisions.count == before + 1
-            // Publishing: rival arms in mathematics reproduce it, and rival models gain the know-how.
+            // Publishing: when the conference submission window opens, rival arms in mathematics reproduce it and gain know-how.
             if let k = s.decisions.indices.last { s.decisions.remove(at: k) }
             _ = Science.apply(&s, discovery: disc.id, .publish)
-            let scheduled = s.science.reproductions.count
+            let queuedOrScheduled = s.science.toPublish.contains(disc.def) || !s.science.reproductions.isEmpty
             tick(&s, days: 400)
             let lab2 = ScienceCatalog.rivalLabs.first { $0.fields.contains(.mathematics) }!.lab
             let know = Science.rivalKnowHow(s, lab: lab2, at: s.year).reduce(0) { $0 + $1.1 }
-            check("science rules", stopped <= 0.5 && refused && scheduled > 0 && s.science.rivals.contains { $0.reproduced } && know > 0,
-                  "cancelled at validation → level \(Fmt.trim(stopped, 2)); moonshot that isn't running refused and re-asked: \(refused); published: \(scheduled) reproductions scheduled, done \(s.science.rivals.filter(\.reproduced).count), \(CompetitorCatalog.def(lab2).name) +\(Fmt.trim(know * 10, 2)) pts")
+            check("science rules", stopped <= 0.5 && refused && queuedOrScheduled && s.science.rivals.contains { $0.reproduced } && know > 0,
+                  "cancelled at validation → level \(Fmt.trim(stopped, 2)); moonshot that isn't running refused and re-asked: \(refused); published: queuedOrScheduled=\(queuedOrScheduled), done \(s.science.rivals.filter(\.reproduced).count), \(CompetitorCatalog.def(lab2).name) +\(Fmt.trim(know * 10, 2)) pts")
         }
         // 10. Royalties scale with licensees; energy discoveries reach renters; burning plasma opens fusion; lab notebooks.
         do {

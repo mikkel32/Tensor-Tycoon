@@ -30,8 +30,14 @@ enum Competitors {
 
     /// Combined effect of a lab's unique breakthroughs that exist by year `y`.
     static func boost(_ s: GameState, _ id: String, at y: Double) -> RivalBoost {
+        boost(s, id, at: y, sortedPublished: s.publishedTech.isEmpty ? [] : s.publishedTech.sorted(by: { $0.key < $1.key }))
+    }
+
+    /// Pre-sorted overload so loops over many competitors/models hoist `publishedTech.sorted(...)` once.
+    static func boost(_ s: GameState, _ id: String, at y: Double, sortedPublished: [(key: String, value: Date)]) -> RivalBoost {
         var out = RivalBoost()
-        for tech in s.rivalTech[id] ?? [] {
+        let rivalSet = s.rivalTech[id] ?? []
+        for tech in rivalSet {
             guard let item = ResearchCatalog.byID[tech], let r = item.rival, item.year <= y + 0.3 else { continue }
             out.c += r.c
             out.reasoning += r.reasoning
@@ -44,7 +50,7 @@ enum Competitors {
             out.price *= r.price
         }
         // Breakthroughs you published openly: everyone reproduces them, at about half the effect.
-        for (tech, when) in s.publishedTech.sorted(by: { $0.key < $1.key }) where !(s.rivalTech[id] ?? []).contains(tech) {   // 3.7: fixed order
+        for (tech, when) in sortedPublished where !rivalSet.contains(tech) {   // 3.7: fixed order
             guard let r = ResearchCatalog.byID[tech]?.rival, when.decimalYear + 0.5 <= y else { continue }
             out.c += r.c * 0.5
             out.reasoning += r.reasoning * 0.5
@@ -159,10 +165,11 @@ enum Competitors {
 
     /// The capability a lab's next model would have if it shipped on `date`, before release-day noise.
     /// Rival Watch forecasts from this; makeModel adds the noise.
-    static func plannedC(_ s: GameState, compIndex i: Int, date: Date) -> Double {
+    static func plannedC(_ s: GameState, compIndex i: Int, date: Date, precomputedBoost: RivalBoost? = nil, sortedPublished: [(key: String, value: Date)]? = nil) -> Double {
         let comp = s.competitors[i]
         let def = comp.def
         let y = date.decimalYear
+        let labBoost = precomputedBoost ?? (sortedPublished.map { boost(s, def.id, at: y, sortedPublished: $0) } ?? boost(s, def.id, at: y))
         // Rivals answer your lead. They size their next runs against the lead you've held for a training cycle
         // (about six months before this release), copy part of what they had seen a quarter before it by distilling
         // your API, and build on what you published as open weights by then. A fresh leap holds for a few months:
@@ -178,7 +185,7 @@ enum Competitors {
         let distillGuard = clamp(s.bonuses.distillGuard.isFinite ? s.bonuses.distillGuard : 0, -1, 1)
         let copied = 0.3 * max(0, seen - held) * (1 - 0.6 * distillGuard) * Launches.previewExposure(s, before: date)   // 3.8: research previews
         let race = max(k * held + copied, 0.7 * openLead)
-        var c = Macro.frontier(y) + def.offset(y) + s.difficulty.competitorBoost + race + boost(s, def.id, at: y).c
+        var c = Macro.frontier(y) + def.offset(y) + s.difficulty.competitorBoost + race + labBoost.c
         // Money buys compute: well-funded labs train bigger, starved ones fall behind.
         c += 0.2 * log10(max(0.3, funding))
         // Whatever you sold or licensed them — or they stole.
@@ -206,7 +213,7 @@ enum Competitors {
                 let pace = then.map { clamp((mine - $0) / 182, 0, 0.1) } ?? 0
                 let goal = mine + pace * 91 + 1 + 4 * RivalIntel.unit("\(def.id)|leapsize|\(comp.releaseCount)")
                 let set = Leaderboard.indexSet(s)
-                func score(_ x: Double) -> Double { RivalIntel.index(s, i, c: x, on: date, set: set) }
+                func score(_ x: Double) -> Double { RivalIntel.index(s, i, c: x, on: date, set: set, boost: labBoost) }
                 if score(c) < goal {
                     // The least capability that clears your best model's index by the goal (at most +1.5 over plan).
                     var lo = c, hi = c + 1.5

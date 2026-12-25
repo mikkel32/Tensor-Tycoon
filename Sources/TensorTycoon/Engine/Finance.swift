@@ -226,6 +226,8 @@ enum Monthly {
 
         // 3.8: depreciation of owned accelerators and datacenter shells (a cost with no cash), before tax
         Books.depreciate(&s)
+        // Automation Dividend Act levy runs before taxes so it is deductible in the month incurred.
+        Stakeholders.settleRobotTax(&s)
         // Taxes on the month's profit, after losses carried forward
         let pre = s.month.revenue + s.month.interestIncome + s.month.oneOffIncome + s.month.assetGains - s.month.opex
             - s.month.costDepreciation - s.month.costInterest

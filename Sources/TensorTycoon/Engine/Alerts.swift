@@ -310,7 +310,7 @@ enum Alerts {
         "fun_cfp": 0, "fun_keynote": 1,   // 3.5: fun systems
         "hq_grant": 0, "hq_partner": 1, "hq_contract": 1,   // 3.5: headquarters
         AdvancedProjects.secrecyKind: 0,   // 3.5: keep a classified discovery classified
-        "alien_errata": 0,   // 3.5: alien fab
+        "alien_errata": 2,   // 3.5: alien fab (ignore instead of unguarded patch fee)
         "data_auction": 2, "data_collection": 1, "data_lawsuit": 1,   // 3.6: data economy
         "corp_funding": 1, "corp_covenant": 2, "corp_downgrade": 2, "corp_audit": 0,   // 3.5: corporate
         Semis.bugKind: 0, Semis.shockKind: 0, Semis.orderKind: 2, Semis.rivalKind: 1,   // 3.5: semiconductors
@@ -376,6 +376,7 @@ enum Alerts {
         guard !s.standingAnswers.isEmpty else { return }
         let due = s.decisions.filter { s.standingAnswers[$0.kind] != nil }
         for d in due {
+            if d.kind == AdvancedProjects.secrecyKind, !AdvancedProjects.isFullSecrecyPrompt(d) { continue }
             guard let option = s.standingAnswers[d.kind], d.options.indices.contains(option),
                   Events.optionBlocker(d, option, s) == nil else { continue }   // 3.9: can't afford it today: leave it for you
             let label = d.options[option].label

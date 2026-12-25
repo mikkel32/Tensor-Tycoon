@@ -37,13 +37,15 @@ struct CorporateView: View {
         let s = store.game
         let m = Corporate.metrics(s)
         let effectiveNotch = s.corp.notch >= 0 ? s.corp.notch : m.notch
+        let spreadIdx = min(max(0, effectiveNotch), Corporate.spreads.count - 1)
+        let displayScore = Int(clamp(m.score, 0, 100))
         let live = s.corp.subs.filter(\.separate)
         Page(title: "Corporate",
              subtitle: "The company as a group: the monthly books, debt and its covenants, your credit rating, the cap table, taxes, and the subsidiaries you start, buy, sell down, list, spin off or fold back in.", screen: .corporate) {
             ScreenHint(.corporate)
             KPIRow {
                 StatTile(title: "Credit rating", value: Corporate.ratingName(s.corp.notch >= 0 ? s.corp.notch : (m.debt > 0 ? m.notch : -1)),
-                         detail: m.debt > 0 ? "Score \(Int(m.score)) · spread +\(Fmt.trim(Corporate.spreads[max(0, effectiveNotch)], 2)) pts" : "Rated once you borrow",
+                         detail: m.debt > 0 ? "Score \(displayScore) · spread +\(Fmt.trim(Corporate.spreads[spreadIdx], 2)) pts" : "Rated once you borrow",
                          symbol: "checkmark.seal.fill", tint: CorpStyle.rating(effectiveNotch))
                 StatTile(title: "Net debt", value: CorpStyle.signed(m.netDebt), detail: "Debt ÷ EBITDA \(CorpStyle.multiple(m.leverage)) · cover \(CorpStyle.multiple(m.coverage))",
                          symbol: "creditcard.fill", tint: m.netDebt > 0 ? .orange : .green)
@@ -55,7 +57,7 @@ struct CorporateView: View {
             SectionTabs(selection: $tab, options: CorporateTab.allCases)
             switch tab {
             case .statements: StatementsSection(state: s)
-            case .capital: CapitalSection(state: s)
+            case .capital: CapitalSection(state: s, metrics: m)
             case .subsidiaries: SubsidiariesSection(state: s)
             case .tax: TaxSection(state: s)
             }
@@ -244,7 +246,8 @@ private struct SubsidiaryHistoryChart: View, Equatable {
     let year: [SubMonth]
 
     static func == (a: SubsidiaryHistoryChart, b: SubsidiaryHistoryChart) -> Bool {
-        a.year.count == b.year.count && a.year.last?.month == b.year.last?.month && a.year.last?.revenue == b.year.last?.revenue
+        a.year.count == b.year.count
+            && zip(a.year, b.year).allSatisfy { $0.month == $1.month && $0.revenue == $1.revenue && $0.profit == $1.profit }
     }
 
     var body: some View {
@@ -260,7 +263,8 @@ private struct MonthlyTaxChart: View, Equatable {
     let year: [MonthRecord]
 
     static func == (a: MonthlyTaxChart, b: MonthlyTaxChart) -> Bool {
-        a.year.count == b.year.count && a.year.last?.month == b.year.last?.month && a.year.last?.taxes == b.year.last?.taxes
+        a.year.count == b.year.count
+            && zip(a.year, b.year).allSatisfy { $0.month == $1.month && $0.taxes == $1.taxes }
     }
 
     var body: some View {
@@ -274,15 +278,16 @@ private struct MonthlyTaxChart: View, Equatable {
 
 private struct CapitalSection: View {
     let state: GameState
+    let metrics: Corporate.Metrics
 
     var body: some View {
         let s = state
         VStack(alignment: .leading, spacing: 16) {
             CardGrid(minWidth: 340, maxColumns: 2) {
-                RatingCard(state: s)
+                RatingCard(state: s, metrics: metrics)
                 CapTableCard(state: s)
             }
-            CorpDebtCard(state: s)
+            CorpDebtCard(state: s, metrics: metrics)
             PayoutsCard(state: s)
         }
     }
@@ -290,11 +295,14 @@ private struct CapitalSection: View {
 
 private struct RatingCard: View {
     let state: GameState
+    let metrics: Corporate.Metrics
 
     var body: some View {
         let s = state
-        let m = Corporate.metrics(s)
+        let m = metrics
         let notch = s.corp.notch >= 0 ? s.corp.notch : m.notch
+        let spreadIdx = min(max(0, notch), Corporate.spreads.count - 1)
+        let displayScore = Int(clamp(m.score, 0, 100))
         Card {
             CardHeader("Credit rating", symbol: "checkmark.seal.fill", subtitle: "Moves with leverage, interest cover, size, liquidity and — while you lose money — runway. The same score sets your credit score on the Finance page, so both always read the same letter. It prices new debt, and term loans re-price with it.")
             let rated = s.corp.notch >= 0 || m.debt > 0
@@ -304,12 +312,12 @@ private struct RatingCard: View {
                     .foregroundStyle(CorpStyle.rating(rated ? notch : -1))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(rated ? (Corporate.investmentGrade(notch) ? "Investment grade" : "Speculative grade") : "Not yet rated").font(.callout.weight(.semibold))
-                    Text(rated ? "Score \(Int(m.score))/100 · spread over the policy rate +\(Fmt.trim(Corporate.spreads[max(0, notch)], 2)) pts" : "Score \(Int(m.score))/100 · rated once you borrow").font(.caption).foregroundStyle(.secondary)
+                    Text(rated ? "Score \(displayScore)/100 · spread over the policy rate +\(Fmt.trim(Corporate.spreads[spreadIdx], 2)) pts" : "Score \(displayScore)/100 · rated once you borrow").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Meter(value: m.score / 100, tint: CorpStyle.rating(rated ? notch : -1))
+            Meter(value: clamp(m.score / 100, 0, 1), tint: CorpStyle.rating(rated ? notch : -1))
                 .accessibilityLabel("Credit rating score")
-                .accessibilityValue("\(Int(m.score)) out of 100")
+                .accessibilityValue("\(displayScore) out of 100")
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 4) {
                 GridRow { Text("Debt").foregroundStyle(.secondary); Text(Fmt.money(m.debt)).monospacedDigit() }
                 GridRow { Text("EBITDA (annualised)").foregroundStyle(.secondary); Text(CorpStyle.signed(m.ebitda)).monospacedDigit() }
@@ -333,11 +341,14 @@ private struct CapTableCard: View {
         let noteShares = notes.reduce(0) { $0 + $1.balance / $1.conversionPrice }
         let total = s.totalShares
         let diluted = total + noteShares
-        var rows: [(String, Double)] = [("You (\(s.founderName))", s.founderShares), ("Employee pool", s.employeePoolShares)]
+        var rows: [(id: String, name: String, shares: Double)] = [
+            ("founder", "You (\(s.founderName))", s.founderShares),
+            ("pool", "Employee pool", s.employeePoolShares),
+        ]
         var holders: [String: Double] = [:]
         for h in s.holdings { holders[h.name, default: 0] += h.shares }
-        rows += holders.sorted { $0.value > $1.value }.map { ($0.key, $0.value) }
-        if s.publicShares > 0 { rows.append(("Public float", s.publicShares)) }
+        rows += holders.sorted { $0.value > $1.value }.map { ("holder:\($0.key)", $0.key, $0.value) }
+        if s.publicShares > 0 { rows.append(("public", "Public float", s.publicShares)) }
         return Card {
             CardHeader("Cap table", symbol: "chart.pie.fill", subtitle: "\(Fmt.count(total)) shares\(noteShares > 0 ? " · \(Fmt.count(diluted)) fully diluted" : "") · \(Fmt.price(Corporate.pricePerShare(s))) a share")
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
@@ -347,12 +358,12 @@ private struct CapTableCard: View {
                     Text("Owns").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     Text("Fully diluted").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 }
-                ForEach(rows.prefix(12), id: \.0) { r in
+                ForEach(rows.prefix(12), id: \.id) { r in
                     GridRow {
-                        Text(r.0).lineLimit(1)
-                        Text(Fmt.count(r.1)).monospacedDigit()
-                        Text(Fmt.pct(r.1 / max(1, total))).monospacedDigit()
-                        Text(Fmt.pct(r.1 / max(1, diluted))).monospacedDigit().foregroundStyle(.secondary)
+                        Text(r.name).lineLimit(1)
+                        Text(Fmt.count(r.shares)).monospacedDigit()
+                        Text(Fmt.pct(r.shares / max(1, total))).monospacedDigit()
+                        Text(Fmt.pct(r.shares / max(1, diluted))).monospacedDigit().foregroundStyle(.secondary)
                     }
                 }
                 if noteShares > 0 {
@@ -372,6 +383,7 @@ private struct CapTableCard: View {
 private struct CorpDebtCard: View {
     @Environment(GameStore.self) private var store
     let state: GameState
+    let metrics: Corporate.Metrics
     @State private var amounts: [CorpDebtKind: Double] = [:]
 
     /// Balance, coupon and term, plus what kind of debt it is: conversion price, the rating it's priced at, breaches so far.
@@ -385,9 +397,9 @@ private struct CorpDebtCard: View {
 
     var body: some View {
         let s = state
-        let m = Corporate.metrics(s)
+        let m = metrics
         let sharePrice = Corporate.pricePerShare(s)
-        let quotes = Corporate.quotes(s)
+        let quotes = Corporate.quotes(s, metrics: m)
         let hasLeverageCovenant = s.corp.debts.contains(where: { $0.maxLeverage > 0 })
         Card {
             CardHeader("Corporate debt", symbol: "building.columns.fill",
@@ -396,7 +408,7 @@ private struct CorpDebtCard: View {
                 EmptyStateView(symbol: "building.columns", title: "No corporate debt", message: "No term loans, convertible notes or green bonds outstanding.", compact: true)
                 Divider()
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(s.corp.debts) { d in
                         let why = Corporate.breaches(d, s, m)
                         let payoff = d.balance * (d.kind == .greenBond ? 1.02 : 1)
@@ -430,9 +442,10 @@ private struct CorpDebtCard: View {
                 Divider()
             }
             Text("Borrow").font(.caption.weight(.semibold))
-            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
                 ForEach(quotes, id: \.kind) { q in
-                    let amount = min(amounts[q.kind] ?? q.max / 2, q.max)
+                    let lo = min(q.max * 0.5, 1e6)
+                    let amount = q.max > lo ? min(max(lo, amounts[q.kind] ?? q.max / 2), q.max) : max(0, q.max)
                     HStack(alignment: .center, spacing: 12) {
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 6) {
@@ -451,9 +464,16 @@ private struct CorpDebtCard: View {
                         }
                         .frame(width: 380, alignment: .leading)
                         if q.available && q.max > 0 {
-                            Slider(value: Binding(get: { amount }, set: { amounts[q.kind] = $0 }), in: min(q.max, 1e6)...q.max)
-                                .accessibilityLabel("\(q.kind.title) amount")
-                                .accessibilityValue(Fmt.money(amount))
+                            if q.max > lo {
+                                Slider(value: Binding(get: { amount }, set: { amounts[q.kind] = $0 }), in: lo...q.max)
+                                    .accessibilityLabel("\(q.kind.title) amount")
+                                    .accessibilityValue(Fmt.money(amount))
+                            } else {
+                                Slider(value: .constant(q.max), in: 0...max(1, q.max))
+                                    .disabled(true)
+                                    .accessibilityLabel("\(q.kind.title) amount")
+                                    .accessibilityValue(Fmt.money(amount))
+                            }
                             Text(Fmt.money(amount)).font(.callout.monospacedDigit()).frame(width: 80)
                             Text("\(Fmt.trim(q.rate, 2))% · \(Fmt.plural(q.term / 12, "yr"))").font(.caption).foregroundStyle(.secondary).frame(width: 90)
                             Button("Borrow") {
@@ -476,7 +496,7 @@ private struct CorpDebtCard: View {
 private struct PayoutsCard: View {
     @Environment(GameStore.self) private var store
     let state: GameState
-    @State private var dividend = 0.0
+    @State private var dividend: Double? = nil
     @State private var buyback = 0.0
     @State private var tender = 0.1
 
@@ -490,31 +510,61 @@ private struct PayoutsCard: View {
                 let profit = max(0, s.history.suffix(3).reduce(0) { $0 + $1.profit })
                 let maxDividend = max(1e6, s.cash * 0.05)
                 HStack {
-                    let q = min(dividend == 0 ? s.corp.dividendQuarterly : dividend, maxDividend)
+                    let q = min(dividend ?? s.corp.dividendQuarterly, maxDividend)
                     Text("Quarterly dividend")
                     Slider(value: Binding(get: { q }, set: { dividend = $0 }), in: 0...maxDividend)
                         .accessibilityLabel("Quarterly dividend amount")
                         .accessibilityValue(Fmt.money(q))
                     Text("\(Fmt.money(q)) · \(Fmt.price(q / max(1, s.totalShares)))/share").font(.callout.monospacedDigit()).frame(width: 190)
-                    Button(s.corp.dividendQuarterly > 0 ? "Change" : "Declare") { store.act("Dividend set") { $0.setDividend(quarterly: q) } }
-                    if s.corp.dividendQuarterly > 0 { Button("Cancel") { store.act("Dividend cancelled") { $0.setDividend(quarterly: 0) } } }
+                    Button(s.corp.dividendQuarterly > 0 ? "Change" : "Declare") {
+                        store.act("Dividend set") { $0.setDividend(quarterly: q) }
+                        dividend = nil
+                    }
+                    if s.corp.dividendQuarterly > 0 {
+                        Button("Cancel") {
+                            store.act("Dividend cancelled") { $0.setDividend(quarterly: 0) }
+                            dividend = nil
+                        }
+                    }
                 }
                 Text("Now \(Fmt.money(s.corp.dividendQuarterly)) a quarter · last quarter's profit \(CorpStyle.signed(profit)) · paid so far \(Fmt.money(s.corp.dividendsPaid)). Skipped (and the stock punished) if cash falls below twice the payout.")
                     .font(.caption).foregroundStyle(.secondary)
                 Divider()
-                let room = s.buybackRoom * s.sharePrice * 1.02
+                let room = s.sharePrice > 0 ? s.buybackRoom * s.sharePrice * 1.02 : 0
                 if let why = s.buybackBlocker {
                     Label(why, systemImage: "clock").font(.callout).foregroundStyle(.secondary)
                 } else {
-                    let top = max(1e6, min(room, s.cash * 0.8))
-                    let a = min(buyback == 0 ? top / 4 : buyback, top)
-                    HStack {
-                        Text("Buy back")
-                        Slider(value: Binding(get: { a }, set: { buyback = $0 }), in: min(top, 1e6)...top)
-                            .accessibilityLabel("Share buyback amount")
-                            .accessibilityValue(Fmt.money(a))
-                        Text("\(Fmt.money(a)) ≈ \(Fmt.count(a / (s.sharePrice * 1.02))) shares").font(.callout.monospacedDigit()).frame(width: 190)
-                        Button("Buy back") { store.act("Shares bought back") { $0.buyback(amount: a) } }
+                    let cap = min(room, max(0, s.cash * 0.8))
+                    let minSpend = max(1e5, s.sharePrice * s.totalShares * 0.001)
+                    if s.sharePrice <= 0 || cap < 1e6 {
+                        let a = max(0, cap)
+                        HStack {
+                            Text("Buy back")
+                            Text(s.sharePrice <= 0 ? "Needs a positive share price." : "Available cash/room (\(Fmt.money(cap))) is below the $1M slider minimum.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Buy back") { store.act("Shares bought back") { $0.buyback(amount: a) } }
+                                .disabled(s.cash <= 0 || s.sharePrice <= 0 || a <= 0 || a > s.cash || a + 1 < minSpend)
+                        }
+                    } else {
+                        let top = cap
+                        let a = min(max(1e6, buyback == 0 ? top / 4 : buyback), top)
+                        HStack {
+                            Text("Buy back")
+                            if top > 1e6 {
+                                Slider(value: Binding(get: { a }, set: { buyback = $0 }), in: 1e6...top)
+                                    .accessibilityLabel("Share buyback amount")
+                                    .accessibilityValue(Fmt.money(a))
+                            } else {
+                                Slider(value: .constant(1e6), in: 0...1e6)
+                                    .disabled(true)
+                                    .accessibilityLabel("Share buyback amount")
+                                    .accessibilityValue(Fmt.money(a))
+                            }
+                            Text("\(Fmt.money(a)) ≈ \(s.sharePrice > 0 ? Fmt.count(a / (s.sharePrice * 1.02)) : "0") shares").font(.callout.monospacedDigit()).frame(width: 190)
+                            Button("Buy back") { store.act("Shares bought back") { $0.buyback(amount: a) } }
+                                .disabled(s.cash <= 0 || s.sharePrice <= 0 || a > s.cash || a + 1 < minSpend)
+                        }
                     }
                     Text("At a 2% premium to \(Fmt.price(s.sharePrice)); at most 10% of the shares a year and one buyback a month. Spent so far \(Fmt.money(s.corp.buybacksSpent)).")
                         .font(.caption).foregroundStyle(.secondary)
@@ -571,7 +621,7 @@ private struct SubsidiariesSection: View {
                     }
                     Spacer()
                 }
-                LazyVStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 16) {
                     ForEach(live) { sub in SubsidiaryCard(state: s, sub: sub) }
                 }
             }
@@ -582,7 +632,7 @@ private struct SubsidiariesSection: View {
             if !gone.isEmpty {
                 Card {
                     CardHeader("Former subsidiaries", symbol: "archivebox.fill")
-                    LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    VStack(alignment: .leading, spacing: Theme.Space.m) {
                         ForEach(gone) { sub in
                             HStack {
                                 Text(sub.name).font(.callout)
@@ -676,7 +726,7 @@ private struct SubsidiaryCard: View {
                         .accessibilityValue(Fmt.money(amount))
                     Button("Put in \(Fmt.money(amount))") { store.act("Funds sent") { $0.injectSubsidiary(sub.id, amount: amount) } }
                         .disabled(amount > s.cash)
-                        .help(amount > s.cash ? "You have \(Fmt.money(s.cash))." : "Your cash into its cash\(sub.holders.isEmpty ? "" : ", priced at its current value: your stake rises").")
+                        .help(amount > s.cash ? "You have \(Fmt.money(max(0, s.cash)))." : "Your cash into its cash\(sub.holders.isEmpty ? "" : ", priced at its current value: your stake rises").")
                     Spacer()
                 }
                 HStack(spacing: 10) {
@@ -769,7 +819,7 @@ private struct StartSubsidiaryCard: View {
         let home = Corporate.homeID(s)
         let place = kind == .regional ? (country.isEmpty || country == home ? (Corporate.jurisdictions.first { $0.id != home }?.id ?? "uk") : country) : (country.isEmpty ? home : country)
         let minSeed = Corporate.minSeed(kind, s, country: place)
-        let seed = (minSeed * seedMultiple / 100_000).rounded() * 100_000
+        let seed = max(minSeed, (minSeed * seedMultiple / 100_000).rounded(.up) * 100_000)
         let slots = Progression.subsidiarySlots(s)
         let usedSlots = s.corp.subs.filter(\.separate).count
         let why = s.subsidiaryBlocker(kind, country: place)
@@ -799,7 +849,7 @@ private struct StartSubsidiaryCard: View {
             Text("At least \(Fmt.money(minSeed)): 18 months of a \(kind.baseTeam)-person team plus set-up. Margin before people \(Fmt.pct(kind.grossMargin, decimals: 0)), valued at about \(Fmt.trim(kind.multiple, 1))× revenue when it grows 80% a year at break-even — faster growth and fatter margins raise that, losses lower it.")
                 .font(.caption).foregroundStyle(.secondary)
             if let why { Label(why, systemImage: "info.circle").font(.caption).foregroundStyle(.orange) }
-            else if seed > s.cash { Label("The seed is \(Fmt.money(seed)); you have \(Fmt.money(s.cash)).", systemImage: "info.circle").font(.caption).foregroundStyle(.orange) }   // 3.9
+            else if seed > s.cash { Label("The seed is \(Fmt.money(seed)); you have \(Fmt.money(max(0, s.cash))).", systemImage: "info.circle").font(.caption).foregroundStyle(.orange) }   // 3.9
             Button("Start it") { store.act("Subsidiary started") { $0.startSubsidiary(kind, country: place, seed: seed) } }
                 .buttonStyle(.borderedProminent)
                 .disabled(why != nil || seed > s.cash)
@@ -825,7 +875,7 @@ private struct TargetsCard: View {
                                message: slots == 0 ? "Acquisitions unlock at Scale-up. New M&A targets appear each quarter." : "Nothing is on the market this quarter. A fresh list appears next quarter.",
                                compact: true)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(targets) { t in
                         let j = Corporate.jurisdiction(t.country)
                         HStack(alignment: .center, spacing: 10) {
@@ -837,12 +887,12 @@ private struct TargetsCard: View {
                                         Pill("Frontier Lab", tone: .warning)
                                     }
                                 }
-                                Text("\(j.flag) \(j.name) · \(Fmt.money(t.revenue))/mo revenue (+\(Fmt.pct(t.revenue / max(1, t.prevRevenue) - 1, decimals: 0)) in 3 months) · \(Fmt.plural(t.headcount, "person", "people")) · CEO \(t.ceo) (\(Int(t.ceoSkill)))")
+                                Text("\(j.flag) \(j.name) · \(Fmt.money(t.revenue))/mo revenue (\(Fmt.signedPct(t.revenue / max(1, t.prevRevenue) - 1, decimals: 0)) in 3 months) · \(Fmt.plural(t.headcount, "person", "people")) · CEO \(t.ceo) (\(Int(t.ceoSkill)))")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
                             // 3.9: say why it's greyed out.
-                            let why = s.subsidiaryBlocker(t.kind, country: t.country) ?? (t.price > s.cash ? "It costs \(Fmt.money(t.price)); you have \(Fmt.money(s.cash))." : nil)
+                            let why = s.subsidiaryBlocker(t.kind, country: t.country) ?? (t.price > s.cash ? "It costs \(Fmt.money(t.price)); you have \(Fmt.money(max(0, s.cash)))." : nil)
                             Button("Buy for \(Fmt.money(t.price))") { store.act("Acquired") { $0.acquireSubsidiary(t.id) } }
                                 .disabled(why != nil)
                                 .help(why ?? "It becomes your subsidiary, CEO and team included.")

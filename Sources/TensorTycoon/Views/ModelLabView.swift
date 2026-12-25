@@ -1975,19 +1975,32 @@ struct ForecastPanel: View {
 
                 Card {
                     CardHeader("Compute budget", symbol: "bolt.fill")
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 14) {
-                        BigNumber(label: "Training compute", value: Fmt.flops(est.flops + est.postFlops), unit: "FLOPs")
-                        BigNumber(label: "Wall-clock time", value: est.finishes ? Fmt.days(days) : "Never", unit: est.incidentDays >= 0.5 ? "incl. ~\(Fmt.days(est.incidentDays)) for incidents" : "",
-                                  tint: est.finishes ? .primary : .red)
-                        BigNumber(label: "Estimated cost", value: est.finishes ? Fmt.money(est.totalCost) : "—", unit: "", tint: est.totalCost > s.cash ? .red : .primary)
-                        BigNumber(label: "Cluster throughput", value: Fmt.tflops(clusterTF(est)), unit: "effective")
-                        BigNumber(label: "Serving cost", value: Economy.servingCostPerM(design: design, s).map { Fmt.price($0) } ?? "—",
-                                  unit: "per 1M tokens at full load (going rate \(Fmt.price(Macro.frontierPrice(s.year))) at the frontier)")
-                        BigNumber(label: "MFU · goodput", value: "\(Fmt.pct(est.mfu, decimals: 0)) · \(Fmt.pct(est.goodput, decimals: 0))", unit: "",
-                                  tint: est.goodput < Training.goodputFloor ? .red : (est.goodput < Training.goodputTarget ? .orange : .primary))
-                        BigNumber(label: "Hardware failures", value: est.finishes ? Fmt.trim(Double(design.allChips) * Training.failuresPerChipDay * days, 0)
-                                                                                  : Fmt.trim(Double(design.allChips) * Training.failuresPerChipDay, 0),
-                                  unit: est.finishes ? "expected (Llama 3 rates)" : "per day (Llama 3 rates)")
+                    Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 14) {
+                        GridRow {
+                            BigNumber(label: "Training compute", value: Fmt.flops(est.flops + est.postFlops), unit: "FLOPs")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            BigNumber(label: "Wall-clock time", value: est.finishes ? Fmt.days(days) : "Never", unit: est.incidentDays >= 0.5 ? "incl. ~\(Fmt.days(est.incidentDays)) for incidents" : "",
+                                      tint: est.finishes ? .primary : .red)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            BigNumber(label: "Estimated cost", value: est.finishes ? Fmt.money(est.totalCost) : "—", unit: "", tint: est.totalCost > s.cash ? .red : .primary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        GridRow {
+                            BigNumber(label: "Cluster throughput", value: Fmt.tflops(clusterTF(est)), unit: "effective")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            BigNumber(label: "Serving cost", value: Economy.servingCostPerM(design: design, s).map { Fmt.price($0) } ?? "—",
+                                      unit: "per 1M tokens at full load (going rate \(Fmt.price(Macro.frontierPrice(s.year))) at the frontier)")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            BigNumber(label: "MFU · goodput", value: "\(Fmt.pct(est.mfu, decimals: 0)) · \(Fmt.pct(est.goodput, decimals: 0))", unit: "",
+                                      tint: est.goodput < Training.goodputFloor ? .red : (est.goodput < Training.goodputTarget ? .orange : .primary))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        GridRow {
+                            BigNumber(label: "Hardware failures", value: est.finishes ? Fmt.trim(Double(design.allChips) * Training.failuresPerChipDay * days, 0)
+                                                                                      : Fmt.trim(Double(design.allChips) * Training.failuresPerChipDay, 0),
+                                      unit: est.finishes ? "expected (Llama 3 rates)" : "per day (Llama 3 rates)")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                     HStack(spacing: 8) {
                         Image(systemName: est.memory.ok ? "checkmark.seal.fill" : "xmark.octagon.fill")

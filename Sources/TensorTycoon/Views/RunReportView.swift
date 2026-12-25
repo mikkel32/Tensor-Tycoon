@@ -53,7 +53,7 @@ struct RunReportSheet: View {
             VStack(spacing: 0) {
                 header(run, accel: accel, days: days, index: index, rank: rank)
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
                         if rank == 1 { numberOneBanner(index: index, top: top) }
                         Label(verdict.text, systemImage: verdict.symbol)
                             .font(.title3.weight(.semibold))
@@ -109,7 +109,7 @@ struct RunReportSheet: View {
                         }
                         if !run.events.isEmpty {
                             DisclosureGroup("Ops notes (\(run.events.count))") {
-                                LazyVStack(alignment: .leading, spacing: 3) {
+                                VStack(alignment: .leading, spacing: 3) {
                                     ForEach(Array(run.events.prefix(20).enumerated()), id: \.offset) { _, e in
                                         Text(e).font(.caption.monospaced()).foregroundStyle(.secondary)
                                     }
@@ -120,6 +120,8 @@ struct RunReportSheet: View {
                     }
                     .padding(20)
                 }
+                .scrollContentBackground(.visible)
+                .background(Color(nsColor: .windowBackgroundColor))
                 Divider()
                 footer(model, run, s, d)
             }

@@ -40,6 +40,8 @@ struct RunReviewSheet: View {
                     }
                     .padding(18)
                 }
+                .scrollContentBackground(.visible)
+                .background(Color(nsColor: .windowBackgroundColor))
                 Divider()
                 footer(r)
             } else {

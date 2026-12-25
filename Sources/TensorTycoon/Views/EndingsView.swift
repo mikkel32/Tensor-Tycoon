@@ -13,15 +13,17 @@ struct EpilogueSheet: View {
     @Environment(GameStore.self) private var store
     @State private var unlocked: [LegacyPerk] = []
     @State private var recorded = false
+    @State private var vault = LegacyVault()
 
     var body: some View {
         // The sheet can re-render while it dismisses after the game is closed.
         if let s = store.state {
             VStack(spacing: 0) {
                 ScrollView {
-                    EpilogueContent(state: s, final: true, unlocked: unlocked)
+                    EpilogueContent(state: s, final: true, unlocked: unlocked, vault: vault)
                         .padding(.bottom, 12)
                 }
+                .background(Color(nsColor: .windowBackgroundColor))
                 Divider()
                 HStack {
                     Text("Your save keeps this epilogue; reopen it from the main menu any time.")
@@ -47,6 +49,7 @@ struct EpilogueSheet: View {
                 guard !recorded else { return }
                 recorded = true
                 unlocked = LegacyVault.record(s)
+                vault = LegacyVault.load()
             }
         }
     }
@@ -57,12 +60,29 @@ struct EpilogueContent: View {
     let state: GameState
     var final = true
     var unlocked: [LegacyPerk] = []
+    var precomputedEnding: EndingKind? = nil
+    var precomputedScore: Endings.Score? = nil
+    var precomputedTimeline: [Endings.Moment]? = nil
+    var vault: LegacyVault? = nil
     @State private var tab: Tab
 
-    init(state: GameState, final: Bool = true, unlocked: [LegacyPerk] = [], tab: Tab = .story) {
+    init(
+        state: GameState,
+        final: Bool = true,
+        unlocked: [LegacyPerk] = [],
+        tab: Tab = .story,
+        retirement: EndingKind? = nil,
+        score: Endings.Score? = nil,
+        timeline: [Endings.Moment]? = nil,
+        vault: LegacyVault? = nil
+    ) {
         self.state = state
         self.final = final
         self.unlocked = unlocked
+        self.precomputedEnding = retirement
+        self.precomputedScore = score
+        self.precomputedTimeline = timeline
+        self.vault = vault
         _tab = State(initialValue: tab)
     }
 
@@ -73,15 +93,15 @@ struct EpilogueContent: View {
 
     var body: some View {
         let s = state
-        let k = final ? Endings.classify(s) : Endings.retirement(s)
-        let score = Endings.score(s, final ? k : nil)
+        let k = final ? (precomputedEnding ?? Endings.classify(s)) : (precomputedEnding ?? Endings.retirement(s))
+        let score = precomputedScore ?? Endings.score(s, final ? k : nil)
         let grade = Endings.grade(score.total)
         VStack(alignment: .leading, spacing: 16) {
             if final { hero(s, k, score, grade) }
             SectionTabs(selection: $tab, options: Tab.allCases)
             switch tab {
             case .story: story(s, k)
-            case .timeline: EpilogueTimeline(moments: Endings.timeline(s), limit: final ? nil : 60)
+            case .timeline: EpilogueTimeline(moments: precomputedTimeline ?? Endings.timeline(s), limit: final ? nil : 60)
             case .numbers: numbers(s)
             case .score: scoreCard(score, grade, final: final)
             }
@@ -147,7 +167,7 @@ struct EpilogueContent: View {
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Run highlights").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 8)], alignment: .leading, spacing: 8) {
+                    EqualColumns(minWidth: 250, spacing: 8) {
                         ForEach(Array(highlights.enumerated()), id: \.offset) { _, item in
                             let meta = Self.highlightMeta(item)
                             VStack(alignment: .leading, spacing: 4) {
@@ -180,7 +200,7 @@ struct EpilogueContent: View {
                     }
                 }
             }
-            LegacyUnlockCard(ending: k, unlocked: unlocked)
+            LegacyUnlockCard(ending: k, unlocked: unlocked, vault: vault)
         }
     }
 
@@ -213,7 +233,7 @@ struct EpilogueContent: View {
     @ViewBuilder
     private func numbers(_ s: GameState) -> some View {
         let best = s.models.max { $0.index < $1.index }
-        LazyVGrid(columns: Theme.tileColumns, spacing: Theme.Space.m) {
+        KPIRow(minWidth: 180) {
             let epoch = Endings.epochInfo(s.frontier.epochTier)
             StatTile(title: "Years simulated", value: Fmt.trim(Endings.yearsSimulated(s), 1), detail: "in business", symbol: "calendar")
             StatTile(title: "Epoch reached", value: epoch.map { "Epoch \($0.roman)" } ?? "Pre-Epoch",
@@ -297,10 +317,10 @@ struct EpilogueTimeline: View {
                                message: "Launches, funding rounds, milestones and crises will appear here year by year.",
                                compact: true)
             } else {
-                LazyVStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 10) {
                     ForEach(sortedYears, id: \.self) { y in
                         let items = years[y] ?? []
-                        LazyVStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 6) {
                             Text(String(y)).font(.title3.weight(.bold)).foregroundStyle(.secondary)
                             ForEach(items) { m in
                                 HStack(alignment: .top, spacing: 10) {
@@ -364,11 +384,13 @@ private struct EndingValuationChart: View, Equatable {
 private struct LegacyUnlockCard: View {
     let ending: EndingKind
     let unlocked: [LegacyPerk]
+    var vault: LegacyVault? = nil
+    @State private var loadedVault = LegacyVault()
 
     var body: some View {
-        let vault = LegacyVault.load()
+        let activeVault = vault ?? loadedVault
         Card {
-            CardHeader("Legacy", symbol: "gift.fill", subtitle: "\(vault.endings.count) of \(EndingKind.allCases.count) endings reached across your games · \(Fmt.plural(vault.slots, "perk slot")) for your next company")
+            CardHeader("Legacy", symbol: "gift.fill", subtitle: "\(activeVault.endings.count) of \(EndingKind.allCases.count) endings reached across your games · \(Fmt.plural(activeVault.slots, "perk slot")) for your next company")
             HStack(spacing: 12) {
                 Image(systemName: ending.perk.symbol).font(.title2).foregroundStyle(ending.tint)
                     .frame(width: 44, height: 44).background(ending.tint.opacity(0.15), in: .rect(cornerRadius: 10))
@@ -386,6 +408,9 @@ private struct LegacyUnlockCard: View {
             Text("Pick perks on the new-company card. A third different ending gives a second slot; a seventh, a third.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+        .onAppear {
+            if vault == nil { loadedVault = LegacyVault.load() }
+        }
     }
 }
 
@@ -401,13 +426,14 @@ struct LegacyView: View {
         let score = Endings.score(s, nil)
         let grade = Endings.grade(score.total)
         let retire = Endings.retirement(s)
+        let timeline = Endings.timeline(s)
         Page(title: "Legacy & Endings", subtitle: "How your company's story could end, what it has done so far, and the head start it leaves the next one.", screen: .legacy) {
             HeroBanner(image: "city_nyc", height: 150) {
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(s.companyName).font(.title.weight(.bold))
                         let epochTag = Endings.epochInfo(s.frontier.epochTier).map { " · Epoch \($0.roman): \($0.name)" } ?? ""
-                        Text("Founded \(s.startDate.gameMonth) · \(Fmt.plural(Endings.timeline(s).count, "moment")) in its history\(epochTag) · retiring now: \(retire.title)")
+                        Text("Founded \(s.startDate.gameMonth) · \(Fmt.plural(timeline.count, "moment")) in its history\(epochTag) · retiring now: \(retire.title)")
                             .font(.callout).opacity(0.9)
                     }
                     Spacer()
@@ -428,7 +454,7 @@ struct LegacyView: View {
                     .disabled(GameCalendar.daysBetween(s.startDate, s.date) < Endings.minDaysToRetire || s.gameOver != nil)
                     .help(GameCalendar.daysBetween(s.startDate, s.date) < Endings.minDaysToRetire ? "Available after your first year." : "End the game now with the \(retire.title) ending.")
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 12)], spacing: 12) {
+                EqualColumns(minWidth: 250, spacing: 12) {
                     ForEach(Endings.reach(s)) { r in
                         ReachTile(reach: r, seen: vault.endings[r.kind.rawValue] != nil)
                     }
@@ -439,7 +465,7 @@ struct LegacyView: View {
                 ArcsCard(state: s)
                 Card {
                     CardHeader("Endings you've reached", symbol: "books.vertical.fill", subtitle: "\(vault.endings.count) of \(EndingKind.allCases.count), across every game on this Mac")
-                    LazyVStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 6) {
                         ForEach(EndingKind.allCases) { k in
                             let rec = vault.endings[k.rawValue]
                             HStack(spacing: 8) {
@@ -465,7 +491,7 @@ struct LegacyView: View {
                 }
             }
 
-            EpilogueContent(state: s, final: false)
+            EpilogueContent(state: s, final: false, retirement: retire, score: score, timeline: timeline)
         }
         .onAppear { vault = LegacyVault.load() }
         .confirmationDialog("Retire and end the game?", isPresented: $confirmRetire, titleVisibility: .visible) {
@@ -505,6 +531,7 @@ private struct ReachTile: View {
             Text("Unlocks \(k.perk.title) · bonus \(Fmt.int(k.bonus))").font(.caption2).foregroundStyle(.tertiary)
         }
         .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
         .help(k.hint)
     }
@@ -567,7 +594,7 @@ struct LegacyPerkPicker: View {
             } else {
                 let unlockedPerks = LegacyPerk.allCases.filter { vault.unlocked.contains($0) }
                 let selectedPerks = Set(perks)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 10)], spacing: 10) {
+                EqualColumns(minWidth: 230, spacing: 10) {
                     ForEach(unlockedPerks) { p in
                         let on = selectedPerks.contains(p.rawValue)
                         Button {

@@ -103,7 +103,7 @@ private struct HearingCard: View {
             if !s.gov.hearings.isEmpty {
                 Divider()
                 Text("On the record").font(.caption.weight(.semibold))
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(Array(s.gov.hearings.prefix(8).enumerated()), id: \.offset) { _, r in
                         RecordRow(state: s, record: r)
                     }
@@ -150,11 +150,11 @@ private struct HearingCard: View {
                 let fee = GovRelations.prepFee(s)
                 Button("Book a round (\(Fmt.money(fee)))") { store.act("Mock hearing booked") { $0.prepareHearing() } }
                     .disabled(s.gov.prep >= 2 || s.cash < fee)
-                    .help(s.gov.prep >= 2 ? "Both mock-hearing rounds are already booked." : (s.cash < fee ? "Needs \(Fmt.money(fee)) cash; you have \(Fmt.money(s.cash))." : "Rehearse with former committee staff: +5 starting mood and 20% softer penalties per round."))
+                    .help(s.gov.prep >= 2 ? "Both mock-hearing rounds are already booked." : (s.cash < fee ? "Needs \(Fmt.money(fee)) cash; you have \(Fmt.money(max(0, s.cash)))." : "Rehearse with former committee staff: +5 starting mood and 20% softer penalties per round."))
             }
         }
         if h.live && !h.lines.isEmpty {
-            LazyVStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(h.lines.enumerated()), id: \.offset) { _, l in Text(l).font(.caption).foregroundStyle(.secondary) }
             }
         }
@@ -215,18 +215,35 @@ private struct RecordRow: View {
 private struct PublicAffairsCard: View {
     @Environment(GameStore.self) private var store
     let state: GameState
-    @State private var lobby = 4.0
-    @State private var think = 4.0
-    @State private var campaign = 4.0
-    @State private var pac = 4.0
+    @State private var lobby = 2.5
+    @State private var think = 2.5
+    @State private var campaign = 2.5
+    @State private var pac = 2.5
     @State private var focus = ""
-    @State private var loaded = false
 
-    private func amount(_ v: Double) -> Double { v <= 4.01 ? 0 : (pow(10, v) / 1000).rounded() * 1000 }
-    private func slider(_ v: Double) -> Double { v > 0 ? log10(v) : 4 }
+    private struct SyncKey: Equatable {
+        let lobby: Double
+        let think: Double
+        let campaign: Double
+        let pac: Double
+        let focus: String
+    }
+
+    private func amount(_ v: Double) -> Double { v < 2.95 ? 0 : max(1000, (pow(10, v) / 1000).rounded() * 1000) }
+    private func slider(_ v: Double) -> Double { v > 0 ? clamp(log10(max(1000, v)), 3, 8) : 2.5 }
+
+    private func sync(_ s: GameState) {
+        lobby = slider(s.lobbyBudget)
+        think = slider(s.gov.thinkTank)
+        campaign = slider(s.gov.campaign)
+        pac = slider(s.gov.pac)
+        focus = s.gov.focus
+    }
 
     var body: some View {
         let s = state
+        let home = HQ.region(s)
+        let persisted = SyncKey(lobby: s.lobbyBudget, think: s.gov.thinkTank, campaign: s.gov.campaign, pac: s.gov.pac, focus: s.gov.focus)
         var probe = s
         probe.lobbyBudget = amount(lobby)
         probe.gov.thinkTank = amount(think)
@@ -236,8 +253,15 @@ private struct PublicAffairsCard: View {
         let r = GovRelations.focusRegion(probe)
         let lobbyGain = probe.lobbyBudget > 0 ? 2.5 * log10(1 + probe.lobbyBudget / 50_000) * Progression.lobbyFactor(probe) : 0
         let steady = GovRelations.exposureGain(probe) * 10
+        var steadyProbe = probe
+        steadyProbe.gov.exposure = min(100, steady)
+        let steadyRisk = GovRelations.scandalChance(steadyProbe)
         let canPAC = GovRelations.usLinked(s)
         let changed = probe.lobbyBudget != s.lobbyBudget || probe.gov.thinkTank != s.gov.thinkTank || probe.gov.campaign != s.gov.campaign || probe.gov.pac != s.gov.pac || focus != s.gov.focus
+        let pickerFocus = Binding<String>(
+            get: { focus == home.rawValue ? "" : focus },
+            set: { focus = $0 }
+        )
         return Card {
             CardHeader("Public affairs", symbol: "megaphone.fill", subtitle: "Lobbying is one tool. Policy research, a public campaign and political money each do something different, and each can blow up.")
             row("Lobbying", "Political capital: better odds on bills, smaller fines", $lobby)
@@ -248,17 +272,28 @@ private struct PublicAffairsCard: View {
                 .help(canPAC ? "Super PAC spending buys influence fast but sharply increases scandal exposure." : "Requires a US presence — foreign companies can't fund US campaigns.")
             HStack {
                 Text("Team works in").font(.callout)
-                Picker("Focus", selection: $focus) {
-                    Text("Home (\(HQ.region(s).short))").tag("")
-                    ForEach(Region.allCases.filter { $0 != HQ.region(s) }) { x in Text(x.title).tag(x.rawValue) }
+                Picker("Focus", selection: pickerFocus) {
+                    Text("Home (\(home.short))").tag("")
+                    ForEach(Region.allCases.filter { $0 != home }) { x in Text(x.title).tag(x.rawValue) }
                 }
                 .labelsHidden()
                 .frame(width: 200)
                 .help("Region where your think-tank and policy-research team concentrates its standing bonus.")
                 Spacer()
                 Button("Apply") {
-                    store.mutate { $0.setLobbyBudget(amount(lobby)) }
-                    store.act("Public affairs: \(Fmt.money(GovRelations.monthlySpend(probe)))/mo") { $0.setPublicAffairs(thinkTank: amount(think), campaign: amount(campaign), pac: amount(pac), focus: focus) }
+                    let lobbyAmt = amount(lobby)
+                    let thinkAmt = amount(think)
+                    let campaignAmt = amount(campaign)
+                    let pacAmt = amount(pac)
+                    let focusVal = focus
+                    let spend = GovRelations.monthlySpend(probe)
+                    store.act("Public affairs: \(Fmt.money(spend))/mo") { g in
+                        if let err = g.setPublicAffairs(thinkTank: thinkAmt, campaign: campaignAmt, pac: pacAmt, focus: focusVal) {
+                            return err
+                        }
+                        g.setLobbyBudget(lobbyAmt)
+                        return nil
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!changed)
@@ -271,20 +306,13 @@ private struct PublicAffairsCard: View {
                 SpecRow(label: "\(r.short) standing settles", value: signed(GovRelations.standingBonus(probe, r)))
                 if r != .us && probe.gov.pac > 0 { SpecRow(label: "US standing settles", value: signed(GovRelations.standingBonus(probe, .us))) }
                 SpecRow(label: "Public trust settles", value: signed(GovRelations.trustBonus(probe)))
-                SpecRow(label: "Exposure heads toward", value: "\(Int(min(100, steady)))/100 · scandal risk \(Fmt.trim(max(0, min(100, steady) - 25) / 100 * 25, 1))%/mo")
+                SpecRow(label: "Exposure heads toward", value: "\(Int(min(100, steady)))/100 · scandal risk \(Fmt.trim(steadyRisk * 100, 1))%/mo")
             }
             Text("For scale: Meta spent about $26M on US lobbying in 2025, OpenAI and Anthropic about $3M each; AI industry super PACs raised over $100M for the 2026 midterms. A story about your political money breaks more often the more of it there is.")
                 .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
         }
-        .onAppear {
-            guard !loaded else { return }
-            loaded = true
-            lobby = slider(s.lobbyBudget)
-            think = slider(s.gov.thinkTank)
-            campaign = slider(s.gov.campaign)
-            pac = slider(s.gov.pac)
-            focus = s.gov.focus
-        }
+        .onAppear { sync(s) }
+        .onChange(of: persisted) { _, _ in sync(s) }
     }
 
     private func row(_ title: String, _ detail: String, _ value: Binding<Double>) -> some View {
@@ -294,7 +322,7 @@ private struct PublicAffairsCard: View {
                 Spacer()
                 Text(amount(value.wrappedValue) > 0 ? "\(Fmt.money(amount(value.wrappedValue)))/mo" : "None").font(.callout.monospacedDigit())
             }
-            Slider(value: value, in: 4...8)
+            Slider(value: value, in: 2.5...8)
                 .accessibilityLabel(title)
                 .accessibilityValue(amount(value.wrappedValue) > 0 ? "\(Fmt.money(amount(value.wrappedValue))) per month" : "None")
             Text(detail).font(.caption2).foregroundStyle(.secondary)
@@ -314,7 +342,7 @@ private struct PromisesCard: View {
             if s.gov.commitments.isEmpty {
                 Text("No promises yet. Hearings, summits and pledges will ask for them.").font(.callout).foregroundStyle(.secondary)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(Array(s.gov.commitments.prefix(10).enumerated()), id: \.offset) { _, c in
                         if let p = c.promise {
                             HStack(alignment: .top, spacing: 10) {
@@ -363,7 +391,7 @@ private struct CalendarCard: View {
                                message: "Turn on Show all to browse earlier policy milestones.",
                                actionTitle: "Show all", action: { showPast = true }, compact: true)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(events) { e in
                         HStack(alignment: .top, spacing: 10) {
                             Text(e.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 82, alignment: .leading)
@@ -438,7 +466,7 @@ private struct ExportCard: View {
                 if !s.gov.veu && s.gov.veuDue == nil && s.date >= GameCalendar.date(2024, 9, 30) {
                     Button("Apply ($1M)") { store.act("VEU application filed") { $0.applyVEU() } }
                         .disabled(s.cash < 1_000_000)
-                        .help(s.cash < 1_000_000 ? "Needs $1M cash in legal and audit fees; you have \(Fmt.money(s.cash))." : "File for Validated End User status to bypass case-by-case Gulf chip licences.")
+                        .help(s.cash < 1_000_000 ? "Needs $1M cash in legal and audit fees; you have \(Fmt.money(max(0, s.cash)))." : "File for Validated End User status to bypass case-by-case Gulf chip licences.")
                 }
             }
             Text("Approval odds follow your standing in Washington: \(Int(GovRelations.licenceOdds(s) * 100))% today. Renting cloud capacity abroad isn't covered — the \"remote access\" gap lawmakers keep debating. Tier 2 rationing under the 2025 diffusion rule is on the Nations page.")
@@ -460,7 +488,7 @@ private struct ExportCard: View {
                 let deniedUntil = s.gov.denied[key].flatMap { $0 > s.date ? $0 : nil }
                 Button("Apply (\(Fmt.money(fee)))") { store.act("Licence application filed") { $0.applyExportLicence(key) } }
                     .disabled(deniedUntil != nil || s.cash < fee)
-                    .help(deniedUntil.map { "Denied recently — you can reapply on \($0.gameShort)." } ?? (s.cash < fee ? "Needs \(Fmt.money(fee)) cash; you have \(Fmt.money(s.cash))." : "File an export-licence application with Commerce (current approval odds: \(Int(GovRelations.licenceOdds(s) * 100))%)."))
+                    .help(deniedUntil.map { "Denied recently — you can reapply on \($0.gameShort)." } ?? (s.cash < fee ? "Needs \(Fmt.money(fee)) cash; you have \(Fmt.money(max(0, s.cash)))." : "File an export-licence application with Commerce (current approval odds: \(Int(GovRelations.licenceOdds(s) * 100))%)."))
             }
         }
     }
@@ -529,7 +557,7 @@ private struct RivalGrudgesCard: View {
             if rows.isEmpty {
                 Text("No rival holds a grudge.").font(.callout).foregroundStyle(.secondary)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(rows, id: \.key) { row in
                         let v = row.value
                         HStack {
@@ -554,7 +582,7 @@ private struct GovLogCard: View {
             if s.gov.log.isEmpty {
                 Text("Nothing yet.").font(.callout).foregroundStyle(.secondary)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(Array(s.gov.log.prefix(12).enumerated()), id: \.offset) { _, n in
                         HStack(alignment: .top) {
                             Text(n.date.gameShort).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 82, alignment: .leading)

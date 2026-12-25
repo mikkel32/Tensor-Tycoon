@@ -10,6 +10,101 @@ struct Toast: Identifiable, Equatable {
 
 /// Everything views need that is expensive to compute. Rebuilt once per tick (not once per view).
 struct Derived {
+    /// Lightweight fingerprint of everything that feeds leaderboard, rival watch and intelligence outputs.
+    struct IntelligenceKey: Equatable {
+        var dayNumber: Int
+        var modelsCount: Int
+        var releasedCount: Int
+        var retiredCount: Int
+        var bestIndexBits: UInt64
+        var modelsDigest: Int
+        var competitorsCount: Int
+        var competitorsAlive: Int
+        var competitorModelsCount: Int
+        var competitorReleaseSum: Int
+        var competitorsDigest: Int
+        var researchedCount: Int
+        var publishedCount: Int
+        var arenaMatchCount: Int
+        var arenaEntriesCount: Int
+        var arenaWeeks: Int
+        var benchSaturatedCount: Int
+        var generatedBenchmarksCount: Int
+        var intelBudgetBits: UInt64
+        var swarmIntelBits: UInt64
+        var companyName: String
+        var rumorsCount: Int
+        var decisionsCount: Int
+        var raiseOffersCount: Int
+        var snoozedCount: Int
+
+        static func make(_ s: GameState) -> IntelligenceKey {
+            var released = 0
+            var retired = 0
+            var bestIdx = -Double.infinity
+            var mh = Hasher()
+            for m in s.models {
+                if m.released { released += 1 }
+                if m.retired { retired += 1 }
+                if m.released && !m.retired && m.index > bestIdx { bestIdx = m.index }
+                mh.combine(m.id)
+                mh.combine(m.released)
+                mh.combine(m.retired)
+                mh.combine(m.openWeights)
+                mh.combine(m.api)
+                mh.combine(m.tuned)
+                mh.combine(m.c.bitPattern)
+                mh.combine(m.index.bitPattern)
+                mh.combine(m.apiPrice.bitPattern)
+            }
+            var alive = 0
+            var compModels = 0
+            var releaseSum = 0
+            var ch = Hasher()
+            for c in s.competitors {
+                if c.alive { alive += 1 }
+                compModels += c.models.count + c.openModels.count
+                releaseSum += c.releaseCount
+                ch.combine(c.id)
+                ch.combine(c.alive)
+                ch.combine(c.priceCut.bitPattern)
+                ch.combine(c.play)
+                ch.combine(c.project?.count ?? -1)
+                ch.combine(c.project?.rushed ?? false)
+                ch.combine(c.project?.delays ?? 0)
+                ch.combine(c.project?.evalLeak?.bitPattern ?? 0)
+            }
+            let day = Int((s.date.timeIntervalSince1970 / 86_400).rounded(.down))
+            return IntelligenceKey(
+                dayNumber: day,
+                modelsCount: s.models.count,
+                releasedCount: released,
+                retiredCount: retired,
+                bestIndexBits: bestIdx.isFinite ? bestIdx.bitPattern : 0,
+                modelsDigest: mh.finalize(),
+                competitorsCount: s.competitors.count,
+                competitorsAlive: alive,
+                competitorModelsCount: compModels,
+                competitorReleaseSum: releaseSum,
+                competitorsDigest: ch.finalize(),
+                researchedCount: s.researched.count,
+                publishedCount: s.publishedTech.count,
+                arenaMatchCount: s.arena.matchCount,
+                arenaEntriesCount: s.arena.entries.count,
+                arenaWeeks: s.arena.weeks,
+                benchSaturatedCount: s.benchSaturated.count,
+                generatedBenchmarksCount: s.generatedBenchmarks.count,
+                intelBudgetBits: s.intelBudget.bitPattern,
+                swarmIntelBits: s.swarmIntel.bitPattern,
+                companyName: s.companyName,
+                rumorsCount: s.rumors.count,
+                decisionsCount: s.decisions.count,
+                raiseOffersCount: s.raiseOffers.count,
+                snoozedCount: s.snoozed.count
+            )
+        }
+    }
+
     var bonuses = ResearchBonuses()
     var pools: [ComputePool] = []
     var poolByID: [String: ComputePool] = [:]
@@ -32,12 +127,13 @@ struct Derived {
     var advice: [AdvisorItem] = []
     /// 3.9: chips leased out by type: starting work recalls them, so chip pickers count them.
     var leases: [String: Int] = [:]
+    var intelligenceKey: IntelligenceKey? = nil
 
     init() {}
 
-    /// Fast operational data is always rebuilt. Leaderboard, rival intelligence and adviser construction can be
-    /// copied for a few automatic publications; player actions and important stops always request a full rebuild.
-    init(_ s: GameState, preservingIntelligence previous: Derived? = nil) {
+    /// Fast operational data is always rebuilt. Leaderboard, rival intelligence and adviser construction are
+    /// copied when deferred or when the lightweight intelligence key is unchanged.
+    init(_ s: GameState, previous: Derived? = nil, intelligence: Bool = true, rebuildAdvice: Bool = false) {
         bonuses = s.bonuses
         pools = Economy.pools(s)
         poolByID = Dictionary(uniqueKeysWithValues: pools.map { ($0.accel.id, $0) })
@@ -50,7 +146,7 @@ struct Derived {
         totalChips = Economy.totalChips(s)
         frontier = Macro.frontier(s.year)
         leases = s.leases.isEmpty ? [:] : s.leases.filter { $0.value > 0 }
-        if let previous {
+        if !intelligence, let previous {
             board = previous.board
             labs = previous.labs
             race36 = previous.race36
@@ -59,24 +155,40 @@ struct Derived {
             gone = previous.gone
             watch = previous.watch
             advice = previous.advice
+            intelligenceKey = previous.intelligenceKey
+            return
+        }
+        let key = IntelligenceKey.make(s)
+        if let previous, previous.intelligenceKey == key {
+            board = previous.board
+            labs = previous.labs
+            race36 = previous.race36
+            entryByID = previous.entryByID
+            rankByID = previous.rankByID
+            gone = previous.gone
+            watch = previous.watch
+            advice = rebuildAdvice ? Advisor.items(s, pools: pools, watch: watch, set: indexSet) : previous.advice
+            intelligenceKey = key
         } else {
-            rebuildIntelligence(s)
+            rebuildIntelligence(s, key: key)
         }
     }
 
-    mutating func rebuildIntelligence(_ s: GameState) {
-        board = Leaderboard.entries(s, set: indexSet)
-        labs = Leaderboard.labs(board, state: s)
-        race36 = Leaderboard.race(labs, today: s.date, months: 36, top: 4)
+    mutating func rebuildIntelligence(_ s: GameState, key: IntelligenceKey? = nil) {
+        let sortedPublished = s.publishedTech.isEmpty ? [] : s.publishedTech.sorted(by: { $0.key < $1.key })
         gone = Leaderboard.goneLabs(s)
+        board = Leaderboard.entries(s, set: indexSet, sortedPublished: sortedPublished)
+        labs = Leaderboard.labs(board, state: s, gone: gone)
+        race36 = Leaderboard.race(labs, today: s.date, months: 36, top: 4)
         entryByID.removeAll(keepingCapacity: true)
         rankByID.removeAll(keepingCapacity: true)
         for (i, e) in board.enumerated() {
             entryByID[e.id] = e
             rankByID[e.id] = i + 1
         }
-        watch = RivalIntel.rows(s, set: indexSet)
+        watch = RivalIntel.rows(s, set: indexSet, sortedPublished: sortedPublished)
         advice = Advisor.items(s, pools: pools, watch: watch, set: indexSet)
+        intelligenceKey = key ?? IntelligenceKey.make(s)
     }
 
     func free(_ accelID: String) -> Int { poolByID[accelID]?.free ?? 0 }
@@ -111,18 +223,27 @@ struct SidebarSnapshot: Equatable {
     var inboxCount: Int = 0
 
     static func make(_ s: GameState) -> SidebarSnapshot {
+        makeWithUrgent(s).snapshot
+    }
+
+    static func makeWithUrgent(_ s: GameState) -> (snapshot: SidebarSnapshot, urgentID: UUID?) {
         var b: [Screen: Int] = [:]
         if s.unreadNews > 0 { b[.news] = s.unreadNews }
 
-        // Single pass over decisions for inbox, public review, xeno, corporate, semis and government badges.
+        // Single pass over decisions for inbox, urgent ID, public review, xeno, corporate, semis and government badges.
         var inbox = 0
+        var firstUrgentID: UUID? = nil
         var publicReviews = 0
         var xenoDecisions = 0
         var corpCount = 0
         var semiCount = 0
         var govRCount = 0
         for d in s.decisions {
-            if !Alerts.isUrgent(d) { inbox += 1 }
+            if !Alerts.isUrgent(d) {
+                inbox += 1
+            } else if firstUrgentID == nil {
+                firstUrgentID = d.id
+            }
             let k = d.kind
             if k == "public_review" { publicReviews += 1 }
             if k == "xeno_anomaly" || k == "alien_errata" { xenoDecisions += 1 }
@@ -208,12 +329,13 @@ struct SidebarSnapshot: Equatable {
             }
         }
         let roundedReady = rawReadyDouble.isFinite ? (Int(max(0, rawReadyDouble)) / 64) * 64 : 0
-        return SidebarSnapshot(companyName: s.companyName, founderName: s.founderName,
-                               logoSymbol: s.logoSymbol, logoColor: s.logoColor,
-                               isPublicProgram: s.isPublicProgram, badges: b,
-                               activeRunName: liveRun?.design.name, activeRunPct: runPct,
-                               activeDesignName: activeDesignName, activeDesignPhase: activeDesignPhase,
-                               readyChipsToDeploy: roundedReady, inboxCount: inbox)
+        let snapshot = SidebarSnapshot(companyName: s.companyName, founderName: s.founderName,
+                                       logoSymbol: s.logoSymbol, logoColor: s.logoColor,
+                                       isPublicProgram: s.isPublicProgram, badges: b,
+                                       activeRunName: liveRun?.design.name, activeRunPct: runPct,
+                                       activeDesignName: activeDesignName, activeDesignPhase: activeDesignPhase,
+                                       readyChipsToDeploy: roundedReady, inboxCount: inbox)
+        return (snapshot, firstUrgentID)
     }
 }
 
@@ -231,7 +353,7 @@ struct ToolbarSnapshot: Equatable {
     var isPublicProgram = false
     var unreadAlerts = 0
 
-    static func make(_ s: GameState, derived: Derived) -> ToolbarSnapshot {
+    static func make(_ s: GameState, derived: Derived, unreadAlerts: Int? = nil) -> ToolbarSnapshot {
         let netFlow: Double? = {
             if let last = s.history.last {
                 return last.revenue - last.opex - last.costInterest
@@ -261,7 +383,7 @@ struct ToolbarSnapshot: Equatable {
                                runRateText: Fmt.money(derived.runRate),
                                valuationText: Fmt.money(s.valuation),
                                isPublicProgram: s.isPublicProgram,
-                               unreadAlerts: s.alerts.reduce(0) { $0 + ($1.seen ? 0 : 1) })
+                               unreadAlerts: unreadAlerts ?? s.alerts.reduce(0) { $0 + ($1.seen ? 0 : 1) })
     }
 }
 
@@ -275,7 +397,20 @@ final class ScrollActivity {
 @MainActor
 @Observable
 final class GameStore {
-    var state: GameState?
+    /// Backing storage so `tick()` / `step()` / `act()` / `mutate()` / `mutateUI()` can move `GameState` out with
+    /// refcount == 1 (in-place array mutation, zero CoW clones) and emit a single Observation update on write-back.
+    @ObservationIgnored private var rawState: GameState?
+    var state: GameState? {
+        get {
+            access(keyPath: \.state)
+            return rawState
+        }
+        set {
+            withMutation(keyPath: \.state) {
+                rawState = newValue
+            }
+        }
+    }
     /// Fine-grained chrome state: changes only when the relevant UI surface actually changes, so normal ticks
     /// never invalidate `RootView`, `GameShell`, `Sidebar`, or `AlertBanners`.
     private(set) var hasGame = false
@@ -351,6 +486,8 @@ final class GameStore {
     @ObservationIgnored private var deferTicksUntil: TimeInterval = 0
     @ObservationIgnored private var pendingTickState: GameState?
     @ObservationIgnored private var pendingTickStartMonth: YM?
+    @ObservationIgnored private var derivedIsEmpty = true
+    @ObservationIgnored private var cachedAutosaves: (key: String, loadedAt: TimeInterval, items: [AutosaveInfo])?
 
     private var isScrollDeferred: Bool { liveScrollDepth > 0 || scrollPhaseActive }
 
@@ -475,7 +612,7 @@ final class GameStore {
         let startMonth = pendingTickStartMonth ?? s.date.ym
         pendingTickState = nil
         pendingTickStartMonth = nil
-        commitTick(s, startMonth: startMonth, stop: false, reason: nil, finished: nil, urgent: false)
+        commitTick(s, startMonth: startMonth, stop: false, reason: nil, finished: nil, urgentID: nil)
     }
 
     /// Simulated days per real second.
@@ -497,7 +634,7 @@ final class GameStore {
 
     // MARK: Derived data
 
-    private func refreshChrome(_ s: GameState?) {
+    private func refreshChrome(_ s: GameState?, knownUrgentID: UUID?? = nil) {
         let nowHasGame = s != nil
         if hasGame != nowHasGame { hasGame = nowHasGame }
         guard let s else {
@@ -515,9 +652,9 @@ final class GameStore {
         if isGameOver != nowOver { isGameOver = nowOver }
         let nowCeremony = s.ceremonies.first
         if activeCeremonyID != nowCeremony { activeCeremonyID = nowCeremony }
-        let nowUrgent = nowOver ? nil : s.decisions.first(where: Alerts.isUrgent)?.id
+        let (newSidebar, scannedUrgentID) = SidebarSnapshot.makeWithUrgent(s)
+        let nowUrgent = nowOver ? nil : (knownUrgentID ?? scannedUrgentID)
         if urgentDecisionID != nowUrgent { urgentDecisionID = nowUrgent }
-        let newSidebar = SidebarSnapshot.make(s)
         if sidebar != newSidebar {
             if sidebar.activeRunName == newSidebar.activeRunName,
                newSidebar.activeRunPct != 0, newSidebar.activeRunPct != 100,
@@ -529,32 +666,119 @@ final class GameStore {
                 sidebar = newSidebar
             }
         }
-        let newToolbar = ToolbarSnapshot.make(s, derived: derived)
-        if toolbar != newToolbar { toolbar = newToolbar }
+        var unreadAlerts = 0
         var newBanners: [GameAlert] = []
         newBanners.reserveCapacity(4)
-        for a in s.alerts where !a.seen && (a.critical || GameCalendar.daysBetween(a.date, s.date) <= 45) {
-            newBanners.append(a)
-            if newBanners.count == 4 { break }
+        for a in s.alerts where !a.seen {
+            unreadAlerts += 1
+            if newBanners.count < 4 && (a.critical || GameCalendar.daysBetween(a.date, s.date) <= 45) {
+                newBanners.append(a)
+            }
         }
+        let newToolbar = ToolbarSnapshot.make(s, derived: derived, unreadAlerts: unreadAlerts)
+        if toolbar != newToolbar { toolbar = newToolbar }
         if unreadBanners != newBanners { unreadBanners = newBanners }
     }
 
-    func refreshDerived(intelligence: Bool = true) {
-        guard let s = state else {
-            derived = Derived()
+    private static func samePools(_ a: [ComputePool], _ b: [ComputePool]) -> Bool {
+        guard a.count == b.count else { return false }
+        for (x, y) in zip(a, b) {
+            if x.accel.id != y.accel.id || x.owned != y.owned || x.rented != y.rented ||
+                x.training != y.training || x.inference != y.inference || x.research != y.research ||
+                x.rsi != y.rsi || x.swarm != y.swarm || x.leased != y.leased {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func sameProducts(_ a: [MarketProduct], _ b: [MarketProduct]) -> Bool {
+        guard a.count == b.count else { return false }
+        for (x, y) in zip(a, b) {
+            if x.id != y.id || x.lab != y.lab || x.labName != y.labName || x.name != y.name ||
+                x.c != y.c || x.price != y.price || x.tps != y.tps || x.brand != y.brand ||
+                x.open != y.open || x.reasoning != y.reasoning || x.isPlayer != y.isPlayer ||
+                x.modelID != y.modelID || x.attraction != y.attraction || x.share != y.share ||
+                x.scores != y.scores || x.segShares != y.segShares || x.familyID != y.familyID {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func sameSnapshot(_ a: MarketSnapshot, _ b: MarketSnapshot) -> Bool {
+        a.agentSeatsPool == b.agentSeatsPool &&
+        a.apiTokenPool == b.apiTokenPool &&
+        a.apiRevenuePool == b.apiRevenuePool &&
+        a.consumerUsersPool == b.consumerUsersPool &&
+        a.enterprisePool == b.enterprisePool &&
+        a.marketSize == b.marketSize &&
+        a.consumerRevenuePool == b.consumerRevenuePool &&
+        a.agentSeatBudget == b.agentSeatBudget &&
+        a.agentRevenuePool == b.agentRevenuePool &&
+        a.apiBudgetScale == b.apiBudgetScale &&
+        sameProducts(a.api, b.api) &&
+        sameProducts(a.consumer, b.consumer) &&
+        sameProducts(a.agents, b.agents)
+    }
+
+    private static func sameBonuses(_ a: ResearchBonuses, _ b: ResearchBonuses) -> Bool {
+        a.algo == b.algo && a.dataAlgo == b.dataAlgo && a.moeAlgo == b.moeAlgo &&
+        a.muonAlgo == b.muonAlgo && a.shampooAlgo == b.shampooAlgo && a.skills == b.skills &&
+        a.rl == b.rl && a.rlEfficiency == b.rlEfficiency && a.agentRL == b.agentRL &&
+        a.distill == b.distill && a.thinkingEfficiency == b.thinkingEfficiency && a.stability == b.stability &&
+        a.forecastKeep == b.forecastKeep && a.failureKeep == b.failureKeep && a.bugKeep == b.bugKeep &&
+        a.contaminationKeep == b.contaminationKeep && a.mfu == b.mfu && a.throughput == b.throughput &&
+        a.tps == b.tps && a.kvMemory == b.kvMemory && a.scaleOut == b.scaleOut &&
+        a.postTrainCost == b.postTrainCost && a.rp == b.rp && a.dataTokens == b.dataTokens &&
+        a.safety == b.safety && a.consumerDemand == b.consumerDemand && a.apiDemand == b.apiDemand &&
+        a.enterpriseDemand == b.enterpriseDemand && a.agentQuality == b.agentQuality &&
+        a.coordination == b.coordination && a.agentSafety == b.agentSafety && a.insight == b.insight &&
+        a.legibility == b.legibility && a.securityCost == b.securityCost && a.chipDesign == b.chipDesign &&
+        a.distillGuard == b.distillGuard && a.features == b.features && a.results == b.results &&
+        a.researched == b.researched
+    }
+
+    private static func sameDerived(_ a: Derived, _ b: Derived) -> Bool {
+        a.intelligenceKey == b.intelligenceKey &&
+        a.totalChips == b.totalChips &&
+        a.h100e == b.h100e &&
+        a.runRate == b.runRate &&
+        a.frontier == b.frontier &&
+        a.leases == b.leases &&
+        a.advice == b.advice &&
+        a.benchmarks == b.benchmarks &&
+        a.indexSet == b.indexSet &&
+        a.gone == b.gone &&
+        a.board == b.board &&
+        a.race36.points == b.race36.points &&
+        a.race36.series == b.race36.series &&
+        samePools(a.pools, b.pools) &&
+        sameSnapshot(a.snapshot, b.snapshot) &&
+        sameBonuses(a.bonuses, b.bonuses)
+    }
+
+    func refreshDerived(intelligence: Bool = true, rebuildAdvice: Bool = false, urgentID: UUID?? = nil) {
+        guard let s = rawState else {
+            if !derivedIsEmpty {
+                derived = Derived()
+                derivedIsEmpty = true
+            }
             lastIntelligenceRefresh = -.infinity
             refreshChrome(nil)
             return
         }
-        lastState = s
         if s.customChips.count != lastCustomChipCount {
             HardwareCatalog.register(s.customChips)
             lastCustomChipCount = s.customChips.count
         }
-        derived = Derived(s, preservingIntelligence: intelligence ? nil : derived)
+        let next = Derived(s, previous: derivedIsEmpty ? nil : derived, intelligence: intelligence, rebuildAdvice: rebuildAdvice)
+        if derivedIsEmpty || !Self.sameDerived(derived, next) {
+            derived = next
+            derivedIsEmpty = false
+        }
         if intelligence { lastIntelligenceRefresh = ProcessInfo.processInfo.systemUptime }
-        refreshChrome(s)
+        refreshChrome(s, knownUrgentID: urgentID)
     }
 
     // MARK: Lifecycle
@@ -578,11 +802,15 @@ final class GameStore {
     func newGame(_ settings: NewGameSettings) {
         pendingTickState = nil
         pendingTickStartMonth = nil
+        cachedAutosaves = nil
         lastCustomChipCount = -1
         lastAutosave = ""
+        derivedIsEmpty = true
+        lastState = nil
+        RivalIntel.resetIndexCache()
         clearTransientUI()
         state = NewGame.create(settings)
-        refreshDerived()
+        refreshDerived(intelligence: true, rebuildAdvice: true)
         navBack.removeAll()
         navForward.removeAll()
         screen = .dashboard
@@ -600,6 +828,9 @@ final class GameStore {
         showEraIntro = false
         navBack.removeAll()
         navForward.removeAll()
+        cachedAutosaves = nil
+        // Hold lastState only across teardown after quitting to menu, never during active gameplay.
+        lastState = rawState
         state = nil
         refreshDerived()
     }
@@ -613,7 +844,7 @@ final class GameStore {
         timer = nil
         dayDebt = 0
         if s == 0 { save() }
-        guard s > 0, state?.gameOver == nil else { return }
+        guard s > 0, rawState?.gameOver == nil else { return }
         timer = Timer.scheduledTimer(withTimeInterval: Self.publishInterval(s), repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -622,22 +853,28 @@ final class GameStore {
     func togglePause() { setSpeed(speed == 0 ? 1 : 0) }
 
     func tick() {
-        guard state != nil, speed > 0 else { return }
+        guard rawState != nil, speed > 0 else { return }
         dayDebt += Self.speeds[speed].daysPerSecond * Self.publishInterval(speed)
         let days = Int(dayDebt)
         guard days > 0 else { return }
         dayDebt -= Double(days)
-        // Simulate on a local copy, then publish once: one UI update per frame no matter how many days pass.
-        // Move `pendingTickState` out and nil it immediately so CoW doesn't duplicate GameState arrays on scroll ticks.
+        let deferring = isScrollDeferred || ProcessInfo.processInfo.systemUptime < deferTicksUntil
+        // Simulate on a solely owned local value (refcount == 1), then publish once: zero CoW clones on normal ticks.
+        let startMonth: YM
         var s: GameState
-        if pendingTickState != nil {
-            s = pendingTickState!
-            pendingTickState = nil
+        if let pending = pendingTickState.take() {
+            s = pending
+            startMonth = pendingTickStartMonth ?? s.date.ym
+            pendingTickStartMonth = nil
+        } else if !deferring {
+            guard let cur = rawState.take() else { return }
+            s = cur
+            startMonth = s.date.ym
         } else {
-            s = state!
+            guard let cur = rawState else { return }
+            s = cur
+            startMonth = s.date.ym
         }
-        let startMonth = pendingTickStartMonth ?? s.date.ym
-        pendingTickStartMonth = nil
         var training = Set<UUID>()
         if showRunReports {
             for r in s.runs where r.status != .done && r.status != .cancelled {
@@ -645,6 +882,7 @@ final class GameStore {
             }
         }
         var finished: UUID? = nil
+        var urgentID: UUID? = nil
         for _ in 0..<days {
             Sim.advanceDay(&s)
             if showRunReports, !training.isEmpty,
@@ -653,33 +891,39 @@ final class GameStore {
                 break
             }
             // Only urgent decisions stop the clock; offers wait in the inbox.
-            if s.gameOver != nil || s.pauseRequested || s.decisions.contains(where: Alerts.isUrgent) { break }
+            if s.gameOver != nil || s.pauseRequested { break }
+            if let u = s.decisions.first(where: Alerts.isUrgent)?.id {
+                urgentID = u
+                break
+            }
         }
         var reason: String? = nil
         if s.pauseRequested {
             s.pauseRequested = false
             reason = s.alerts.first(where: { !$0.seen && s.pauseKinds.contains($0.kind) })?.title ?? "Something needs your attention"
         }
-        let urgent = s.decisions.contains(where: Alerts.isUrgent)
-        let stop = s.gameOver != nil || urgent || reason != nil || finished != nil
-        let deferring = isScrollDeferred || ProcessInfo.processInfo.systemUptime < deferTicksUntil
+        if urgentID == nil && s.gameOver == nil && (finished != nil || reason != nil) {
+            urgentID = s.decisions.first(where: Alerts.isUrgent)?.id
+        }
+        let stop = s.gameOver != nil || urgentID != nil || reason != nil || finished != nil
         if !stop && deferring {
             pendingTickState = s
             pendingTickStartMonth = startMonth
             return
         }
-        commitTick(s, startMonth: startMonth, stop: stop, reason: reason, finished: finished, urgent: urgent)
+        commitTick(s, startMonth: startMonth, stop: stop, reason: reason, finished: finished, urgentID: urgentID)
     }
 
-    private func commitTick(_ s: GameState, startMonth: YM, stop: Bool, reason: String?, finished: UUID?, urgent: Bool) {
+    private func commitTick(_ s: GameState, startMonth: YM, stop: Bool, reason: String?, finished: UUID?, urgentID: UUID?) {
         state = s
         let minInterval: TimeInterval = speed >= 5 ? 1.0 : 0.75
         let intelligenceDue = (ProcessInfo.processInfo.systemUptime - lastIntelligenceRefresh) >= minInterval
-        refreshDerived(intelligence: stop || s.date.ym != startMonth || intelligenceDue)
+        refreshDerived(intelligence: stop || s.date.ym != startMonth || intelligenceDue,
+                       urgentID: .some(s.gameOver != nil ? nil : urgentID))
         if let finished { reportRunID = finished }
         if stop {
             setSpeed(0)
-            pauseReason = reason ?? (urgent ? "A decision needs you" : nil)
+            pauseReason = reason ?? (urgentID != nil && s.gameOver == nil ? "A decision needs you" : nil)
         }
         if s.date.ym != startMonth {
             save()
@@ -690,10 +934,11 @@ final class GameStore {
     /// Advance exactly one day (for the "step" button).
     func step() {
         flushPendingTick(force: true)
-        guard state != nil else { return }
-        Sim.advanceDay(&state!)
-        state!.pauseRequested = false
-        refreshDerived()
+        guard var s = rawState.take() else { return }
+        Sim.advanceDay(&s)
+        s.pauseRequested = false
+        state = s
+        refreshDerived(intelligence: true, rebuildAdvice: true)
     }
 
     // MARK: Chief of Staff, inbox, alerts
@@ -740,31 +985,34 @@ final class GameStore {
     @discardableResult
     func act(_ success: String? = nil, _ action: (inout GameState) -> String?) -> Bool {
         flushPendingTick(force: true)
-        guard state != nil else { return false }
-        if let err = StableID.drawing({ action(&state!) }) {
+        guard var s = rawState.take() else { return false }
+        if let err = StableID.drawing({ action(&s) }) {
+            rawState = s
             show(err, error: true)
             return false
         }
-        refreshDerived()
+        state = s
+        refreshDerived(intelligence: true, rebuildAdvice: true)
         if let success { show(success) }
         return true
     }
 
     func mutate(_ action: (inout GameState) -> Void) {
         flushPendingTick(force: true)
-        guard state != nil else { return }
-        StableID.drawing { action(&state!) }
-        refreshDerived()
+        guard var s = rawState.take() else { return }
+        StableID.drawing { action(&s) }
+        state = s
+        refreshDerived(intelligence: true, rebuildAdvice: true)
     }
 
     /// Lightweight mutation for pure UI/read-tracking flags (`unreadNews`, `dismissAlert`, `lastLook`, `markBriefingSeen`).
     /// Updates chrome snapshots without rebuilding the leaderboard, rival watch or advisor.
     func mutateUI(_ action: (inout GameState) -> Void) {
         flushPendingTick(force: true)
-        guard state != nil else { return }
-        StableID.drawing { action(&state!) }
-        lastState = state
-        refreshChrome(state)
+        guard var s = rawState.take() else { return }
+        StableID.drawing { action(&s) }
+        state = s
+        refreshChrome(s)
     }
 
     func show(_ message: String, error: Bool = false) {
@@ -871,12 +1119,12 @@ final class GameStore {
     private static let saveQueue = DispatchQueue(label: "TensorTycoon.save", qos: .utility)
 
     /// File of the game in progress.
-    var currentSaveURL: URL? { state.map { Self.saveDirectory.appendingPathComponent(Self.fileName(for: $0)) } }
+    var currentSaveURL: URL? { rawState.map { Self.saveDirectory.appendingPathComponent(Self.fileName(for: $0)) } }
 
     /// Encodes and writes on a background queue so saving never stalls the UI.
     func save(force: Bool = false, announce: Bool = false) {
         flushPendingTick(force: true)
-        guard var s = state, let url = currentSaveURL else { return }
+        guard var s = rawState, let url = currentSaveURL else { return }
         s.idStream = StableID.current
         if !force && Date().timeIntervalSince(lastSave) < 12 { return }
         lastSave = Date()
@@ -894,7 +1142,7 @@ final class GameStore {
     /// Writes the save before returning: used when quitting or relaunching for an update.
     func saveNow() {
         flushPendingTick(force: true)
-        guard var s = state, let url = currentSaveURL else { return }
+        guard var s = rawState, let url = currentSaveURL else { return }
         s.idStream = StableID.current
         lastSave = Date()
         if let err = Self.saveQueue.sync(execute: { Self.write(s, to: url) }) { show("Couldn't save the game: \(err)", error: true) }
@@ -929,15 +1177,17 @@ final class GameStore {
         let key = "\(Self.fileName(for: s))|\(ym.year)-\(ym.month)"
         guard ym.month % 3 == 1, key != lastAutosave else { return }
         lastAutosave = key
+        cachedAutosaves = nil
         let dir = Self.autosaveFolder(company: Self.fileName(for: s))
         let url = dir.appendingPathComponent(String(format: "%04d-%02d.json", ym.year, ym.month))
         var s = s
         s.idStream = StableID.current
-        Self.saveQueue.async {
+        Self.saveQueue.async { [weak self] in
             Self.write(s, to: url)
             let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil))?
                 .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent > $1.lastPathComponent } ?? []
             for old in files.dropFirst(8) { try? FileManager.default.removeItem(at: old) }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.cachedAutosaves = nil } }
         }
     }
 
@@ -949,18 +1199,27 @@ final class GameStore {
         var label: String { GameCalendar.date(year, month, 1).gameMonth }
     }
 
-    /// The current game's autosaves, newest first (read from the file names, so it's instant).
+    /// The current game's autosaves, newest first (cached briefly so SwiftUI bodies don't hit disk repeatedly).
     func autosaves() -> [AutosaveInfo] {
-        guard let s = state else { return [] }
-        let dir = Self.autosaveFolder(company: Self.fileName(for: s))
+        guard let s = rawState else { return [] }
+        let file = Self.fileName(for: s)
+        let ym = s.date.ym
+        let key = "\(file)|\(ym.year)-\(ym.month)|\(lastAutosave)"
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cached = cachedAutosaves, cached.key == key, (now - cached.loadedAt) < 3.0 {
+            return cached.items
+        }
+        let dir = Self.autosaveRoot.appendingPathComponent(file.replacingOccurrences(of: ".json", with: ""), isDirectory: true)
         let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        return files.compactMap { url -> AutosaveInfo? in
+        let items = files.compactMap { url -> AutosaveInfo? in
             let parts = url.deletingPathExtension().lastPathComponent.split(separator: "-").compactMap { Int($0) }
             guard url.pathExtension == "json", parts.count == 2, (1...12).contains(parts[1]) else { return nil }
             return AutosaveInfo(url: url, year: parts[0], month: parts[1])
         }
         .filter { GameCalendar.date($0.year, $0.month, 1) < s.date }
         .sorted { ($0.year, $0.month) > ($1.year, $1.month) }
+        cachedAutosaves = (key: key, loadedAt: now, items: items)
+        return items
     }
 
     /// Go back to an autosave. The game in progress is replaced.
@@ -1008,6 +1267,7 @@ final class GameStore {
             let repaired = SaveRepairs.taken()
             pendingTickState = nil
             pendingTickStartMonth = nil
+            cachedAutosaves = nil
             clearTransientUI()
             showEraIntro = false
             navBack.removeAll()
@@ -1016,9 +1276,12 @@ final class GameStore {
             StableID.resume(s)   // 3.7: a loaded game keeps drawing IDs where it left off
             Self.migrate(&s)
             BenchmarkCatalog.resetCache()
+            RivalIntel.resetIndexCache()
             lastCustomChipCount = -1
+            derivedIsEmpty = true
+            lastState = nil
             state = s
-            refreshDerived()
+            refreshDerived(intelligence: true, rebuildAdvice: true)
             screen = .dashboard
             setSpeed(0)
             ImageLibrary.prewarm(Self.prewarmHeroes)

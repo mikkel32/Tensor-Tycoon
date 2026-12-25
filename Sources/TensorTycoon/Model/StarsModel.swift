@@ -292,6 +292,12 @@ struct StarProfile: Codable, Hashable, Identifiable {
     @D var awards: [String] = []
     /// Months in a row their want has gone unmet.
     @D var unmetMonths: Int = 0
+    /// Last known employee traits (persisted so alumni/boomerangs keep their real role, skill, and salary).
+    @D var role: Role? = nil
+    @D var skill: Double = 0
+    @D var lastSalary: Double = 0
+    /// Day index (`RivalIntel.dayIndex`) of the last direct `starGrant` for each lever raw value (180d cooldown).
+    @D var lastGrantDays: [String: Int] = [:]
     /// Newest first.
     @D var story: [StarBeat] = []
 }
@@ -314,6 +320,8 @@ struct StarOffer: Codable, Hashable {
     var started: Date
     var decision: UUID? = nil
     @D var outgoing: Bool = false
+    /// Saved multiplier for outgoing raid counter-offers (avoids year-boundary drift across 2024.5).
+    @D var mult: Double = 0
 }
 
 /// A star who left: where to, why, and whether they've asked to come back.
@@ -367,6 +375,8 @@ struct StarsState: Codable, Hashable, DefaultValue {
     @D var haloUntil: Date? = nil
     /// Headcount at the last sync (a hire or departure triggers the next one).
     @D var synced: Int = -1
+    /// Deterministic employee-ID fingerprint at the last sync (catches same-count hire+departure churn).
+    @D var syncedKey: String = ""
     /// Running totals.
     @D var wars: Int = 0
     @D var warsWon: Int = 0

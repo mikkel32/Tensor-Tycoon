@@ -70,12 +70,15 @@ struct DramaCard: View {
         Card {
             CardHeader("Headlines & crises", symbol: "flame.fill",
                        subtitle: "Fires, blackouts, leaks, lawsuits, scandals and lucky breaks — and how you answered. A few a year; ignored ones take the safe answer.")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading, spacing: 6) {
+            EqualColumns(minWidth: 150, spacing: 8, maxColumns: 3) {
                 Pill(text: "\(Fmt.plural(d.count, "event")) this game", color: .orange, symbol: "bolt.fill")
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .help("Total dramatic events triggered in this playthrough.")
                 Pill(text: "\(Fmt.int(d.answered)) answered yourself", color: .blue, symbol: "hand.raised.fill")
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .help("Events where you chose a response rather than taking the inbox default.")
                 Pill(text: "\(seen.count) of \(Drama.catalog.count) kinds seen", color: .purple, symbol: "square.grid.3x3.fill")
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .help("Unique event types encountered out of \(Drama.catalog.count) in the catalog.")
             }
             if let p = pending {
@@ -111,9 +114,10 @@ struct DramaCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if !fixes.isEmpty {
                         Text("Lasting fixes (\(fixes.count))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 185), spacing: 6)], alignment: .leading, spacing: 6) {
+                        EqualColumns(minWidth: 185, spacing: 6, maxColumns: 6) {
                             ForEach(fixes.indices, id: \.self) { i in
                                 Pill(text: fixes[i].label, color: .green, symbol: fixes[i].symbol)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                     .help("Permanent safeguard gained from a previous event response.")
                             }
                         }
@@ -129,7 +133,7 @@ struct DramaCard: View {
                                message: "Fires, leaks, audits and lucky breaks arrive a few times a year. Nothing dramatic has landed so far.",
                                compact: true)
             } else {
-                LazyVStack(spacing: 8) {
+                VStack(spacing: 8) {
                     ForEach(Array(d.log.prefix(showAll ? 40 : 6))) { r in
                         DramaRow(record: r)
                     }
@@ -145,7 +149,7 @@ struct DramaCard: View {
                 }
             }
             DisclosureGroup("What can happen (\(Drama.catalog.count) kinds)") {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 8)], alignment: .leading, spacing: 6) {
+                EqualColumns(minWidth: 260, spacing: 8, maxColumns: 6) {
                     ForEach(Drama.catalog, id: \.id) { def in
                         let hasSeen = seen.contains(def.id)
                         HStack(alignment: .top, spacing: 6) {
@@ -157,6 +161,7 @@ struct DramaCard: View {
                                 Text(def.blurb).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .help(def.blurb)
                         .accessibilityLabel("\(def.name): \(hasSeen ? "seen" : "not yet seen"). \(def.blurb)")
                     }
@@ -174,7 +179,7 @@ struct DramaRow: View {
     var body: some View {
         let def = Drama.byID[record.event]
         HStack(alignment: .top, spacing: 10) {
-            Photo(key: def?.image ?? "network")
+            Photo(key: def?.image ?? "network", size: .icon)
                 .frame(width: 84, height: 60)
                 .clipShape(.rect(cornerRadius: 6))
                 .accessibilityHidden(true)

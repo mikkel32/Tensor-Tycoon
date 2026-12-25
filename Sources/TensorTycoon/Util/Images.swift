@@ -126,16 +126,38 @@ enum ImageLibrary {
         size.rawValue <= Size.card.rawValue ? small : large
     }
 
+    private struct CacheID: Hashable {
+        let key: String
+        let size: Size
+    }
+
+    private struct TooltipKey: Hashable {
+        let key: String?
+        let illustrative: Bool
+        let prefix: String
+    }
+
+    private static var nsKeyCache: [CacheID: NSString] = [:]
+    private static var tooltipCache: [TooltipKey: String] = [:]
+    private static var illustrativeLabelCache: [String: String] = [:]
+
+    private static func nsCacheKey(_ key: String, size: Size) -> NSString {
+        let id = CacheID(key: key, size: size)
+        if let existing = nsKeyCache[id] { return existing }
+        let created = "\(key)@\(size.rawValue)" as NSString
+        nsKeyCache[id] = created
+        return created
+    }
+
     /// Fast O(1) memory cache lookup — never hits disk or decodes on the main thread.
     static func cached(_ key: String, size: Size) -> NSImage? {
-        let cacheKey = "\(key)@\(size.rawValue)" as NSString
-        return cache(for: size).object(forKey: cacheKey)
+        cache(for: size).object(forKey: nsCacheKey(key, size: size))
     }
 
     /// Asynchronous off-main-thread decode with deduplication, cached on `@MainActor`.
     static func load(_ key: String, size: Size) async -> NSImage? {
-        let rawKey = "\(key)@\(size.rawValue)"
-        let nsKey = rawKey as NSString
+        let nsKey = nsCacheKey(key, size: size)
+        let rawKey = nsKey as String
         let targetCache = cache(for: size)
         if let img = targetCache.object(forKey: nsKey) { return img }
         if missing.contains(key) { return nil }
@@ -167,7 +189,7 @@ enum ImageLibrary {
 
     /// Synchronous decode (kept for offscreen/CLI tools and tests; interactive views use `cached`/`load`).
     static func image(_ key: String, size: Size) -> NSImage? {
-        let cacheKey = "\(key)@\(size.rawValue)" as NSString
+        let cacheKey = nsCacheKey(key, size: size)
         let targetCache = cache(for: size)
         if let img = targetCache.object(forKey: cacheKey) { return img }
         if missing.contains(key) { return nil }
@@ -195,19 +217,32 @@ enum ImageLibrary {
 
     static func credit(_ key: String) -> ImageCredit? { ImageCredits.byID[key] }
 
+    /// Memoized VoiceOver label for a photo so body re-evaluations skip dictionary lookups and string formatting.
+    static func accessibilityLabel(_ key: String, illustrative: Bool) -> String {
+        if !illustrative { return ImageCredits.byID[key]?.subject ?? "Photo" }
+        if let cached = illustrativeLabelCache[key] { return cached }
+        let label = "Illustrative photo: \(ImageCredits.byID[key]?.subject ?? "Photo")"
+        illustrativeLabelCache[key] = label
+        return label
+    }
+
     /// The tooltip for a photo: what it really shows, who took it and the licence. `illustrative` says it stands in
     /// for something else; `prefix` is put in front (e.g. why an accelerator's photo is a stand-in). Built here, not in
     /// view expressions, so SwiftUI's `.help` overloads stay cheap to type-check.
     static func tooltip(_ key: String?, illustrative: Bool = false, prefix: String = "") -> String {
+        let tk = TooltipKey(key: key, illustrative: illustrative, prefix: prefix)
+        if let cached = tooltipCache[tk] { return cached }
         var t = prefix
         guard let key, let c = credit(key) else {
             if illustrative && t.isEmpty { t = "Illustrative photo" }
+            tooltipCache[tk] = t
             return t
         }
         if !t.isEmpty { t += " " }
         t += illustrative ? "Illustrative photo — actually shows: " : "Photo: "
         t += c.subject
         t += " · " + c.author + " · " + c.license + " · Wikimedia Commons"
+        tooltipCache[tk] = t
         return t
     }
 
@@ -247,14 +282,18 @@ struct Photo: View {
     var thumb = true
     var size: ImageLibrary.Size? = nil
     var illustrative = false
+
+    private struct LoadKey: Hashable {
+        let key: String
+        let size: ImageLibrary.Size
+    }
+
     @State private var loaded: NSImage? = nil
-    @State private var loadedKey: String = ""
+    @State private var loadedKey: LoadKey? = nil
 
     private var bucket: ImageLibrary.Size {
         size ?? (thumb ? .card : .banner)
     }
-
-    private var cacheKey: String { "\(key)@\(bucket.rawValue)" }
 
     var body: some View {
         if illustrative || contentMode == .fill {
@@ -267,27 +306,22 @@ struct Photo: View {
         }
     }
 
-    /// What VoiceOver reads for the photo: its credited subject, and whether it only stands in for the real thing.
-    private var accessibilityText: String {
-        let subject = ImageCredits.byID[key]?.subject ?? "Photo"
-        return illustrative ? "Illustrative photo: \(subject)" : subject
-    }
-
     @ViewBuilder private var decoded: some View {
-        let img = ImageLibrary.cached(key, size: bucket) ?? (loadedKey == cacheKey ? loaded : nil)
+        let currentKey = LoadKey(key: key, size: bucket)
+        let img = ImageLibrary.cached(key, size: bucket) ?? (loadedKey == currentKey ? loaded : nil)
         if let img {
             Image(nsImage: img)
                 .resizable()
                 .interpolation(.medium)
                 .aspectRatio(contentMode: contentMode)
-                .accessibilityLabel(accessibilityText)
+                .accessibilityLabel(ImageLibrary.accessibilityLabel(key, illustrative: illustrative))
         } else {
             LinearGradient(colors: [.indigo.opacity(0.28), .cyan.opacity(0.16)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                .task(id: cacheKey) {
-                    let result = await ImageLibrary.load(key, size: bucket)
+                .task(id: currentKey) {
+                    let result = await ImageLibrary.load(key, size: currentKey.size)
                     guard !Task.isCancelled else { return }
                     loaded = result
-                    loadedKey = cacheKey
+                    loadedKey = currentKey
                 }
         }
     }

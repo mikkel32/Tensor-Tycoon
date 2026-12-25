@@ -192,49 +192,31 @@ struct LeaderboardView: View {
     private func modelTable(_ d: Derived, set: [Benchmark], f: Leaderboard.Filter, colors: [String: Color], isSmallLab: Bool, indieModelID: String?) -> some View {
         let cols = Array(set.prefix(4))
         let byBench = d.benchmarks.first { $0.id == sortKey }
-        let entries = d.board.filter { f.includes($0) }.sorted { a, b in
-            switch sortKey {
-            case "capability":
-                if a.capability != b.capability { return a.capability > b.capability }
-                if a.index != b.index { return a.index > b.index }
-                return a.id < b.id
-            case "arena":
-                if a.arena != b.arena { return a.arena > b.arena }
-                if a.capability != b.capability { return a.capability > b.capability }
-                return a.id < b.id
-            case "date":
-                if a.date != b.date { return a.date > b.date }
-                if a.index != b.index { return a.index > b.index }
-                return a.id < b.id
-            case "price":
-                let pa = a.price ?? .infinity, pb = b.price ?? .infinity
-                if pa != pb { return pa < pb }
-                if a.index != b.index { return a.index > b.index }
-                return a.id < b.id
-            case "tps":
-                let ta = a.tps ?? 0, tb = b.tps ?? 0
-                if ta != tb { return ta > tb }
-                if a.index != b.index { return a.index > b.index }
-                return a.id < b.id
-            case "horizon":
-                if a.horizon != b.horizon { return a.horizon > b.horizon }
-                if a.index != b.index { return a.index > b.index }
-                return a.id < b.id
-            case "index":
-                if a.index != b.index { return a.index > b.index }
-                if a.capability != b.capability { return a.capability > b.capability }
-                return a.id < b.id
-            default:
-                if let bm = byBench {
-                    let sa = a.score(bm), sb = b.score(bm)
-                    if sa != sb { return sa > sb }
-                } else if a.c != b.c {
-                    return a.c > b.c
+        let ascending = sortKey == "price"
+        let keyed: [(entry: Leaderboard.Entry, primary: Double, secondary: Double)] = d.board
+            .filter { f.includes($0) }
+            .map { e in
+                switch sortKey {
+                case "capability": (e, e.capability, e.index)
+                case "arena": (e, e.arena, e.capability)
+                case "date": (e, e.date.timeIntervalSinceReferenceDate, e.index)
+                case "price": (e, e.price ?? .infinity, e.index)
+                case "tps": (e, e.tps ?? 0, e.index)
+                case "horizon": (e, e.horizon, e.index)
+                case "index": (e, e.index, e.capability)
+                default:
+                    if let bm = byBench {
+                        (e, e.score(bm), e.index)
+                    } else {
+                        (e, e.c, e.index)
+                    }
                 }
-                if a.index != b.index { return a.index > b.index }
-                return a.id < b.id
             }
-        }
+        let entries = keyed.sorted { a, b in
+            if a.primary != b.primary { return ascending ? a.primary < b.primary : a.primary > b.primary }
+            if a.secondary != b.secondary { return a.secondary > b.secondary }
+            return a.entry.id < b.entry.id
+        }.map(\.entry)
         Card(padding: 0) {
             if entries.isEmpty {
                 EmptyStateView(symbol: "line.3.horizontal.decrease.circle",
@@ -315,11 +297,18 @@ private struct IndieEligibilityPill: View {
     let indieModelID: String?
 
     var body: some View {
-        let isTopPick = entry.isPlayer && indieModelID == entry.id
+        let canIndie = entry.isPlayer && entry.released
+        let isTopPick = canIndie && indieModelID == entry.id
         if let p = entry.paramsB, p > 0, p <= 16.0 {
-            Pill(text: "≤16B", color: .teal, symbol: "sparkles")
-                .help("Indie-eligible (\(Fmt.params(p)) params ≤ 16B)\(isTopPick ? " — your top Indie & Efficiency contest entry" : "").")
-                .accessibilityLabel("Indie eligible, \(Fmt.params(p)) parameters")
+            if canIndie {
+                Pill(text: "≤16B", color: .teal, symbol: "sparkles")
+                    .help("Indie-eligible (\(Fmt.params(p)) params ≤ 16B)\(isTopPick ? " — your top Indie & Efficiency contest entry" : "").")
+                    .accessibilityLabel("Indie eligible, \(Fmt.params(p)) parameters")
+            } else {
+                Pill(text: "≤16B", color: .secondary)
+                    .help("Compact model (\(Fmt.params(p)) params ≤ 16B).")
+                    .accessibilityLabel("\(Fmt.params(p)) parameters")
+            }
         } else if isTopPick {
             Pill(text: isSmallLab ? "Indie" : "≤32 H100e", color: .teal, symbol: "sparkles")
                 .help(isSmallLab
@@ -479,7 +468,7 @@ private struct LabTable: View {
                                    action: filterActive ? resetFilters : nil,
                                    compact: true)
                 } else {
-                    LazyVStack(spacing: 0) {
+                    VStack(spacing: 0) {
                         ForEach(lines) { line in
                             LabRowView(line: line, leader: leader, now: now, color: colors[line.id] ?? Color.gray,
                                        isSmallLab: isSmallLab, indieModelID: indieModelID,
@@ -647,7 +636,7 @@ private struct ModelHistory: View {
     let indieModelID: String?
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 4) {
             ForEach(models.prefix(12)) { m in
                 HStack(spacing: 10) {
                     Text(m.model).font(.caption.weight(.medium)).lineLimit(1).frame(width: 170, alignment: .leading)

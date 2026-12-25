@@ -194,7 +194,18 @@ enum StrategyEvents {
                 Sim.news(&s, "You refused a swarm audit", "Commentators call it reckless. Brand −6.", .policy, good: false)
             }
         case ("merger_offer", 0):
-            if let err = s.acquireRival(d.ref, stockShare: s.isPublicProgram ? 0 : 0.5, priceOverride: d.amount) {
+            guard let c = s.competitors.first(where: { $0.id == d.ref }) else {
+                Sim.news(&s, "The merger fell through", "Unknown lab.", .competitor, good: false)
+                return
+            }
+            let stake = clamp(s.rivalStakes[c.id] ?? 0, 0, 1)
+            let netPrice: Double
+            if let deal = s.pendingDeals.first(where: { $0.decisionID == d.id }) {
+                netPrice = max(0, deal.price * RivalLifecycle.playerBidMultiplier(s, targetID: c.id)) * (1 - stake)
+            } else {
+                netPrice = Acquisitions.price(c, s) * 0.85
+            }
+            if let err = s.acquireRival(d.ref, stockShare: s.isPublicProgram ? 0 : 0.5, priceOverride: netPrice) {
                 Sim.news(&s, "The merger fell through", err, .competitor, good: false)
             }
         case ("merger_offer", _):

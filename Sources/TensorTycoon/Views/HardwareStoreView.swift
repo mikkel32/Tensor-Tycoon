@@ -848,6 +848,8 @@ struct AcceleratorDetail: View {
                 }
                 .padding(20)
             }
+            .scrollContentBackground(.visible)
+            .background(Color(nsColor: .windowBackgroundColor))
         }
         .frame(width: 900, height: 720)
         .onAppear {

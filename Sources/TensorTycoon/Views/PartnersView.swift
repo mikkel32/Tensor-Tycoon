@@ -173,11 +173,13 @@ private struct ActivePartnerCard: View {
                     .help("End the \(def.name) agreement early (penalty applies).")
                     .accessibilityLabel("Break \(def.name) deal")
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), alignment: .leading, spacing: 10) {
-                stat("Discount", "\(Int((p.discount * 100).rounded()))%")
-                stat("Early access", p.earlyMonths > 0 ? Fmt.plural(p.earlyMonths, "month") : "—")
-                stat("Allocation", "\(Fmt.trim(p.allocationMult, 1))×")
-                stat("MFU bonus", "+\(Int((p.mfuBonus * 100).rounded())) pts")
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
+                GridRow {
+                    stat("Discount", "\(Int((p.discount * 100).rounded()))%")
+                    stat("Early access", p.earlyMonths > 0 ? Fmt.plural(p.earlyMonths, "month") : "—")
+                    stat("Allocation", "\(Fmt.trim(p.allocationMult, 1))×")
+                    stat("MFU bonus", "+\(Int((p.mfuBonus * 100).rounded())) pts")
+                }
             }
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
@@ -201,5 +203,6 @@ private struct ActivePartnerCard: View {
             Text(v).font(.headline.monospacedDigit())
             Text(k).font(.caption2).foregroundStyle(.secondary)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

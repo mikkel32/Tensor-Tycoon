@@ -13,25 +13,31 @@ struct MainMenuView: View {
     @State private var showChallenges = false   // 3.5: scenarios
 
     var body: some View {
-        ZStack {
-            Photo(key: "supercomputer", thumb: false)
-                .ignoresSafeArea()
-                .overlay(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black.opacity(0.45), location: 0.0),
-                            .init(color: .black.opacity(0.62), location: 0.45),
-                            .init(color: .black.opacity(0.90), location: 1.0),
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .ignoresSafeArea()
-                )
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                    .padding(.horizontal, 36)
+                    .padding(.top, 44)
+                    .padding(.bottom, 28)
+                    .frame(maxWidth: 1400, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .background {
+                        Photo(key: "supercomputer", thumb: false)
+                            .overlay(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .black.opacity(0.45), location: 0.0),
+                                        .init(color: .black.opacity(0.68), location: 0.55),
+                                        .init(color: Color(nsColor: .windowBackgroundColor), location: 1.0),
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                    }
+                    .clipped()
 
-            ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
-                    header
                     UpdateBanner()
                         .animation(.spring(duration: 0.4), value: updater.updateAvailable)
                     HStack(alignment: .top, spacing: 22) {
@@ -40,12 +46,16 @@ struct MainMenuView: View {
                     }
                 }
                 .padding(.horizontal, 36)
-                .padding(.top, 52)
+                .padding(.top, 26)
                 .padding(.bottom, 36)
                 .frame(maxWidth: 1400)
                 .frame(maxWidth: .infinity)
             }
+            .background(Color(nsColor: .windowBackgroundColor))
         }
+        .scrollContentBackground(.visible)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .environment(\.colorScheme, .dark)
         .task { saves = await GameStore.loadSaveList() }
         .confirmationDialog("Move \(deleting?.company ?? "this save") to the Trash?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible) {
@@ -159,7 +169,7 @@ struct MainMenuView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("Starting era").font(.subheadline.weight(.semibold))
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12)], spacing: 12) {
+                EqualColumns(minWidth: 220, spacing: 12, maxColumns: 5) {
                     ForEach(Era.all) { era in
                         EraCard(era: era, selected: settings.eraID == era.id, difficulty: settings.difficulty) {
                             settings.eraID = era.id
@@ -261,7 +271,7 @@ struct MainMenuView: View {
             }
         }
         .padding(22)
-        .background(Color(nsColor: .windowBackgroundColor).opacity(0.95), in: .rect(cornerRadius: 22))
+        .background(.background.secondary, in: .rect(cornerRadius: 22))
         .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Theme.hairline, lineWidth: 1))
         .environment(\.colorScheme, .dark)
     }
@@ -269,7 +279,7 @@ struct MainMenuView: View {
     private var continueCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Continue").font(.title2.weight(.bold))
-            LazyVStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
                 ForEach(saves) { save in
                     HStack {
                         Button {
@@ -300,7 +310,7 @@ struct MainMenuView: View {
             }
         }
         .padding(22)
-        .background(Color(nsColor: .windowBackgroundColor).opacity(0.95), in: .rect(cornerRadius: 22))
+        .background(.background.secondary, in: .rect(cornerRadius: 22))
         .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Theme.hairline, lineWidth: 1))
         .environment(\.colorScheme, .dark)
     }
@@ -365,7 +375,7 @@ private struct TraitPicker: View {
                 Text("Lab doctrine (\(LabDoctrine.allCases.count))").font(.subheadline.weight(.semibold))
                 Text("Shapes your lab's core tradeoffs and synergies.").font(.caption).foregroundStyle(.secondary)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 8, alignment: .top)], spacing: 8) {
+            EqualColumns(minWidth: 170, spacing: 8, maxColumns: 6) {
                 ForEach(LabDoctrine.allCases) { d in
                     let isSelected = doctrine == d
                     let tip = ([d.tagline] + d.pros.map { "+ \($0)" } + d.cons.map { "− \($0)" }).joined(separator: "\n")
@@ -397,7 +407,7 @@ private struct TraitPicker: View {
                 Text("Your founder's experience before day one.").font(.caption).foregroundStyle(.secondary)
             }
             .padding(.top, 4)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 8, alignment: .top)], spacing: 8) {
+            EqualColumns(minWidth: 170, spacing: 8, maxColumns: 6) {
                 ForEach(FounderBackground.choosable) { b in
                     let isSelected = background == b
                     let tip = ([b.blurb] + b.perks.map { "• \($0)" }).joined(separator: "\n")
@@ -438,7 +448,7 @@ private struct SignaturePicker: View {
                 Text("A research programme only your lab has, working from day one in any era.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
+            EqualColumns(minWidth: 150, spacing: 8, maxColumns: 6) {
                 ForEach(SignatureSecret.allCases) { sig in
                     Button { signature = sig } label: {
                         VStack(alignment: .leading, spacing: 4) {
@@ -497,7 +507,7 @@ private struct FoundingDrawbackNote: View {
                         .font(.caption2).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 6)], spacing: 6) {
+                EqualColumns(minWidth: 210, spacing: 6, maxColumns: 5) {
                     ForEach(cards) { c in
                         HStack(spacing: 6) {
                             Image(systemName: c.symbol).font(.caption2).foregroundStyle(.orange).frame(width: 14)
@@ -546,7 +556,7 @@ private struct BuildSynergyPreview: View {
             }
 
             if !active.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 8, alignment: .top)], spacing: 8) {
+                EqualColumns(minWidth: 250, spacing: 8, maxColumns: 4) {
                     ForEach(active) { syn in
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
@@ -568,7 +578,7 @@ private struct BuildSynergyPreview: View {
             }
 
             if !nearMiss.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 8, alignment: .top)], spacing: 8) {
+                EqualColumns(minWidth: 250, spacing: 8, maxColumns: 4) {
                     ForEach(nearMiss) { syn in
                         let p = syn.progress(doctrine, background, [], kit)
                         VStack(alignment: .leading, spacing: 4) {
@@ -599,7 +609,7 @@ private struct BuildSynergyPreview: View {
             }
 
             DisclosureGroup("Browse all \(TraitSynergies.all.count) synergies", isExpanded: $showAllSynergies) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 8, alignment: .top)], spacing: 8) {
+                EqualColumns(minWidth: 240, spacing: 8, maxColumns: 4) {
                     ForEach(TraitSynergies.all) { syn in
                         let isOn = activeIDs.contains(syn.id)
                         let p = syn.progress(doctrine, background, [], kit)

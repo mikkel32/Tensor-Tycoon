@@ -177,7 +177,11 @@ private struct LabIndexChart: View, Equatable {
     let mine: Double
 
     static func == (a: LabIndexChart, b: LabIndexChart) -> Bool {
-        a.comp.id == b.comp.id && a.comp.models.count == b.comp.models.count && a.mine == b.mine
+        a.comp.id == b.comp.id
+            && a.comp.models.count == b.comp.models.count
+            && a.comp.models.last?.index == b.comp.models.last?.index
+            && a.comp.models.last?.date == b.comp.models.last?.date
+            && a.mine == b.mine
     }
 
     var body: some View {
@@ -290,7 +294,7 @@ private struct LabBusinessCard: View {
         let backed = RivalEconomy.parent(c, state) != nil
         Card {
             CardHeader("Money, compute & people", symbol: "building.columns.fill", subtitle: backed ? "Its backer pays what its revenue doesn't, from a yearly budget" : "Revenue and investors pay for everything")
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3), alignment: .leading, spacing: 10) {
+            EqualColumns(minWidth: 110, spacing: 10, maxColumns: 3) {
                 ForEach(Self.figures(c, state)) { f in LabMini(label: f.label, value: f.value) }
             }
             if c.revenueHistory.count > 2 {
@@ -313,14 +317,17 @@ private struct LabBusinessCard: View {
         let field = RivalLifecycle.labsInBusiness(s).reduce(0) { $0 + $1.computeH100e }
         let monthly = c.revenueHistory.last ?? 0
         var growth = "—"
-        if let g = RivalEconomy.growth(c) { growth = (g >= 1 ? "+" : "−") + "\(Int(abs(g - 1) * 100))%" }
-        var runway = "—"
+        if let g = RivalEconomy.growth(c) {
+            let pct = abs(g - 1) * 100
+            if pct.isFinite { growth = (g >= 1 ? "+" : "−") + "\(safeChipInt(pct))%" }
+        }
         let book = s.rivalBooks[c.id] ?? RivalBook()
         // 3.8: a parent-funded lab has real cash too (what its backer has put in, less what it spent).
-        runway = RivalEconomy.runwayMonths(c).map { "\(Int($0)) mo" } ?? "Profitable"
-        if backed && book.parentBudget > 0, let r = RivalEconomy.runwayMonths(c) {
+        var runway = RivalEconomy.runwayMonths(c).map { $0.isFinite ? "\(safeChipInt($0)) mo" : "Profitable" } ?? "Profitable"
+        if backed && book.parentBudget > 0, let r = RivalEconomy.runwayMonths(c), r.isFinite {
             let burn = max(1, c.costMonth - (c.revenueHistory.last ?? 0))
-            runway = "\(Int(r)) mo + \(Int(book.parentBudget / burn)) mo of budget"
+            let budgetMonths = book.parentBudget / burn
+            runway = budgetMonths.isFinite ? "\(safeChipInt(r)) mo + \(safeChipInt(budgetMonths)) mo of budget" : "\(safeChipInt(r)) mo"
         }
         var extra: [Figure] = []
         if backed {
@@ -334,11 +341,13 @@ private struct LabBusinessCard: View {
         if let top = shift.first, let f = Nations.focus(s, c.id) {
             extra.append(Figure(label: "Specialisation edge", value: "+\(Fmt.trim(top.1 * 10, 1)) pts \(f.domains.map { $0.short.lowercased() }.joined(separator: ", ")), −\(Fmt.trim(top.1 / 3 * 10, 1)) elsewhere"))
         }
+        let revMultiple = c.revenueRun > 1e6 ? c.valuation / c.revenueRun : .nan
+        let computePct = monthly > 0 ? c.computeCostMonth / monthly * 100 : .nan
         return extra + [
             Figure(label: "Revenue / yr", value: Fmt.money(c.revenueRun)),
             Figure(label: "Growth (yoy)", value: growth),
             Figure(label: "Valuation", value: Fmt.money(c.valuation)),
-            Figure(label: "× revenue", value: c.revenueRun > 1e6 ? "\(Int(c.valuation / c.revenueRun))×" : "—"),
+            Figure(label: "× revenue", value: revMultiple.isFinite ? "\(safeChipInt(revMultiple))×" : "—"),
             Figure(label: "Cash", value: Fmt.money(c.cash)),
             Figure(label: "Runway", value: runway),
             Figure(label: "Compute", value: "\(Fmt.count(c.computeH100e)) H100e"),
@@ -346,7 +355,7 @@ private struct LabBusinessCard: View {
             Figure(label: "Compute bill / mo", value: Fmt.money(c.computeCostMonth)),
             Figure(label: "Staff", value: Fmt.int(c.headcount)),
             Figure(label: "Revenue per head", value: c.headcount > 0 ? Fmt.money(c.revenueRun / Double(c.headcount)) : "—"),
-            Figure(label: "Compute ÷ revenue", value: monthly > 0 ? "\(Int(c.computeCostMonth / monthly * 100))%" : "—"),
+            Figure(label: "Compute ÷ revenue", value: computePct.isFinite ? "\(safeChipInt(computePct))%" : "—"),
         ]
     }
 }
@@ -444,7 +453,7 @@ private struct LabRelationsCard: View {
         let id = comp.id
         let name = comp.def.name
         let raids = s.rivalEvents.filter { $0.kind == "raid" && $0.labID == id }
-        let mentions = Array(s.news.filter { ($0.category == .company || $0.category == .policy) && $0.title.contains(name) }.prefix(4))
+        let mentions = Self.recentMentions(s, name: name)
         Card {
             CardHeader("You and \(name)", symbol: "person.2.fill", subtitle: "Stakes, deals, raids, lawsuits and what you could do")
             LabStakeRow(comp: comp, state: s)
@@ -468,6 +477,16 @@ private struct LabRelationsCard: View {
             }
             if comp.alive { headhunt }
         }
+    }
+
+    private static func recentMentions(_ s: GameState, name: String) -> [NewsItem] {
+        var mentions: [NewsItem] = []
+        mentions.reserveCapacity(4)
+        for n in s.news where (n.category == .company || n.category == .policy) && n.title.range(of: name) != nil {
+            mentions.append(n)
+            if mentions.count == 4 { break }
+        }
+        return mentions
     }
 
     @ViewBuilder
@@ -589,7 +608,7 @@ private struct YourLabEdgeCard: View {
                     Text("No trait synergies unlocked yet. Pair matching doctrine, background, perks and kit cards on Strategy & Traits.")
                         .font(.caption2).foregroundStyle(.tertiary)
                 } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 6)], alignment: .leading, spacing: 6) {
+                    EqualColumns(minWidth: 155, spacing: 6, maxColumns: 3) {
                         ForEach(synergies) { syn in
                             Pill(text: syn.name, color: .green, symbol: syn.symbol)
                                 .help("\(syn.summary)\n\(syn.requirements)")
@@ -604,7 +623,7 @@ private struct YourLabEdgeCard: View {
                     Text("No branches mastered yet. Owning all 5 tiers in a branch unlocks a free capstone.")
                         .font(.caption2).foregroundStyle(.tertiary)
                 } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 6)], alignment: .leading, spacing: 6) {
+                    EqualColumns(minWidth: 155, spacing: 6, maxColumns: 3) {
                         ForEach(mastered) { branch in
                             Pill(text: branch.rawValue, color: .teal, symbol: branch.symbol)
                                 .help("All 5 tiers owned — \(branch.capstoneLabel)")

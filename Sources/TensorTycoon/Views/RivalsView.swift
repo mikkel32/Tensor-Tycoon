@@ -187,9 +187,10 @@ struct RivalsOverviewTab: View {
     var body: some View {
         let s = store.game
         let field = RivalLifecycle.standings(s, board: store.derived.board, revenue: store.derived.runRate, compute: store.derived.h100e)
+        let exitedCount = s.competitors.reduce(0) { $0 + ($1.exitNote.isEmpty ? 0 : 1) }
         VStack(alignment: .leading, spacing: 18) {
-            FieldHero(field: field, state: s)
-            FieldTiles(field: field, state: s)
+            FieldHero(field: field, state: s, exitedCount: exitedCount)
+            FieldTiles(field: field, state: s, exitedCount: exitedCount)
             FieldTableCard(field: field, state: s, open: open)
             HStack(alignment: .top, spacing: Theme.gap) {
                 FieldMomentumCard(field: field, state: s)
@@ -205,6 +206,7 @@ struct RivalsOverviewTab: View {
 private struct FieldHero: View {
     let field: [RivalStanding]
     let state: GameState
+    let exitedCount: Int
 
     var body: some View {
         let s = state
@@ -237,10 +239,9 @@ private struct FieldHero: View {
     private func subline(_ s: GameState) -> String {
         let rivals = field.filter { !$0.isPlayer }.count
         let founded = s.customLabs.count
-        let gone = s.competitors.filter { !$0.exitNote.isEmpty }.count
         var parts = ["\(Fmt.plural(rivals, "rival lab")) in business"]
-        if founded > 0 { parts.append("\(Fmt.int(founded)) founded since October 2026") }
-        if gone > 0 { parts.append("\(Fmt.int(gone)) gone") }
+        if founded > 0 { parts.append("\(Fmt.int(founded)) founded since \(s.startDate.gameMonth)") }
+        if exitedCount > 0 { parts.append("\(Fmt.int(exitedCount)) gone") }
         return parts.joined(separator: " · ")
     }
 }
@@ -248,6 +249,7 @@ private struct FieldHero: View {
 private struct FieldTiles: View {
     let field: [RivalStanding]
     let state: GameState
+    let exitedCount: Int
 
     var body: some View {
         let rivals = field.filter { !$0.isPlayer }
@@ -257,7 +259,7 @@ private struct FieldTiles: View {
         let value = rivals.reduce(0) { $0 + $1.valuation }
         KPIRow {
             StatTile(title: "Labs in the race", value: Fmt.int(rivals.count),
-                     detail: "\(Fmt.int(state.customLabs.count)) new since Oct 2026 · \(Fmt.int(state.competitors.filter { !$0.exitNote.isEmpty }.count)) gone",
+                     detail: "\(Fmt.int(state.customLabs.count)) new since \(state.startDate.gameMonth) · \(Fmt.int(exitedCount)) gone",
                      symbol: "building.2.fill", tint: .indigo)
             StatTile(title: "Best model", value: leader.map { Fmt.score($0.index) } ?? "—",
                      detail: leader.map { "\($0.flagship) · \($0.isPlayer ? "you" : $0.name)" } ?? "No models yet",
@@ -393,7 +395,13 @@ private struct RivalsMomentumChart: View, Equatable {
     let colors: [Color]
 
     static func == (a: RivalsMomentumChart, b: RivalsMomentumChart) -> Bool {
-        a.points.count == b.points.count && a.points.last?.date == b.points.last?.date && a.names == b.names && a.colors == b.colors
+        a.points.count == b.points.count
+            && a.points.first?.date == b.points.first?.date
+            && a.points.first?.index == b.points.first?.index
+            && a.points.last?.date == b.points.last?.date
+            && a.points.last?.index == b.points.last?.index
+            && a.names == b.names
+            && a.colors == b.colors
     }
 
     var body: some View {
@@ -448,7 +456,7 @@ private struct FieldMomentumCard: View {
     }
 
     static func points(_ s: GameState, labs: [String], since: Date) -> [TrajPoint] {
-        var out = RivalLifecycle.trajectories(s, labs: labs, since: since).map { TrajPoint(id: $0.id, lab: $0.lab, date: $0.date, index: $0.index) }
+        var out: [TrajPoint] = labs.isEmpty ? [] : RivalLifecycle.trajectories(s, labs: labs, since: since).map { TrajPoint(id: $0.id, lab: $0.lab, date: $0.date, index: $0.index) }
         var best = 0.0
         var started = false
         let mine = s.models.filter(\.released).sorted { ($0.releaseDate ?? $0.created) < ($1.releaseDate ?? $1.created) }

@@ -250,7 +250,7 @@ enum Families {
         let base = "\(family) \(tier.label)"
         var name = base
         var n = 2
-        while s.models.contains(where: { baseName($0.name) == name }) {
+        while s.models.contains(where: { baseName($0.name) == name }) || s.families.jobs.contains(where: { baseName($0.name) == name }) {
             name = "\(base) \(n)"
             n += 1
         }
@@ -616,34 +616,36 @@ enum Families {
         guard let t = model(j.modelID, s) else { return }
         let plan = distillPlan(s, teacher: t, tier: j.tierValue, data: j.dataValue, accelID: j.accelID, chips: j.chips)
         let fi = ensureFamily(&s, for: t, id: j.familyID)
-        var m = student(s, teacher: t, plan: plan, name: j.name, accelID: j.accelID, chips: j.chips)
-        let set = Leaderboard.indexSet(s)
-        m.index = BenchmarkCatalog.index(Leaderboard.profile(m), set: set)
-        let top = Leaderboard.entries(s, set: set, includeUnreleased: false).filter { !$0.isPlayer }.map(\.index).max() ?? 0
-        m.tier = ForecastEngine.tier(index: m.index, top: top)
+        let m = student(s, teacher: t, plan: plan, name: j.name, accelID: j.accelID, chips: j.chips)
         s.models.append(m)
+        let mi = s.models.count - 1
         s.families.families[fi].members.append(FamilyMember(modelID: m.id, tier: j.tierValue, joined: s.date))
         s.families.distilled += 1
+        rescore(&s, mi)
+        let fresh = s.models[mi]
         let famName = s.families.families[fi].name
         let cheaper = plan.studentCostPerM > 0 && plan.teacherCostPerM.isFinite ? plan.teacherCostPerM / plan.studentCostPerM : 0
-        var body = "Distilled from \(t.name): Intelligence Index \(Fmt.score(m.index)) against the teacher's \(Fmt.score(t.index))"
+        var body = "Distilled from \(t.name): Intelligence Index \(Fmt.score(fresh.index)) against the teacher's \(Fmt.score(t.index))"
             + (cheaper > 1.05 ? ", about \(Fmt.trim(cheaper, cheaper < 3 ? 1 : 0))× cheaper to serve per token." : ", sized for lower serving cost.")
-        if j.autoLaunch, s.release(m.id, api: true, openWeights: false, plan: LaunchPlan(), by: "family") == nil {
+        if j.autoLaunch, s.release(fresh.id, api: true, openWeights: false, plan: LaunchPlan(), by: "family") == nil {
             // Servers for about a third of the teacher's traffic, on the job's chips (they're free again now).
             var chips = 0
             if let a = HardwareCatalog.get(j.accelID) {
                 let b = s.bonuses
-                let k = Physics.chipsPerReplica(m, accel: a, precision: m.servingPrecision, bonuses: b)
-                let per = Physics.capacity(m, deployment: Deployment(accelID: a.id, chips: k), bonuses: b)
-                let want = max(1, Int((0.3 * t.servedTokensDay / max(per, 1)).rounded(.up)))
-                chips = min(Economy.freeChips(s, a.id) / k, want) * k
-                if chips > 0 { _ = s.deploy(m.id, accelID: a.id, chips: chips) }
+                let k = Physics.chipsPerReplica(fresh, accel: a, precision: fresh.servingPrecision, bonuses: b)
+                if k > 0 {
+                    let per = Physics.capacity(fresh, deployment: Deployment(accelID: a.id, chips: k), bonuses: b)
+                    let maxReplicas = max(1, Economy.freeChips(s, a.id) / k)
+                    let want = max(1, Operations.safeInt((0.3 * t.servedTokensDay / max(per, 1)).rounded(.up), max: maxReplicas))
+                    chips = min(Economy.freeChips(s, a.id) / k, want) * k
+                    if chips > 0 { _ = s.deploy(fresh.id, accelID: a.id, chips: chips) }
+                }
             }
             body += chips > 0 ? " Released with an API on \(Fmt.int(chips)) chips." : " Released with an API; give it chips on Models & Serving."
         }
-        Sim.news(&s, "\(m.name) joins the \(famName) family", body, .company, image: "server_room", good: true)
-        Alerts.raise(&s, .milestone, key: "family-\(m.id.uuidString)", title: "\(m.name) is ready", body: body, screen: .families, celebrate: true, cooldown: 0)
-        offerFreeTier(&s, fi, student: m.id)
+        Sim.news(&s, "\(fresh.name) joins the \(famName) family", body, .company, image: "server_room", good: true)
+        Alerts.raise(&s, .milestone, key: "family-\(fresh.id.uuidString)", title: "\(fresh.name) is ready", body: body, screen: .families, celebrate: true, cooldown: 0)
+        offerFreeTier(&s, fi, student: fresh.id)
     }
 
     /// After a cheap tier ships under the model that powers your chat app: put the free users on it? (Inbox, default yes.)
@@ -824,6 +826,7 @@ enum Families {
         m.openWeights = false
         m.evalDue = nil
         m.deployments = []
+        m.disaggregated = false
         m.demandTokensDay = 0
         m.servedTokensDay = 0
         m.capacityTokensDay = 0
@@ -883,10 +886,13 @@ enum Families {
             var chips = 0
             if let a = HardwareCatalog.get(j.accelID) {
                 let k = Physics.chipsPerReplica(fresh, accel: a, precision: fresh.servingPrecision, bonuses: b)
-                let per = Physics.capacity(fresh, deployment: Deployment(accelID: a.id, chips: k), bonuses: b)
-                let want = max(1, Int((0.25 * parent.servedTokensDay / max(per, 1)).rounded(.up)))
-                chips = min(Economy.freeChips(s, a.id) / k, want) * k
-                if chips > 0 { _ = s.deploy(fresh.id, accelID: a.id, chips: chips) }
+                if k > 0 {
+                    let per = Physics.capacity(fresh, deployment: Deployment(accelID: a.id, chips: k), bonuses: b)
+                    let maxReplicas = max(1, Economy.freeChips(s, a.id) / k)
+                    let want = max(1, Operations.safeInt((0.25 * parent.servedTokensDay / max(per, 1)).rounded(.up), max: maxReplicas))
+                    chips = min(Economy.freeChips(s, a.id) / k, want) * k
+                    if chips > 0 { _ = s.deploy(fresh.id, accelID: a.id, chips: chips) }
+                }
             }
             body += chips > 0 ? " On sale with an API on \(Fmt.int(chips)) chips." : " On sale with an API; give it chips on Models & Serving."
         }
@@ -1072,6 +1078,11 @@ extension GameState {
     mutating func resumeModelJob(_ id: UUID) -> String? {
         guard let i = families.jobs.firstIndex(where: { $0.id == id }) else { return "Not found." }
         let j = families.jobs[i]
+        guard j.paused else { return "\(j.name) is already running." }
+        guard let src = models.first(where: { $0.id == j.modelID }), !src.retired else { return "Its source model is no longer active." }
+        guard Families.perDay(self, accelID: j.accelID, chips: j.chips, bonuses: bonuses) > 0 else {
+            return "\(HardwareCatalog.get(j.accelID)?.name ?? j.accelID) can't run this job."
+        }
         if recallLeased(j.accelID, needing: j.chips) < j.chips { return "Needs \(Fmt.int(j.chips)) free chips; \(Fmt.int(Economy.freeChips(self, j.accelID))) are free.\(leasedNote(j.accelID))" }
         families.jobs[i].paused = false
         return nil

@@ -417,33 +417,113 @@ enum GovMarket {
         return clamp((sk - 60) / 12, -2, 2) + (star ? 0.6 : 0)
     }
 
-    static func odds(_ o: GovOpp, _ s: GameState, effort: CaptureEffort, lead: UUID?, price: Double, written: Double = 1, leadSkill: Double? = nil) -> Odds {
+    struct OpportunitySnapshot: Sendable {
+        var busy: Set<UUID>
+        var bestLeadSkill: Double?
+        var bestLeadStar: Bool
+        var record: (score: Double, delivered: Int, defaults: Int, text: String)
+        var salesCount: Int
+        var hasReleasedModel: Bool
+        var freeByRole: [String: Int]
+        var employeeRole: [UUID: String]
+        var pendingByRole: [String: Int]
+    }
+
+    static func effectiveLeadSkill(_ e: Employee) -> Double {
+        e.skill * ([.researcher, .mlEngineer].contains(e.role) ? 1 : 0.85)
+    }
+
+    static func snapshot(_ s: GameState) -> OpportunitySnapshot {
+        let busy = s.advanced.seconded.union(committed(s))
+        var freeByRole: [String: Int] = [:]
+        var employeeRole: [UUID: String] = [:]
+        var salesCount = 0
+        var bestLead: Employee? = nil
+        for e in s.employees {
+            employeeRole[e.id] = e.role.rawValue
+            if e.role == .sales { salesCount += 1 }
+            if !busy.contains(e.id) {
+                freeByRole[e.role.rawValue, default: 0] += 1
+                if [.researcher, .mlEngineer, .safety, .data].contains(e.role) {
+                    if let cur = bestLead {
+                        if (e.skill, e.id.uuidString) > (cur.skill, cur.id.uuidString) { bestLead = e }
+                    } else {
+                        bestLead = e
+                    }
+                }
+            }
+        }
+        var pendingByRole: [String: Int] = [:]
+        for p in s.advanced.programmes where p.status == .active && p.stage == .award {
+            let staffSet = Set(p.staff)
+            var assignedCounts: [String: Int] = [:]
+            for id in staffSet {
+                if let r = employeeRole[id] { assignedCounts[r, default: 0] += 1 }
+            }
+            for (k, n) in p.sol.staff {
+                pendingByRole[k, default: 0] += max(0, n - (assignedCounts[k] ?? 0))
+            }
+        }
+        for x in s.govMarket.opps where x.status == .submitted || x.status == .writing {
+            for (k, n) in x.sol.staff { pendingByRole[k, default: 0] += n }
+        }
+        return OpportunitySnapshot(
+            busy: busy,
+            bestLeadSkill: bestLead.map(effectiveLeadSkill),
+            bestLeadStar: bestLead?.star ?? false,
+            record: record(s),
+            salesCount: salesCount,
+            hasReleasedModel: s.models.contains { $0.released && !$0.retired },
+            freeByRole: freeByRole,
+            employeeRole: employeeRole,
+            pendingByRole: pendingByRole
+        )
+    }
+
+    static func staffShortfall(_ o: GovOpp, snapshot snap: OpportunitySnapshot) -> Int {
+        guard !o.sol.staff.isEmpty else { return 0 }
+        let isPendingSelf = o.status == .submitted || o.status == .writing
+        let leadRole = o.lead.flatMap { id in snap.busy.contains(id) ? nil : snap.employeeRole[id] }
+        var short = 0
+        for (k, n) in o.sol.staff.sorted(by: { $0.key < $1.key }) {
+            let free = (snap.freeByRole[k] ?? 0) - (leadRole == k ? 1 : 0)
+            let pending = (snap.pendingByRole[k] ?? 0) - (isPendingSelf ? (o.sol.staff[k] ?? 0) : 0)
+            short += max(0, n - max(0, free - pending))
+        }
+        return short
+    }
+
+    static func odds(_ o: GovOpp, _ s: GameState, effort: CaptureEffort, lead: UUID?, price: Double, written: Double = 1, leadSkill: Double? = nil, leadStar: Bool = false, snapshot: OpportunitySnapshot? = nil, shortfallOverride: Int? = nil) -> Odds {
         var out = Odds()
         guard let k = o.def, let a = o.agencyDef else { return out }
         out.base = o.baseRate
         let w = k.basis.weights
         let e = lead.flatMap { id in s.employees.first { $0.id == id } }
-        let skill = e.map { $0.skill * ([.researcher, .mlEngineer].contains($0.role) ? 1 : 0.85) } ?? leadSkill
-        let quality = effort.quality + leadQuality(effort, leadSkill: skill, star: e?.star ?? false) - 6 * max(0, 1 - written)
+        let skill = e.map(effectiveLeadSkill) ?? leadSkill
+        let star = e?.star ?? leadStar
+        let quality = effort.quality + leadQuality(effort, leadSkill: skill, star: star) - 6 * max(0, 1 - written)
         out.parts.append(("Proposal quality (\(effort.title.lowercased())\(skill == nil ? ", no named lead" : ""))", quality))
         // A known lab with a working model reads as lower risk, but the panel scores the proposal, not the brand.
-        let models = s.models.contains { $0.released && !$0.retired } ? 0.5 : 0
+        let models = (snapshot?.hasReleasedModel ?? s.models.contains { $0.released && !$0.retired }) ? 0.5 : 0
         let cred = clamp((s.brand - 40) / 30, -1, 1.0) + models + min(0.6, Double(s.researched.count) / 80)
         out.parts.append(("Technical credibility", cred))
-        let rec = record(s)
+        let rec = snapshot?.record ?? record(s)
         let past = (w.past / 0.5) * (rec.score + 0.5 * AdvancedProjects.rating(s, a.id))
         out.parts.append(("Past performance (\(rec.text.components(separatedBy: ":").first ?? rec.text))", past))
         var capture = 0.0
         if o.answeredNotice { capture += 1.5 }
-        capture += min(1.6, 0.45 * Double(s.employees.filter { $0.role == .sales }.count))
+        let salesCount = snapshot?.salesCount ?? s.employees.filter { $0.role == .sales }.count
+        capture += min(1.6, 0.45 * Double(salesCount))
         if let an = s.govMarket.anchor, an.status == .active, an.agency == a.id { capture += 1.2 }
-        if s.govMarket.seats.contains(where: { $0.agency == a.id }) && k.id == "task" { capture += 0.5 * Double(min(4, s.govMarket.seats.first { $0.agency == a.id }?.orders ?? 0)) / 2 }
+        if k.id == "task", let seat = s.govMarket.seats.first(where: { $0.agency == a.id && $0.ends > s.date }) {
+            capture += 0.5 * Double(min(4, seat.orders)) / 2
+        }
         out.parts.append(("Capture & relationship", capture))
         if k.payout == .programme {
             let pr = (0.95 - clamp(price, 0.75, 1.0)) * 30 * (w.price / 0.8)
             out.parts.append((o.sol.type == .grant ? "Funding requested" : "Price", pr))
         }
-        let short = staffShortfall(o, s)
+        let short = shortfallOverride ?? snapshot.map { staffShortfall(o, snapshot: $0) } ?? staffShortfall(o, s)
         if short > 0 { out.parts.append(("Staffing plan (\(short) short)", -min(2.5, 0.8 * Double(short)))) }
         out.score = out.parts.reduce(0) { $0 + $1.1 }
         var field = Double(o.field)
@@ -478,9 +558,15 @@ enum GovMarket {
     }
 
     /// Odds for the proposal as it stands (or as you'd write it at a standard effort with your best free lead).
-    static func currentOdds(_ o: GovOpp, _ s: GameState) -> Odds {
-        if let e = o.effortLevel { return odds(o, s, effort: e, lead: o.lead, price: o.price, written: o.written, leadSkill: o.leadSkill) }
-        return odds(o, s, effort: .standard, lead: bestLead(s)?.id, price: o.price)
+    static func currentOdds(_ o: GovOpp, _ s: GameState, snapshot: OpportunitySnapshot? = nil, shortfallOverride: Int? = nil) -> Odds {
+        if let e = o.effortLevel {
+            let useLiveLead = o.status == .writing
+            return odds(o, s, effort: e, lead: useLiveLead ? o.lead : nil, price: o.price, written: o.written, leadSkill: o.leadSkill, leadStar: o.leadStar, snapshot: snapshot, shortfallOverride: shortfallOverride)
+        }
+        if let snapshot {
+            return odds(o, s, effort: .standard, lead: nil, price: o.price, leadSkill: snapshot.bestLeadSkill, leadStar: snapshot.bestLeadStar, snapshot: snapshot, shortfallOverride: shortfallOverride)
+        }
+        return odds(o, s, effort: .standard, lead: bestLead(s)?.id, price: o.price, shortfallOverride: shortfallOverride)
     }
 
     /// Who could lead a proposal: researchers and ML engineers who aren't on a programme, the anchor contract or
@@ -571,7 +657,10 @@ enum GovMarket {
     static func submit(_ s: inout GameState, _ i: Int, written: Double) {
         var o = s.govMarket.opps[i]
         o.written = clamp(written, 0.3, 1)
-        if let l = o.lead, let e = s.employees.first(where: { $0.id == l }) { o.leadSkill = e.skill }
+        if let l = o.lead, let e = s.employees.first(where: { $0.id == l }) {
+            o.leadSkill = effectiveLeadSkill(e)
+            o.leadStar = e.star
+        }
         o.status = .submitted
         o.submitted = s.date
         o.oddsAtSubmit = currentOdds(o, s).p
@@ -590,13 +679,15 @@ enum GovMarket {
             // Budget holds: a lapse freezes everything; a continuing resolution or provisional budget holds new starts.
             let f = fiscal(s, agency: a)
             // (A framework-programme transition only stops new calls: the old programme's evaluations still finish.)
-            if f.phase == .lapse || (f.holdsNewStarts && k.newStart && !o.invited && f.phase != .enacted && f.phase != .transition) {
+            if f.phase == .lapse || (f.holdsNewStarts && f.phase != .transition && k.newStart && !o.invited) {
                 let next = GameCalendar.addDays(f.until ?? GameCalendar.addDays(s.date, 30), f.phase == .lapse ? 7 : 14)
                 s.govMarket.opps[i].decisionDue = max(GameCalendar.addDays(s.date, 7), next)
-                let why = f.phase == .lapse ? "the government is shut down (lapse in appropriations)" : "\(f.phase.title.lowercased()): no new starts until the budget passes"
-                if !o.notes.contains(where: { $0.hasPrefix(f.phase.title) }) {
-                    s.govMarket.opps[i].notes.append("\(f.phase.title): decision delayed to about \(s.govMarket.opps[i].decisionDue.gameShort) — \(why).")
-                    alert(&s, "slip|\(o.id)|\(f.phase.rawValue)", "Award delayed: \(o.sol.title)", "\(a.short) can't award it yet: \(why). Expected now around \(s.govMarket.opps[i].decisionDue.gameShort).")
+                let label = f.phase == .enacted && f.fullYearCR ? "Full-year continuing resolution" : f.phase.title
+                let slipKey = f.phase == .enacted && f.fullYearCR ? "fullYearCR" : f.phase.rawValue
+                let why = f.phase == .lapse ? "the government is shut down (lapse in appropriations)" : (f.phase == .enacted && f.fullYearCR ? "full-year continuing resolution: few new starts under last year's funding levels" : "\(f.phase.title.lowercased()): no new starts until the budget passes")
+                if !o.notes.contains(where: { $0.hasPrefix(label) }) {
+                    s.govMarket.opps[i].notes.append("\(label): decision delayed to about \(s.govMarket.opps[i].decisionDue.gameShort) — \(why).")
+                    alert(&s, "slip|\(o.id)|\(slipKey)", "Award delayed: \(o.sol.title)", "\(a.short) can't award it yet: \(why). Expected now around \(s.govMarket.opps[i].decisionDue.gameShort).")
                 }
                 continue
             }
@@ -607,7 +698,7 @@ enum GovMarket {
     static func evaluate(_ s: inout GameState, _ i: Int) {
         var o = s.govMarket.opps[i]
         guard let a = o.agencyDef, let k = o.def, let e = o.effortLevel else { return }
-        let od = odds(o, s, effort: e, lead: nil, price: o.price, written: o.written, leadSkill: o.leadSkill)
+        let od = odds(o, s, effort: e, lead: nil, price: o.price, written: o.written, leadSkill: o.leadSkill, leadStar: o.leadStar)
         let r = roll(s, "award|\(o.id)")
         o.finalOdds = od.p
         o.roll = r
@@ -711,15 +802,20 @@ enum GovMarket {
         guard let k = o.def, let a = o.agencyDef else { return }
         o.status = .won
         s.govMarket.wins += 1
-        s.govMarket.awarded += o.sol.ceiling * (k.payout == .programme && o.sol.type != .grant ? o.price : 1)
+        let bidPrice = o.sol.type == .grant ? clamp(o.price, 0.75, 1) : o.price
+        s.govMarket.awarded += o.sol.ceiling * (k.payout == .programme ? bidPrice : 1)
         switch k.payout {
         case .programme:
             var sol = o.sol
             sol.bidders = []
             s.advanced.engaged = true
-            AdvancedProjects.award(&s, sol, bid: ProposalBid(price: o.sol.type == .grant ? clamp(o.price, 0.75, 1) : o.price, submitted: o.submitted ?? s.date,
+            AdvancedProjects.award(&s, sol, bid: ProposalBid(price: bidPrice, submitted: o.submitted ?? s.date,
                                                              proposalCost: o.bpCost, odds: o.oddsAtSubmit), margin: 10)
             o.programme = s.advanced.programmes.last?.id
+            if k.id == "task", let si = s.govMarket.seats.firstIndex(where: { $0.agency == a.id && $0.ends > s.date }) {
+                s.govMarket.seats[si].orders += 1
+                s.govMarket.seats[si].ordersValue += o.sol.ceiling * bidPrice
+            }
         case .compute:
             s.cloudCredits += o.sol.ceiling
             s.govMarket.computeAwarded += o.sol.ceiling

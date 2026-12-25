@@ -1434,7 +1434,7 @@ struct BuildSiteSheet: View {
                 ForEach(LocationCatalog.all) { l in
                     Button { locationID = l.id } label: {
                         VStack(alignment: .leading, spacing: 0) {
-                            Photo(key: l.image).frame(height: 60).frame(maxWidth: .infinity).clipped()
+                            Photo(key: l.image, size: .icon).frame(height: 60).frame(maxWidth: .infinity).clipped()
                                 .illustrativePhoto(!l.photoShowsPlace, key: l.image)
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack {

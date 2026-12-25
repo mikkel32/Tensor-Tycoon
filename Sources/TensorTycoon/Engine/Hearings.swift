@@ -358,7 +358,8 @@ enum Hearings {
         var parts = [tone]
         let r = venue.region(s)
         let names: [(String, String)] = [("gov", "\(r.short) standing"), ("public", "public trust"), ("researchers", "researchers"), ("developers", "developers"),
-                                         ("investors", "board"), ("capital", "political capital"), ("china", "China standing")]
+                                         ("investors", "board"), ("capital", "political capital"), ("china", "China standing"),
+                                         ("gulf", "Gulf standing"), ("concern", "AI worry"), ("brand", "brand"), ("safety", "safety")]
         for (k, label) in names {
             guard let raw = a.fx[k] else { continue }
             let scaled = (k == "gov" || k == "capital") && raw > 0 ? raw * max(0.5, 1 + s.traits.diplomacy) : raw

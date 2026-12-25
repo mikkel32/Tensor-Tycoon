@@ -139,7 +139,7 @@ private struct LabFinancesCard: View {
             if labs.isEmpty {
                 EmptyStateView(symbol: "building.columns", title: "No rival labs match", message: "Turn on Show exited or wait for new labs to be founded.")
             } else {
-                LazyVStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
                     ForEach(labs) { c in
                         Button {
                             open(c.id)
@@ -254,7 +254,7 @@ private struct ConsolidationCard: View {
                 Text("No new labs or takeovers yet. After late 2026, researchers leave big labs to found their own, governments back national labs, and the rich buy the weak.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            LazyVStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(items) { item in
                     RivalFeedRow(item: item, open: open)
                     if item.id != items.last?.id { Divider() }
@@ -312,7 +312,7 @@ private struct FundingFeedCard: View {
             if items.isEmpty {
                 Text("No rounds yet.").font(.callout).foregroundStyle(.secondary)
             }
-            LazyVStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(items)) { item in
                     HStack(alignment: .top, spacing: 10) {
                         Circle().fill(Theme.competitorColor(item.color)).frame(width: 8, height: 8).padding(.top, 5)

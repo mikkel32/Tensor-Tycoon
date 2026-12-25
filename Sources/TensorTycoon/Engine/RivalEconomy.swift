@@ -194,7 +194,7 @@ enum RivalEconomy {
         for i in s.competitors.indices {
             // A lab that left the market runs nothing and earns nothing (its exit value stays on the record).
             if live && !s.competitors[i].alive {
-                if s.competitors[i].computeH100e > 0 || s.competitors[i].revenueRun > 0 { closeBooks(&s, i) }
+                if s.competitors[i].computeH100e > 0 || s.competitors[i].committedH100e > 0 || s.competitors[i].revenueRun > 0 { closeBooks(&s, i) }
                 continue
             }
             guard !s.competitors[i].acquired, y >= s.competitors[i].def.founded.decimal else { continue }
@@ -210,11 +210,12 @@ enum RivalEconomy {
         }
         marketCycle(&s)
         commitments(&s)
-        if live { RivalLifecycle.monthly(&s, snap) }
+        RivalLifecycle.monthly(&s, snap)
     }
 
     static func closeBooks(_ s: inout GameState, _ i: Int) {
         s.competitors[i].computeH100e = 0
+        s.competitors[i].committedH100e = 0
         s.competitors[i].computePlan = 0
         s.competitors[i].revenueRun = 0
         s.competitors[i].costMonth = 0
@@ -272,7 +273,8 @@ enum RivalEconomy {
             // Staff: the real numbers until October 2026.
             s.competitors[i].headcount = RivalHistory.headcount(c.id, at: y)
         }
-        let compute = max(0, s.competitors[i].computeH100e) * (live ? unitCost(c, s) : costPerH100eMonth(y))
+        let ownCompute = max(0, s.competitors[i].computeH100e - max(0, s.competitors[i].committedH100e))
+        let compute = ownCompute * (live ? unitCost(c, s) : costPerH100eMonth(y))
         let payroll = live ? Double(max(0, s.competitors[i].headcount)) * blendedSalary(y) / 12
             : Double(max(0, s.competitors[i].headcount)) * Macro.salary(.researcher, y) / 12 * 1.6
         // A consumer blitz is mostly marketing.
@@ -286,7 +288,7 @@ enum RivalEconomy {
         // history says found the money gets it as a recorded bridge round from its investors (diluting them, you
         // included), not out of thin air.
         if parent(c, s) != nil {
-            parentDraw(&s, i, burn: max(0, cost - rev))
+            parentDraw(&s, i)
         } else if !live && s.competitors[i].cash < max(0, cost - rev) * 3 {
             bridge(&s, i, burn: max(0, cost - rev))
         }
@@ -319,9 +321,8 @@ enum RivalEconomy {
         s.rivalBooks[c.id] = book
     }
 
-    /// The parent covers the month's burn and keeps about three months of costs in the lab's account, until the year's
-    /// budget runs out.
-    static func parentDraw(_ s: inout GameState, _ i: Int, burn: Double) {
+    /// The parent keeps about three months of costs in the lab's account, until the year's budget runs out.
+    static func parentDraw(_ s: inout GameState, _ i: Int) {
         refreshParentBudget(&s, i)
         let id = s.competitors[i].id
         guard var book = s.rivalBooks[id] else { return }
@@ -357,7 +358,8 @@ enum RivalEconomy {
         let c = s.competitors[i]
         guard c.alive, !c.models.isEmpty else { return }
         var book = s.rivalBooks[c.id] ?? RivalBook()
-        let payroll = max(0, c.costMonth - c.computeCostMonth - (c.revenueHistory.last ?? 0) * 0.12)
+        let marketing = RivalStrategy.play(c) == .consumer ? 0.18 : 0.12
+        let payroll = max(0, c.costMonth - c.computeCostMonth - (c.revenueHistory.last ?? 0) * marketing)
         book.rdPool += 0.25 * c.computeCostMonth + 0.5 * payroll
         let cost = techniqueCost(s.year)
         defer { s.rivalBooks[c.id] = book }
@@ -502,13 +504,15 @@ enum RivalEconomy {
         let leanFactor = max(0.1, 1 - 0.25 * lean)
         let rawTarget = min(max(0, budget) / unit * squeeze * leanFactor, industry * 0.35)
         let target = rawTarget.isFinite ? max(0, rawTarget) : 50
-        let prev = c.computePlan.isFinite && c.computePlan > 0 ? c.computePlan : max(1, c.computeH100e.isFinite ? c.computeH100e : 1)
+        let committed = c.committedH100e.isFinite ? max(0, c.committedH100e) : 0
+        let ownPrev = max(0, (c.computeH100e.isFinite ? c.computeH100e : 0) - committed)
+        let prev = c.computePlan.isFinite && c.computePlan > 0 ? c.computePlan : max(1, ownPrev)
         var next = prev + (target - prev) * (target > prev ? 0.15 : 0.2)
         if c.distressMonths > 0 { next = min(next, prev * 0.9) }
         next = next.isFinite ? max(next, 50) : 50
         s.competitors[i].computePlan = next
-        s.competitors[i].computeH100e = next
-        s.competitors[i].fundingFactor = fundingFactor(next / leanFactor, s.competitors[i], s)
+        s.competitors[i].computeH100e = next + committed
+        s.competitors[i].fundingFactor = fundingFactor(next / leanFactor + committed, s.competitors[i], s)
     }
 
     /// Compute against what the lab normally runs (`normalCompute`). Falling short costs capability steeply; having
@@ -768,7 +772,7 @@ enum RivalEconomy {
         let kept = f * max(0, 1 - amount / p)
         if kept < 1e-7 {
             // Wiped out (a rescue round bigger than the lab's new value).
-            Books.disposed(&s, proceeds: 0, book: s.rivalStakeCost[id] ?? 0)
+            Books.disposed(&s, proceeds: 0, book: s.rivalStakeCost[id] ?? 0, kind: .stakes)
             s.rivalStakes[id] = nil
             s.rivalStakeCost[id] = nil
             Sim.news(&s, "Your stake in \(s.competitors[i].def.name) is wiped out", "The new money takes the whole company. Early investors get nothing.",
@@ -844,8 +848,10 @@ enum RivalEconomy {
     static func resolveStake(_ s: inout GameState, _ d: Decision, option: Int) {
         guard !s.isPublicProgram else { return }
         let parts = d.ref.split(separator: "|")
-        guard option < 2, parts.count == 2, let post = Double(parts[1]), let c = s.competitors.first(where: { $0.id == String(parts[0]) }) else { return }
+        guard option < 2, parts.count == 2, let post = Double(parts[1]), post.isFinite, post > 0,
+              let c = s.competitors.first(where: { $0.id == String(parts[0]) }) else { return }
         let invest = d.amount * (option == 0 ? 0.05 : 0.15)
+        guard invest.isFinite, invest > 0 else { return }
         guard invest <= s.cash else {
             Sim.news(&s, "Couldn't join \(c.def.name)'s round", "You no longer had \(Fmt.money(invest)) in cash.", .finance, good: false)
             return
@@ -855,7 +861,7 @@ enum RivalEconomy {
             return
         }
         s.cash -= invest
-        s.month.capex += invest
+        Books.post(&s, .stakes, -invest)
         s.rivalStakes[c.id, default: 0] += invest / post
         s.rivalStakeCost[c.id, default: 0] += invest
         var body = "You now own \(Fmt.pct(s.rivalStakes[c.id] ?? 0)) of \(c.def.name)."
@@ -873,6 +879,11 @@ enum RivalEconomy {
     /// chips it rents (its compute grows by them); you earn it as lease income at full occupancy (ChipBusiness). If you
     /// recall the leases, the commitment shrinks to what's still leased; a lab that leaves the market ends it.
     static func commitments(_ s: inout GameState) {
+        // Strip last month's committed capacity before recomputing live leases so commitments stay additive without compounding or vanishing.
+        for i in s.competitors.indices where s.competitors[i].committedH100e != 0 {
+            s.competitors[i].computeH100e = max(0, s.competitors[i].computeH100e - s.competitors[i].committedH100e)
+            s.competitors[i].committedH100e = 0
+        }
         var used: [String: Double] = [:]
         for i in s.computeCommitments.indices where s.computeCommitments[i].monthsLeft > 0 {
             let d = s.computeCommitments[i]
@@ -886,7 +897,10 @@ enum RivalEconomy {
                 used[d.accelID, default: 0] += live
                 let paid = d.monthly * (d.h100e > 0 ? live / d.h100e : 0)
                 if paid.isFinite && paid > 0 { s.competitors[ci].cash -= paid }
-                if live.isFinite && live > 0 { s.competitors[ci].computeH100e += live }
+                if live.isFinite && live > 0 {
+                    s.competitors[ci].committedH100e += live
+                    s.competitors[ci].computeH100e += live
+                }
             } else {
                 // A commitment from before 3.8: hardware revenue with a hardware margin, now paid from the lab's cash.
                 let m = d.monthly
@@ -906,20 +920,27 @@ enum RivalEconomy {
     /// A distressed lab's board would rather sell to you than die.
     static func fireSaleOffer(_ s: inout GameState, _ i: Int) {
         let c = s.competitors[i]
-        let price = c.valuation * 0.5 * (1 - (s.rivalStakes[c.id] ?? 0))
+        let stake = clamp(s.rivalStakes[c.id] ?? 0, 0, 1)
+        let price = max(0, c.valuation * 0.5) * (1 - stake)
+        let cashFrac = s.isPublicProgram ? 1.0 : 0.7
         // 3.9: only when you could actually buy it (the old bar, half its value, offered deals Acquisitions always blocked).
         guard s.valuation > c.valuation * 0.5, s.decisions.count < 3, Acquisitions.blocker(c, s) == nil else { return }
         Events.addDecision(&s, kind: "fire_sale", title: "\(c.def.name) is for sale — cheap",
                            body: "\(c.def.name) is weeks from running out of money. Its board will sell to you for \(Fmt.money(price)), half its last valuation, before a giant swoops in. You'd inherit its techniques, researchers, compute and users (regulators still get a say).",
                            image: "nvidia_hq",
-                           options: [DecisionOption(label: "Buy \(c.def.name)", detail: s.isPublicProgram ? "\(Fmt.money(price)) in appropriated cash; no acquisition shares." : "\(Fmt.money(price * 0.7)) cash + \(Fmt.money(price * 0.3)) in new shares."),
+                           options: [DecisionOption(label: "Buy \(c.def.name)", detail: s.isPublicProgram ? "\(Fmt.money(price)) in appropriated cash; no acquisition shares." : "\(Fmt.money(price * cashFrac)) cash + \(Fmt.money(price * (1 - cashFrac))) in new shares."),
                                      DecisionOption(label: "Pass", detail: "Let the market decide its fate.")],
                            amount: price, ref: c.id)
     }
 
     static func resolveFireSale(_ s: inout GameState, _ d: Decision, option: Int) {
         guard option == 0 else { return }
-        if let err = s.acquireRival(d.ref, stockShare: s.isPublicProgram ? 0 : 0.3, priceOverride: d.amount) {
+        guard let c = s.competitors.first(where: { $0.id == d.ref }) else {
+            Sim.news(&s, "The fire sale fell through", "Unknown lab.", .competitor, good: false)
+            return
+        }
+        let netPrice = max(0, c.valuation * 0.5) * (1 - clamp(s.rivalStakes[c.id] ?? 0, 0, 1))
+        if let err = s.acquireRival(d.ref, stockShare: s.isPublicProgram ? 0 : 0.3, priceOverride: netPrice) {
             Sim.news(&s, "The fire sale fell through", err, .competitor, good: false)
         }
     }
@@ -933,7 +954,7 @@ extension GameState {
         let value = max(0, f * (c.valuation.isFinite ? max(0, c.valuation) : 0) * (c.isPublic ? 1 : 0.85))
         let cost = rivalStakeCost[id] ?? 0
         cash += value
-        Books.disposed(&self, proceeds: value, book: cost)
+        Books.disposed(&self, proceeds: value, book: cost, kind: .stakes)
         rivalStakes[id] = nil
         rivalStakeCost[id] = nil
         Sim.news(&self, "Sold your stake in \(c.def.name)", "\(Fmt.money(value)) for a stake that cost \(Fmt.money(cost)) — \(value >= cost ? "a gain" : "a loss") of \(Fmt.money(abs(value - cost))).",

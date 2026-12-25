@@ -83,7 +83,7 @@ private struct XenoSearchCard: View {
             }
             if XenoScience.discoveries(s) > 0 {
                 Text("Search target").font(.caption.weight(.semibold))
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
+                EqualColumns(minWidth: 150, spacing: 8, maxColumns: 7) {
                     ForEach(XenoKind.allCases) { k in
                         let owned = s.xenoArtifacts.filter { $0.kind == k }.count + (k == .architecture ? s.alienArchs.count : 0)
                         Button { store.mutate { $0.setXenoTarget(k) } } label: {

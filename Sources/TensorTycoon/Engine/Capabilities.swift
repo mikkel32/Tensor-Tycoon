@@ -483,14 +483,17 @@ enum Capabilities {
 
     // MARK: The daily pass
 
-    /// Cheap fingerprint of the model population: changes when any model appears, is released or is retired.
+    /// Cheap fingerprint of the model population: changes when any model appears, is released or is retired, or when a rival exits.
     static func fingerprint(_ s: GameState) -> Int {
         var n = 0
-        for c in s.competitors { n += c.models.count + c.openModels.count }
+        for c in s.competitors {
+            n = n &+ c.models.count &+ c.openModels.count
+            if c.alive { n = n &+ 1_000_000_000_000_000 }
+        }
         for m in s.models {
-            n += 10_000
-            if m.released { n += 100_000_000 }
-            if m.retired { n += 1_000_000_000_000 }   // 3.8: a retired model stops counting for the lab
+            n = n &+ 10_000
+            if m.released { n = n &+ 100_000_000 }
+            if m.retired { n = n &+ 1_000_000_000_000 }   // 3.8: a retired model stops counting for the lab
         }
         return n
     }

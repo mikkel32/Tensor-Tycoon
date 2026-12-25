@@ -372,6 +372,7 @@ private struct MapChip: View {
 /// Sizes the map to its natural shape and hosts the replay clock.
 private struct MapStageHost: View {
     @Environment(GameStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let snap: MapSnapshot
     let layers: Set<MapLayer>
     let flows: Bool
@@ -404,8 +405,9 @@ private struct MapStageHost: View {
             .overlay {
                 if resolvedSize.width > 1 && resolvedSize.height > 1 {
                     if let replayStart {
-                        TimelineView(.animation(paused: store.scrollActivity.isScrolling)) { tl in
-                            let t = min(1, tl.date.timeIntervalSince(replayStart) / WorldMapView.replaySeconds)
+                        let calmReplay = reduceMotion || store.reduceAnimations
+                        TimelineView(.animation(minimumInterval: 1 / 30, paused: store.scrollActivity.isScrolling || calmReplay)) { tl in
+                            let t = calmReplay ? 1.0 : min(1, max(0, tl.date.timeIntervalSince(replayStart) / WorldMapView.replaySeconds))
                             let eased = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
                             stage(resolvedSize, replay: start.addingTimeInterval(now.timeIntervalSince(start) * eased))
                         }
@@ -464,7 +466,7 @@ private struct MapStage: View, Animatable {
             Rectangle().fill(MapPalette.ocean(dark))
             MapBaseLayer(size: size, zoom: zoom, lon: lon, lat: lat, dark: dark, tints: tints)
                 .equatable()
-            MapMotionLayer(proj: proj, flows: flows ? visibleFlows : [], zones: zones ? snap.zones : [], placed: placed, calm: calm, paused: store.scrollActivity.isScrolling, dark: dark)
+            MapMotionLayer(proj: proj, flows: flows ? visibleFlows : [], zones: zones ? snap.zones : [], placed: placed, calm: calm, paused: store.scrollActivity.isScrolling || store.speed == 0, dark: dark)
                 .equatable()
             MapLeaders(placed: placed, dark: dark)
                 .equatable()
@@ -748,8 +750,9 @@ private struct MapMotionLayer: View, Equatable {
 
     var body: some View {
         let pulsing = placed.filter { $0.pin.building || $0.pin.kind == .rivalRun || $0.pin.kind == .alienFab || $0.pin.kind == .hq }
+        let hasDynamicPulse = pulsing.contains { $0.pin.kind != .hq }
         let hasZones = zones.contains { !$0.targets.isEmpty }
-        let idle = calm || paused || (flows.isEmpty && !hasZones && pulsing.isEmpty)
+        let idle = calm || paused || (flows.isEmpty && !hasZones && !hasDynamicPulse)
         TimelineView(.animation(minimumInterval: 1 / 20, paused: idle)) { tl in
             let t = idle ? 0.35 : tl.date.timeIntervalSinceReferenceDate
             Canvas { ctx, _ in
@@ -1222,7 +1225,7 @@ private struct MapExposureCard: View {
             if snap.exposure.isEmpty {
                 Text("Nothing to worry about yet: you don't have enough on the map.").font(.callout).foregroundStyle(.secondary)
             }
-            LazyVStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(snap.exposure) { e in
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: e.symbol)
@@ -1251,7 +1254,7 @@ private struct MapZonesCard: View {
             CardHeader(title: "Export controls", symbol: "shippingbox.and.arrow.backward.fill", subtitle: "Who keeps chips, tools and minerals from whom (0–100)") {
                 Button("Nations") { store.open(.nations) }.buttonStyle(.link).font(.caption)
             }
-            LazyVStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(sortedZones) { z in
                 Button { focus(z.region) } label: {
                     VStack(alignment: .leading, spacing: 4) {
@@ -1287,7 +1290,7 @@ private struct MapExpansionCard: View {
         let log = state.worldMap.log
         Card {
             CardHeader("Your expansion", symbol: "point.topleft.down.to.point.bottomright.curvepath.fill", subtitle: "Every new place you've opened, newest first. Tap one to fly there.")
-            LazyVStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
                 ForEach(log.prefix(10)) { m in
                     row(date: m.date, text: m.text, symbol: symbol(m.kind), point: GeoPoint(m.lon, m.lat))
                 }
@@ -1340,7 +1343,7 @@ private struct MapPlacesCard: View {
                 Text("No datacenters yet: your chips live in the server room at headquarters. Build or lease a site on Datacenters & Power.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            LazyVStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(campuses.prefix(8)) { p in
                     Button { select(p) } label: {
                         VStack(alignment: .leading, spacing: 3) {
@@ -1361,7 +1364,7 @@ private struct MapPlacesCard: View {
             }
             if !others.isEmpty {
                 Divider()
-                LazyVStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
                     ForEach(others.prefix(8)) { p in
                         Button { select(p) } label: {
                             HStack(spacing: 8) {

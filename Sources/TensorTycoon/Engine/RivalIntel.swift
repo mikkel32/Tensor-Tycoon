@@ -179,25 +179,81 @@ enum RivalIntel {
 
     // MARK: Forecasts
 
-    /// Intelligence Index of a lab's next model at capability `c` on today's benchmarks.
-    static func index(_ s: GameState, _ i: Int, c: Double, on date: Date, set: [Benchmark]) -> Double {
-        let comp = s.competitors[i]
-        let def = comp.def
+    private struct BenchKey: Hashable {
+        let id: String
+        let generated: Bool
+        let blendTBits: UInt64
+        let blendFrom: [String]
+        let blendWeights: [UInt64]
+    }
+
+    private struct IndexCacheKey: Hashable {
+        let profile: ModelProfile
+        let benches: [BenchKey]
+    }
+
+    private static let indexCacheLock = NSLock()
+    nonisolated(unsafe) private static var indexCache: [IndexCacheKey: Double] = [:]
+
+    static func resetIndexCache() {
+        indexCacheLock.lock()
+        indexCache.removeAll(keepingCapacity: true)
+        indexCacheLock.unlock()
+    }
+
+    private static func makeBenchKeys(_ set: [Benchmark]) -> [BenchKey] {
+        set.map { b in
+            BenchKey(id: b.id, generated: b.generated,
+                     blendTBits: b.blend?.t.bitPattern ?? UInt64.max,
+                     blendFrom: b.blend?.from.map(\.id) ?? [],
+                     blendWeights: b.blend?.weights.map(\.bitPattern) ?? [])
+        }
+    }
+
+    private static func cachedIndex(comp: CompetitorState, def: CompetitorDef, boost: RivalBoost, c: Double, on date: Date, set: [Benchmark], benchKeys: [BenchKey]) -> Double {
+        guard !set.isEmpty else { return 0 }
         let y = date.decimalYear
         let m = CompetitorModel(name: "", date: date, c: c, reasoning: y >= Competitors.reasoningStart(def.id), scores: [:], index: 0,
                                 price: 0, open: def.openWeights, tps: 0, paramsB: 0)
-        var p = Leaderboard.profile(m, def: def, boost: Competitors.boost(s, def.id, at: y))
+        var p = Leaderboard.profile(m, def: def, boost: boost)
         p.key = "watch|\(def.id)|\(comp.releaseCount)"
-        // Scored directly, not through the shared score cache: forecasts must never change when it gets flushed.
-        guard !set.isEmpty else { return 0 }
-        return set.reduce(0) { $0 + $1.score(p) } / Double(set.count)
+        let key = IndexCacheKey(profile: p, benches: benchKeys)
+        indexCacheLock.lock()
+        if let hit = indexCache[key] {
+            indexCacheLock.unlock()
+            return hit
+        }
+        indexCacheLock.unlock()
+        // Pure value-keyed memo cache (full ModelProfile + benchmark blend specs), so flushing never changes results.
+        let value = set.reduce(0) { $0 + $1.score(p) } / Double(set.count)
+        indexCacheLock.lock()
+        if indexCache.count > 4096 { indexCache.removeAll(keepingCapacity: true) }
+        indexCache[key] = value
+        indexCacheLock.unlock()
+        return value
+    }
+
+    /// Intelligence Index of a lab's next model at capability `c` on today's benchmarks.
+    static func index(_ s: GameState, _ i: Int, c: Double, on date: Date, set: [Benchmark]) -> Double {
+        let comp = s.competitors[i]
+        return cachedIndex(comp: comp, def: comp.def, boost: Competitors.boost(s, comp.def.id, at: date.decimalYear), c: c, on: date, set: set, benchKeys: makeBenchKeys(set))
+    }
+
+    /// Precomputed-boost overload so callers scoring multiple capabilities avoid recomputing/sorting `publishedTech`.
+    static func index(_ s: GameState, _ i: Int, c: Double, on date: Date, set: [Benchmark], boost: RivalBoost) -> Double {
+        let comp = s.competitors[i]
+        return cachedIndex(comp: comp, def: comp.def, boost: boost, c: c, on: date, set: set, benchKeys: makeBenchKeys(set))
     }
 
     /// What the rumour mill says about a lab's next model today.
-    static func outlook(_ s: GameState, _ i: Int, set: [Benchmark]? = nil) -> RivalOutlook? {
+    static func outlook(_ s: GameState, _ i: Int, set: [Benchmark]? = nil, sortedPublished: [(key: String, value: Date)]? = nil) -> RivalOutlook? {
         let comp = s.competitors[i]
         guard let p = comp.project, isActive(comp, s) else { return nil }
         let set = set ?? Leaderboard.indexSet(s)
+        let benchKeys = makeBenchKeys(set)
+        let def = comp.def
+        let published = sortedPublished ?? (s.publishedTech.isEmpty ? [] : s.publishedTech.sorted(by: { $0.key < $1.key }))
+        let labBoost = Competitors.boost(s, def.id, at: p.release.decimalYear, sortedPublished: published)
         let q = quality(s)
         let today = s.date
         let left = Double(max(0, GameCalendar.daysBetween(today, p.release)))
@@ -208,12 +264,12 @@ enum RivalIntel {
         center = max(center, min(left, 2))
         let low = GameCalendar.addDays(today, Int(max(0, center - half).rounded()))
         let high = GameCalendar.addDays(today, Int(max(center - half + 1, center + half).rounded()))
-        let truth = Competitors.plannedC(s, compIndex: i, date: p.release)
+        let truth = Competitors.plannedC(s, compIndex: i, date: p.release, precomputedBoost: labBoost, sortedPublished: published)
         let mean = truth + p.capBias * (1 - q) * (0.3 + 0.7 * haze)
         let sd = 0.05 + 0.22 * (1 - q) * (0.3 + 0.7 * haze)
-        var idx = index(s, i, c: mean, on: p.release, set: set)
-        var lo = index(s, i, c: mean - 1.28 * sd, on: p.release, set: set)
-        var hi = index(s, i, c: mean + 1.28 * sd, on: p.release, set: set)
+        var idx = cachedIndex(comp: comp, def: def, boost: labBoost, c: mean, on: p.release, set: set, benchKeys: benchKeys)
+        var lo = cachedIndex(comp: comp, def: def, boost: labBoost, c: mean - 1.28 * sd, on: p.release, set: set, benchKeys: benchKeys)
+        var hi = cachedIndex(comp: comp, def: def, boost: labBoost, c: mean + 1.28 * sd, on: p.release, set: set, benchKeys: benchKeys)
         if let leak = p.evalLeak {
             let blended = (idx + leak) / 2
             lo = blended - (idx - lo) * 0.7
@@ -272,11 +328,12 @@ enum RivalIntel {
     }
 
     /// Every active lab's next model, soonest rumoured launch first.
-    static func rows(_ s: GameState, set: [Benchmark]) -> [Row] {
+    static func rows(_ s: GameState, set: [Benchmark], sortedPublished: [(key: String, value: Date)]? = nil) -> [Row] {
         let mine = playerBest(s, set: set)?.index
+        let published = sortedPublished ?? (s.publishedTech.isEmpty ? [] : s.publishedTech.sorted(by: { $0.key < $1.key }))
         var out: [Row] = []
         for i in s.competitors.indices {
-            guard let p = s.competitors[i].project, let o = outlook(s, i, set: set) else { continue }
+            guard let p = s.competitors[i].project, let o = outlook(s, i, set: set, sortedPublished: published) else { continue }
             let threat: Threat
             if let mine {
                 threat = o.index > mine + 2 ? .passYou : (o.index < mine - 2 ? .behind : .close)
@@ -447,7 +504,10 @@ enum RivalIntel {
             let c = (p.callCenter == nil ? o.c : p.callC).isFinite ? (p.callCenter == nil ? o.c : p.callC) : o.c
             let sd = (p.callCenter == nil ? o.sd : p.callSD).isFinite ? max(0, p.callCenter == nil ? o.sd : p.callSD) : max(0, o.sd)
             let release = s.date
-            func idx(_ x: Double) -> Double { RivalIntel.index(s, i, c: x, on: release, set: set) }
+            let labBoost = Competitors.boost(s, def.id, at: release.decimalYear)
+            let benchKeys = makeBenchKeys(set)
+            let comp = s.competitors[i]
+            func idx(_ x: Double) -> Double { cachedIndex(comp: comp, def: def, boost: labBoost, c: x, on: release, set: set, benchKeys: benchKeys) }
             s.watchRecord.insert(WatchCall(date: s.date, labID: def.id, model: model.name, forecast: idx(c), low: idx(c - 1.28 * sd), high: idx(c + 1.28 * sd),
                                            actual: index, dateError: GameCalendar.daysBetween(p.callCenter ?? o.center, model.date),
                                            rushed: p.rushed, delays: p.delays), at: 0)

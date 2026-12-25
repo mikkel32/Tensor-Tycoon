@@ -15,17 +15,32 @@ struct ScienceView: View {
         var id: String { rawValue }
     }
 
+    private static func partitionProjects(_ projects: [SciProject]) -> (running: [SciProject], past: [SciProject], doneCount: Int) {
+        var running: [SciProject] = []
+        var past: [SciProject] = []
+        var doneCount = 0
+        for p in projects {
+            if p.status == .running {
+                running.append(p)
+            } else {
+                past.append(p)
+                if p.status == .done { doneCount += 1 }
+            }
+        }
+        return (running, past, doneCount)
+    }
+
     var body: some View {
         let s = store.game
         let sc = s.science
-        let running = sc.projects.filter { $0.status == .running }
+        let (running, past, doneCount) = Self.partitionProjects(sc.projects)
         let pending = Science.pending(s)
         Page(title: "Science Labs",
              subtitle: "Build laboratories, staff them and run real research: hypothesis to commercialisation, ten stages that can fail. Discoveries lower your costs, sharpen your models, open product lines and feed moonshots.", screen: .science) {
             KPIRow {
                 StatTile(title: "Laboratories", value: "\(sc.labs.count)", detail: sc.labs.isEmpty ? "None yet" : Fmt.plural(sc.labs.reduce(0) { $0 + $1.staff }, "scientist"),
                          symbol: "building.2.fill", tint: .indigo)
-                StatTile(title: "Projects running", value: "\(running.count)", detail: "\(sc.projects.filter { $0.status == .done }.count) commercialised",
+                StatTile(title: "Projects running", value: "\(running.count)", detail: "\(doneCount) commercialised",
                          symbol: "flask.fill", tint: .teal)
                 StatTile(title: "Discoveries", value: "\(sc.discoveries.count)", detail: pending.isEmpty ? Fmt.plural(sc.patents.count, "patent") : "\(Fmt.plural(pending.count, "discovery", "discoveries")) awaiting a decision",
                          symbol: "sparkles", tint: .purple)
@@ -45,7 +60,7 @@ struct ScienceView: View {
                 }
             }
             if !pending.isEmpty {
-                LazyVStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 18) {
                     ForEach(pending) { d in
                         Card {
                             HStack(alignment: .top, spacing: 12) {
@@ -72,7 +87,7 @@ struct ScienceView: View {
                                        message: "A lab costs millions to build and run. Pick the field that pays you back: energy research for your power bill, robotics for the Robotics Brain, computing for maths and cheaper inference.")
                     }
                 } else {
-                    LazyVStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 18) {
                         ForEach(sc.labs) { lab in LabCard(lab: lab, state: s) }
                     }
                 }
@@ -80,15 +95,14 @@ struct ScienceView: View {
                 if !running.isEmpty || !sc.projects.isEmpty {
                     Text("Projects").font(.title3.weight(.semibold)).padding(.top, 6)
                     if !running.isEmpty {
-                        LazyVStack(alignment: .leading, spacing: 18) {
+                        VStack(alignment: .leading, spacing: 18) {
                             ForEach(running) { p in ProjectCard(project: p, state: s) }
                         }
                     }
-                    let past = sc.projects.filter { $0.status != .running }
                     if !past.isEmpty {
                         Card {
                             CardHeader("Finished projects", symbol: "checkmark.seal")
-                            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                            VStack(alignment: .leading, spacing: Theme.Space.m) {
                                 ForEach(past.reversed()) { p in ProjectRow(project: p, state: s) }
                             }
                         }
@@ -101,7 +115,7 @@ struct ScienceView: View {
                 if !sc.discoveries.isEmpty {
                     Card {
                         CardHeader("Discoveries", symbol: "sparkles", subtitle: "Each has a report: what it means, what it's worth, how rivals will respond.")
-                        LazyVStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 8) {
                             ForEach(sc.discoveries.reversed()) { d in
                                 Button { report = d } label: { DiscoveryRow(discovery: d, state: s) }.buttonStyle(.plain)
                                 Divider()
@@ -210,7 +224,7 @@ private struct TechnologiesCard: View {
             Card {
                 CardHeader("New technologies", symbol: "lock.open.fill",
                            subtitle: "A few discoveries open something new rather than make a number better.")
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(ScienceCatalog.unlocks, id: \.project) { u in
                         let when = Science.unlockDate(u.unlock, s)
                         HStack(alignment: .top, spacing: 10) {
@@ -285,13 +299,14 @@ private struct LabCard: View {
                 }
                 // 3.9: hire what fits (the engine hires up to the cap), and say what letting people go does to running work.
                 let hire = max(0, min(4, Science.staffCap(lab) - lab.staff))
+                let hireCost = Double(hire) * salary * 0.15
                 let need = Int(Science.staffPerProject) * active.count
                 HStack {
-                    Button(hire == 0 ? "Lab is full (\(Fmt.int(lab.staff)) people)" : "Hire \(hire) (\(Fmt.money(Double(hire) * salary * 0.15)))") {
+                    Button(hire == 0 ? "Lab is full (\(Fmt.int(lab.staff)) people)" : "Hire \(hire) (\(Fmt.money(hireCost)))") {
                         store.act("Hired \(ScienceView.staffLabel(hire, def))") { $0.hireScientists(lab.id, hire) }
                     }
-                    .disabled(hire == 0)
-                    .help(hire == 0 ? "Upgrade equipment or close another slot to make room." : "Recruiting costs 15% of each scientist's annual salary.")
+                    .disabled(hire == 0 || s.cash < hireCost)
+                    .help(hire == 0 ? "Upgrade equipment or close another slot to make room." : (s.cash < hireCost ? "Recruiting costs \(Fmt.money(hireCost)); you have \(Fmt.money(max(0, s.cash)))." : "Recruiting costs 15% of each scientist's annual salary."))
                     Button("Let 2 go (\(Fmt.money(2 * salary / 4)))") { confirmRelease = true }
                         .disabled(lab.staff < 2)
                         .help("Severance is three months' pay each.")
@@ -305,9 +320,12 @@ private struct LabCard: View {
                                     : "\(lab.staff - 2) left, still enough for full speed on what's running."))
                         }
                     if lab.equipment < Science.maxEquipment && lab.upgradeReady == nil {
-                        Button("Upgrade equipment (\(Fmt.money(Science.upgradeCost(lab, s))))") {
+                        let upCost = Science.upgradeCost(lab, s)
+                        Button("Upgrade equipment (\(Fmt.money(upCost)))") {
                             store.act("Equipment ordered") { $0.upgradeLab(lab.id) }
                         }
+                        .disabled(s.cash < upCost)
+                        .help(s.cash < upCost ? "Upgrade costs \(Fmt.money(upCost)); you have \(Fmt.money(max(0, s.cash)))." : "Upgrade lab equipment.")
                     }
                     Spacer()
                     Button("Close lab…", role: .destructive) { confirmClose = true }
@@ -360,9 +378,10 @@ private struct StartProjectList: View {
             if list.isEmpty {
                 Text("Nothing new this lab can take on until later years.").font(.caption).foregroundStyle(.secondary)
             } else {
-                LazyVStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
                     ForEach(showAll ? list : Array(list.prefix(4)), id: \.id) { d in
                         let f = ScienceCatalog.field(d.field)
+                        let startCost = Science.stageCost(SciProject(def: d.id, lab: lab.id, started: s.date, stageStarted: s.date), .hypothesis, s)
                         HStack(alignment: .top, spacing: 10) {
                             Image(systemName: f.symbol).foregroundStyle(Color.accentColor).frame(width: 22)
                             VStack(alignment: .leading, spacing: 2) {
@@ -386,6 +405,8 @@ private struct StartProjectList: View {
                                 store.act("\(d.name) started") { $0.startScienceProject(d.id, lab: lab.id, agents: agents, compute: compute) }
                             }
                             .controlSize(.small)
+                            .disabled(s.cash < startCost)
+                            .help(s.cash < startCost ? "First stage costs \(Fmt.money(startCost)); you have \(Fmt.money(max(0, s.cash)))." : "First stage costs \(Fmt.money(startCost)).")
                         }
                     }
                 }
@@ -443,6 +464,8 @@ private struct BuildLabCard: View {
                     store.act("Construction started") { $0.buildLab(kind, site: site) }
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(s.cash < cost + hires)
+                .help(s.cash < cost + hires ? "Costs \(Fmt.money(cost + hires)); you have \(Fmt.money(max(0, s.cash)))." : "Start building the \(def.name).")
                 if s.cash < cost + hires {
                     Text("You have \(Fmt.money(max(0, s.cash))).").font(.caption).foregroundStyle(.orange)
                 }
@@ -459,16 +482,32 @@ private struct BuildLabCard: View {
 /// A project's stages on the shared `StageStrip`: passed, under way, dead end or still to come, with reruns noted.
 struct ScienceStageStrip: View {
     let project: SciProject
+    private static func stageStats(_ log: [SciStageLog]) -> (passed: Set<Int>, dead: Set<Int>, reruns: [Int: Int]) {
+        var passed = Set<Int>()
+        var dead = Set<Int>()
+        var reruns: [Int: Int] = [:]
+        for entry in log {
+            switch entry.outcome {
+            case "passed": passed.insert(entry.stage)
+            case "dead end": dead.insert(entry.stage)
+            case "rerun": reruns[entry.stage, default: 0] += 1
+            default: break
+            }
+        }
+        return (passed, dead, reruns)
+    }
+
     var body: some View {
         let field = project.projectDef?.field ?? .materials
+        let (passed, dead, reruns) = Self.stageStats(project.log)
         StageStrip(steps: Science.stages(field).map { st in
-            let passed = project.log.contains { $0.stage == st.rawValue && $0.outcome == "passed" }
-            let dead = project.log.contains { $0.stage == st.rawValue && $0.outcome == "dead end" }
-            let reruns = project.log.filter { $0.stage == st.rawValue && $0.outcome == "rerun" }.count
+            let isPassed = passed.contains(st.rawValue)
+            let isDead = dead.contains(st.rawValue)
+            let rerunCount = reruns[st.rawValue] ?? 0
             let current = project.status == .running && project.stage == st.rawValue
             return StageStep(id: "\(st.rawValue)", title: Science.stageName(st, field),
-                             status: dead ? .failed : (passed ? .done : (current ? .current : .upcoming)),
-                             note: reruns > 0 ? "↺\(reruns)" : nil, help: ScienceCatalog.stage(st).blurb)
+                             status: isDead ? .failed : (isPassed ? .done : (current ? .current : .upcoming)),
+                             note: rerunCount > 0 ? "↺\(rerunCount)" : nil, help: ScienceCatalog.stage(st).blurb)
         }, tint: Theme.info)
     }
 }
@@ -523,7 +562,8 @@ private struct ProjectCard: View {
                             HStack {
                                 Text(part.0).font(.caption2).foregroundStyle(.secondary)
                                 Spacer()
-                                Text("\(part.1 >= 0 ? "+" : "−")\(Int(abs(part.1 * 100).rounded()))").font(.caption2.monospacedDigit())
+                                Text(part.0 == "Base odds" ? "\(Int((part.1 * 100).rounded()))%" : "\(part.1 >= 0 ? "+" : "−")\(Int(abs(part.1 * 100).rounded()))")
+                                    .font(.caption2.monospacedDigit())
                                     .foregroundStyle(part.0 == "Base odds" ? Color.primary : (part.1 >= 0 ? Color.green : Color.orange))
                             }
                             .help(part.0 == "Science doctrine & talent" ? (ScienceView.scienceTraitSummary(s)?.help ?? "") : "")
@@ -556,7 +596,7 @@ private struct ProjectCard: View {
                 .controlSize(.small)
                 if !p.log.isEmpty {
                     DisclosureGroup("Timeline (\(Fmt.plural(p.log.count, "attempt")))") {
-                        LazyVStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 4) {
                             ForEach(Array(p.log.enumerated()), id: \.offset) { _, l in TimelineRow(entry: l, field: d.field) }
                         }
                     }
@@ -611,7 +651,8 @@ private struct ProjectRow: View {
                 Button("Resume") {
                     store.act("\(d.name) resumed") { $0.resumeScienceProject(p.id, lab: lab?.id) }
                 }
-                .disabled(lab == nil || wait != nil)
+                .disabled(lab == nil || wait != nil || s.cash < cost)
+                .help(s.cash < cost ? "Restarting costs \(Fmt.money(cost)); you have \(Fmt.money(max(0, s.cash)))." : "Restart at this stage.")
                 .font(.caption)
                 Text((wait.map { "\(why) \($0.gameShort) · " } ?? "") + "Restarts at \(Science.stageName(p.currentStage, d.field).lowercased()) for \(Fmt.money(cost))\(lab.map { $0.id != p.lab ? " in the \($0.name)" : "" } ?? " · needs a free lab that can run it")")
                     .font(.caption2).foregroundStyle(.secondary)
@@ -703,7 +744,13 @@ struct DiscoveryReportSheet: View {
                         }
                     } else {
                         Text("Follow-up decision").font(.headline)
+                        let moonshotTarget: String? = d.decision.flatMap { id in
+                            guard let dec = s.decisions.first(where: { $0.id == id }) else { return nil }
+                            let parts = dec.ref.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+                            return parts.count > 2 && !parts[2].isEmpty ? parts[2] : nil
+                        }
                         ForEach(Science.offered(s, d), id: \.self) { c in
+                            let block = Science.blocker(s, d, c, moonshot: moonshotTarget)
                             Button {
                                 store.act("\(c.label): \(d.title)") { $0.chooseDiscoveryFollowUp(d.id, c) }
                             } label: {
@@ -711,8 +758,8 @@ struct DiscoveryReportSheet: View {
                                     Image(systemName: c.symbol).frame(width: 22)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(c.label).font(.callout.weight(.semibold))
-                                        Text(Science.blocker(s, d, c) ?? Science.choiceDetail(c, def, s, scooped: !d.scooped.isEmpty, level: d.level)).font(.caption)
-                                            .foregroundStyle(Science.blocker(s, d, c) == nil ? Color.secondary : Tone.warning.color)
+                                        Text(block ?? Science.choiceDetail(c, def, s, scooped: !d.scooped.isEmpty, level: d.level)).font(.caption)
+                                            .foregroundStyle(block == nil ? Color.secondary : Tone.warning.color)
                                             .fixedSize(horizontal: false, vertical: true)
                                     }
                                     Spacer()
@@ -722,6 +769,8 @@ struct DiscoveryReportSheet: View {
                                 .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
+                            .disabled(block != nil)
+                            .opacity(block == nil ? 1 : 0.65)
                         }
                     }
                     HStack {
@@ -732,6 +781,8 @@ struct DiscoveryReportSheet: View {
                 }
                 .padding(22)
             }
+            .scrollContentBackground(.visible)
+            .background(Color(nsColor: .windowBackgroundColor))
             .frame(minWidth: 620, minHeight: 560)
         } else {
             Text("Report not found.").padding(40)
@@ -768,7 +819,7 @@ private struct IPPortfolioCard: View {
                 Text("No patents yet. Patent a discovery to license it: modest, steady income that grows if the work is commercialised.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(sc.patents) { p in
                         HStack {
                             Image(systemName: ScienceCatalog.field(p.field).symbol).foregroundStyle(.indigo).frame(width: 22)
@@ -792,7 +843,8 @@ private struct RivalScienceCard: View {
     let state: GameState
     var body: some View {
         let s = state
-        let alive = ScienceCatalog.rivalLabs.filter { r in s.competitors.contains { $0.id == r.lab && $0.alive } }
+        let aliveIDs = Set(s.competitors.lazy.filter(\.alive).map(\.id))
+        let alive = ScienceCatalog.rivalLabs.filter { aliveIDs.contains($0.lab) }
         let resultsByLab = Dictionary(grouping: s.science.rivals, by: \.lab)
         Card {
             CardHeader("Rival science labs", symbol: "binoculars.fill",
@@ -801,7 +853,7 @@ private struct RivalScienceCard: View {
                 EmptyStateView(symbol: "binoculars", title: "No rival science labs active",
                                message: "None of the surviving rivals run a dedicated science arm.", compact: true)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(alive, id: \.lab) { r in
                         let results = resultsByLab[r.lab] ?? []
                         HStack(alignment: .top) {
@@ -835,33 +887,35 @@ private struct BreakthroughsCard: View {
 
     var body: some View {
         let s = state
-        if !s.science.breakthroughs.isEmpty {
-            Card {
-                CardHeader("Unique breakthroughs", symbol: "sparkles",
-                           subtitle: "Techniques only your lab has. Each has a report: what it does, what it's worth, how rivals respond — and a choice to publish, keep or license it.")
-                LazyVStack(alignment: .leading, spacing: 8) {
-                    ForEach(s.science.breakthroughs.reversed()) { b in
-                        Button { open = b } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "sparkles").foregroundStyle(.purple).frame(width: 22)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(b.title).font(.callout.weight(.medium))
-                                    Text("\(Breakthroughs.rarity(b.tech).title) · \(b.date.gameShort)").font(.caption).foregroundStyle(.secondary)
+        Group {
+            if !s.science.breakthroughs.isEmpty {
+                Card {
+                    CardHeader("Unique breakthroughs", symbol: "sparkles",
+                               subtitle: "Techniques only your lab has. Each has a report: what it does, what it's worth, how rivals respond — and a choice to publish, keep or license it.")
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(s.science.breakthroughs.reversed()) { b in
+                            Button { open = b } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "sparkles").foregroundStyle(.purple).frame(width: 22)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(b.title).font(.callout.weight(.medium))
+                                        Text("\(Breakthroughs.rarity(b.tech).title) · \(b.date.gameShort)").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if b.choice.isEmpty { Pill(text: "Decide", color: .orange, symbol: "exclamationmark.circle") }
+                                    else { Pill(text: Science.breakthroughChoiceLabel(b), color: .indigo) }
+                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                                 }
-                                Spacer()
-                                if b.choice.isEmpty { Pill(text: "Decide", color: .orange, symbol: "exclamationmark.circle") }
-                                else { Pill(text: Science.breakthroughChoiceLabel(b), color: .indigo) }
-                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                                .contentShape(.rect)
                             }
-                            .contentShape(.rect)
+                            .buttonStyle(.plain)
+                            Divider()
                         }
-                        .buttonStyle(.plain)
-                        Divider()
                     }
                 }
             }
-            .sheet(item: $open) { b in BreakthroughReportSheet(id: b.id) }
         }
+        .sheet(item: $open) { b in BreakthroughReportSheet(id: b.id) }
     }
 }
 
@@ -921,6 +975,8 @@ struct BreakthroughReportSheet: View {
                 }
                 .padding(22)
             }
+            .scrollContentBackground(.visible)
+            .background(Color(nsColor: .windowBackgroundColor))
             .frame(minWidth: 600, minHeight: 520)
         } else {
             Text("Report not found.").padding(40)
@@ -936,7 +992,7 @@ struct BreakthroughReportSheet: View {
 
     /// The choices the breakthrough's open decision offers (none once it's answered).
     static func openCodes(_ s: GameState, _ b: SciBreakthrough) -> [String] {
-        guard let id = b.decision, let dec = s.decisions.first(where: { $0.id == id }), let last = dec.ref.split(separator: "|").last else { return [] }
+        guard b.choice.isEmpty, let id = b.decision, let dec = s.decisions.first(where: { $0.id == id }), let last = dec.ref.split(separator: "|").last else { return [] }
         return last.split(separator: ",").map(String.init)
     }
 
@@ -955,9 +1011,63 @@ struct CompanyHistoryCard: View {
     let state: GameState
     @State private var kind = "all"
     @State private var showAll = false
+    @State private var cache = HistoryCache()
+
+    private struct HistoryKey: Equatable {
+        var date: Date
+        var reached: Int
+        var credited: Int
+        var rounds: Int
+        var acquired: Int
+        var launches: Int
+        var trainingFirsts: Int
+        var milestones: Int
+        var discoveries: Int
+        var commercialised: Int
+        var labs: Int
+        var breakthroughs: Int
+        var decidedBreakthroughs: Int
+        var programmes: Int
+        var completedProgrammes: Int
+        var advDiscoveries: Int
+        var advCleared: Int
+
+        init(_ s: GameState) {
+            date = s.date
+            reached = s.progression.reached.count
+            credited = s.progression.credited.count
+            rounds = s.rounds.count
+            acquired = s.competitors.reduce(0) { $0 + ($1.acquiredBy == "player" ? 1 : 0) }
+            launches = s.launches.count
+            trainingFirsts = s.trainingFirsts.count
+            milestones = s.milestoneWins.count
+            discoveries = s.science.discoveries.count
+            commercialised = s.science.discoveries.reduce(0) { $0 + ($1.commercialised != nil ? 1 : 0) }
+            labs = s.science.labs.count
+            breakthroughs = s.science.breakthroughs.count
+            decidedBreakthroughs = s.science.breakthroughs.reduce(0) { $0 + ($1.choice.isEmpty ? 0 : 1) }
+            programmes = s.advanced.programmes.count
+            completedProgrammes = s.advanced.programmes.reduce(0) { $0 + ($1.status == .completed ? 1 : 0) }
+            advDiscoveries = s.advanced.discoveries.count
+            advCleared = s.advanced.discoveries.reduce(0) { $0 + ($1.cleared != nil ? 1 : 0) }
+        }
+    }
+
+    @MainActor
+    private final class HistoryCache {
+        var key: HistoryKey?
+        var entries: [Science.HistoryEntry] = []
+        func entries(for state: GameState, key: HistoryKey) -> [Science.HistoryEntry] {
+            if self.key != key {
+                self.key = key
+                entries = Science.companyHistory(state)
+            }
+            return entries
+        }
+    }
 
     var body: some View {
-        let all = Science.companyHistory(state)
+        let all = cache.entries(for: state, key: HistoryKey(state))
         let items = all.filter { kind == "all" || $0.kind == kind }
         let kindLabels = Dictionary(uniqueKeysWithValues: Science.historyKinds.map { ($0.kind, $0.label) })
         Card {
@@ -973,7 +1083,7 @@ struct CompanyHistoryCard: View {
                 Text(all.isEmpty ? "Nothing yet. Launches, deals, training firsts, milestones and discoveries land here." : "Nothing of that kind yet.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(Array(items.reversed().prefix(showAll ? 400 : 40))) { e in
                         HStack(spacing: 10) {
                             Image(systemName: e.symbol)
@@ -1036,7 +1146,7 @@ private struct ScienceCatalogueCard: View {
                 .labelsHidden()
                 .accessibilityLabel("Filter science projects by field")
             }
-            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
                 ForEach(shown) { d in
                     let f = ScienceCatalog.field(d.field)
                     let status = projectStatus(d, s)
@@ -1101,7 +1211,7 @@ private struct MoonshotRoadmapCard: View {
         Card {
             CardHeader("Moonshots", symbol: "moon.stars.fill",
                        subtitle: "\(Fmt.plural(sorted.count, "grand challenge")) from 2028 · \(succeeded) completed · offered in your inbox once you meet year and research prerequisites")
-            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
                 ForEach(sorted) { m in
                     let hasPrereq = s.researched.contains(m.prereq)
                     let prereqName = ResearchCatalog.byID[m.prereq]?.name ?? m.prereq

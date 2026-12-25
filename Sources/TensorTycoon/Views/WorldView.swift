@@ -224,7 +224,7 @@ private struct WorldAdoptionList: View {
     let world: WorldState
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 6) {
+        EqualColumns(minWidth: 150, spacing: 10, maxColumns: 4) {
             ForEach(Sector.allCases) { sector in
                 HStack(spacing: 6) {
                     Image(systemName: sector.symbol).font(.caption).foregroundStyle(.secondary).frame(width: 16)

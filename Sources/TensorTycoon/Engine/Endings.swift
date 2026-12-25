@@ -342,12 +342,13 @@ enum Endings {
             guard s.world.ready, s.year >= 2026.5, s.year >= 2028 || s.world.concern >= 50 else { return }
             t.stage = 1
             t.opened = s.date
-            t.due = GameCalendar.addMonths(s.date, 8 + Int(roll(s, "treaty_len") * 5))
+            let due = GameCalendar.addMonths(s.date, 8 + Int(roll(s, "treaty_len") * 5))
+            t.due = due
             s.endings.treaty = t
             Sim.news(&s, "Talks open on an \(compact)",
-                     "Delegations from 41 governments meet in Geneva to agree compute reporting thresholds, pre-release testing and incident disclosure for frontier models. Labs with a model in the world's top ten get a seat. A text is due by \(t.due!.gameMonth).",
+                     "Delegations from 41 governments meet in Geneva to agree compute reporting thresholds, pre-release testing and incident disclosure for frontier models. Labs with a model in the world's top ten get a seat. A text is due by \(due.gameMonth).",
                      .policy, image: "gov_eu_commission", important: true)
-            note(&s, "policy", "Compact talks open in Geneva", "41 governments, a text due by \(t.due!.gameMonth).", symbol: "globe.europe.africa.fill")
+            note(&s, "policy", "Compact talks open in Geneva", "41 governments, a text due by \(due.gameMonth).", symbol: "globe.europe.africa.fill")
             if treatyEligible(s) { invite(&s) }
         case 1:
             if !t.invited && treatyEligible(s) { invite(&s); t = s.endings.treaty }
@@ -606,7 +607,18 @@ enum Endings {
             note(&s, "policy", option == 0 ? "Joined the safety coalition at the Compact talks" : "Lobbied for a light-touch Compact", "", symbol: "person.3.sequence.fill")
         case ("end_treaty_draft", 0):
             s.endings.treaty.influence += 10
-            if s.endings.treaty.stance > 0 { s.brand = min(100, s.brand + 2) } else { s.politicalCapital = max(0, s.politicalCapital - 5) }
+            if s.endings.treaty.stance > 0 {
+                s.brand = min(100, s.brand + 2)
+                for i in s.competitors.indices where s.competitors[i].alive && s.year >= s.competitors[i].def.founded.decimal {
+                    s.competitors[i].brand = min(100, s.competitors[i].brand + 1)
+                    if s.world.ready {
+                        let cur = s.world.labTrust[s.competitors[i].id] ?? World.labTrustTarget(s.competitors[i])
+                        s.world.labTrust[s.competitors[i].id] = clamp(cur + 2, 0, 100)
+                    }
+                }
+            } else {
+                s.politicalCapital = max(0, s.politicalCapital - 5)
+            }
             note(&s, "policy", s.endings.treaty.stance > 0 ? "Your evaluations became the Compact's test suite" : "Closing push at the Compact talks", "", symbol: "doc.text.magnifyingglass")
         case ("end_treaty", 1):
             end(&s, .treaty, "You retired on \(s.date.gameShort), the founder whose lab wrote the \(compact)'s testing rules.")
@@ -630,11 +642,12 @@ enum Endings {
             s.endings.friction = min(100, s.endings.friction + 12)
             Stakeholders.move(&s, [HQ.region(s).rawValue: -8], "Refused the government a golden share")
         case ("end_state_emergency", 0):
+            let odds = courtOdds(s)
             s.politicalCapital = max(0, s.politicalCapital - 20)
             let fees = legalFees(s)
             s.cash -= fees
             s.month.costOther += fees
-            if roll(s, "court|\(s.date.ym.year)-\(s.date.ym.month)") < courtOdds(s) {
+            if roll(s, "court|\(s.date.ym.year)-\(s.date.ym.month)") < odds {
                 s.endings.stateStage = 0
                 s.endings.stateAsked = s.date
                 s.endings.friction = max(0, s.endings.friction - 30)
@@ -796,7 +809,10 @@ enum Endings {
         let penalty = s.gameOver != nil && s.exitValue == nil && !s.keptStake
         let legacy = max(0, Int(raw * (penalty ? 0.6 : 1)))
         var lines = parts.filter { abs($0.2) >= 0.5 }.map { ScoreLine(label: $0.0, detail: $0.1, points: Int($0.2.rounded())) }
-        if penalty { lines.append(ScoreLine(label: "Left with nothing", detail: "× 0.6", points: legacy - Int(raw.rounded()))) }
+        if penalty {
+            let linesSum = lines.reduce(0) { $0 + $1.points }
+            lines.append(ScoreLine(label: "Left with nothing", detail: "× 0.6", points: legacy - linesSum))
+        }
         let bonus = ending?.bonus ?? 0
         if let ending { lines.append(ScoreLine(label: "Ending: \(ending.title)", detail: bonus >= 0 ? "bonus" : "penalty", points: bonus)) }
         return Score(lines: lines, legacy: legacy, bonus: bonus, total: max(0, legacy + bonus), penalty: penalty)
@@ -847,12 +863,16 @@ enum Endings {
         // Personal-best releases (by capability; the index shown is the one at launch, since indexes are rescored as benchmarks saturate).
         var best = -Double.infinity
         let launches = Dictionary(s.launches.map { ($0.modelID, $0) }, uniquingKeysWith: { a, _ in a })
-        for m in s.models.filter({ $0.releaseDate != nil && !$0.preview }).sorted(by: { $0.releaseDate! != $1.releaseDate! ? $0.releaseDate! < $1.releaseDate! : $0.id.uuidString < $1.id.uuidString }) {
+        let released = s.models.compactMap { m -> (AIModel, Date)? in
+            guard !m.preview, let d = m.releaseDate else { return nil }
+            return (m, d)
+        }.sorted { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0.id.uuidString < $1.0.id.uuidString }
+        for (m, releaseDate) in released {
             let l = launches[m.id]
             guard m.c > best || l?.rank == 1 else { continue }
             let first = best == -Double.infinity
             best = max(best, m.c)
-            out.append(Moment(id: "model-\(m.id)", date: m.releaseDate!, title: first ? "First release: \(m.name)" : "Released \(m.name)",
+            out.append(Moment(id: "model-\(m.id)", date: releaseDate, title: first ? "First release: \(m.name)" : "Released \(m.name)",
                               detail: "Intelligence Index \(Fmt.score(l?.index ?? m.index)) at launch\(l.map { ", #\($0.rank) in the world" } ?? "")\(m.openWeights ? ", open weights" : "").",
                               symbol: l?.rank == 1 ? "trophy.fill" : "cube.box.fill", kind: "model", good: true))
         }

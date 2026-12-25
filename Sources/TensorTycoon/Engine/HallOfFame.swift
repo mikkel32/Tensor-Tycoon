@@ -74,10 +74,16 @@ struct HallOfFame: Codable {
 
     /// Folds this game in. Returns the titles of records this game has just taken from another game.
     mutating func note(_ s: GameState) -> [String] {
+        applyNote(s).broken
+    }
+
+    private mutating func applyNote(_ s: GameState) -> (broken: [String], changed: Bool) {
+        var changed = false
         let game = Self.gameKey(s)
         if !games.contains(game) {
             games.append(game)
             if games.count > 300 { games.removeFirst(games.count - 300) }
+            changed = true
         }
         var broken: [String] = []
         let vals = Self.values(s)
@@ -89,6 +95,7 @@ struct HallOfFame: Codable {
             guard better else { continue }
             if let old, old.game != game { broken.append(k.title) }
             records[k.id] = HallRecord(value: value, company: s.companyName, detail: detail, game: game)
+            changed = true
         }
         if let o = s.fun.scenarioOutcome, let d = FunCatalog.scenarioByID[s.fun.scenarioID] {
             let old = scenarios[d.id]
@@ -97,9 +104,10 @@ struct HallOfFame: Codable {
                 if let old, old.game != game { broken.append("\(d.title) high score") }
                 scenarios[d.id] = HallRecord(value: score, company: s.companyName,
                                              detail: "\(o.won ? "Won" : "Lost") in \(o.date.gameMonth)", game: game)
+                changed = true
             }
         }
-        return broken
+        return (broken, changed)
     }
 
     // MARK: Storage (the app only; harnesses never touch it)
@@ -123,12 +131,12 @@ struct HallOfFame: Codable {
         if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
     }
 
-    /// Notes the game and saves. Returns a toast for records just broken, or nil.
+    /// Notes the game and saves only when something changed. Returns a toast for records just broken, or nil.
     static func record(_ s: GameState) -> String? {
         var h = load()
-        let broken = h.note(s)
-        h.save()
-        guard !broken.isEmpty else { return nil }
-        return "🏆 New personal record: \(broken.prefix(2).joined(separator: ", "))\(broken.count > 2 ? " and more" : "")"
+        let result = h.applyNote(s)
+        if result.changed { h.save() }
+        guard !result.broken.isEmpty else { return nil }
+        return "🏆 New personal record: \(result.broken.prefix(2).joined(separator: ", "))\(result.broken.count > 2 ? " and more" : "")"
     }
 }

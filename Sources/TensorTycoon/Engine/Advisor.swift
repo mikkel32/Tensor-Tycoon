@@ -70,8 +70,9 @@ enum Advisor {
         } else if s.isPublicProgram, let months = Treasury.runwayMonths(s), months < 4 {
             add("runway", .urgent, "hourglass", "\(Fmt.trim(months, 1)) months of reserves", "Ask the committee for funding, or cut costs before the next quarterly budget.", .publicFunding)
         } else if let months = Treasury.runwayMonths(s), months < 4 {
+            let raiseCoolingDown = s.lastRaise.map { GameCalendar.daysBetween($0, s.date) < 120 && !s.rounds.isEmpty && s.rounds.last?.date == $0 } ?? false
             add("runway", .urgent, "hourglass", "\(Fmt.trim(months, 1)) months of runway", "Start a fundraise now — rounds take weeks.", .funding,
-                fix: s.raising || s.isPublic ? nil : .raise(0.15), "Start raising")
+                fix: s.raising || s.isPublic || raiseCoolingDown ? nil : .raise(0.15), "Start raising")
         }
         if !s.raiseOffers.isEmpty {
             // 3.9: the real time left on the soonest offer (it said "14 days" even with 2 left).
@@ -189,7 +190,8 @@ enum Advisor {
 
         // Models & serving
         let released = s.models.filter { $0.released && !$0.retired }
-        let best = released.max { $0.index < $1.index }
+        let bestChat = released.filter { $0.design.instruct && !$0.deployments.isEmpty }.max { $0.index < $1.index }
+        let bestAgent = released.filter { $0.design.toolUse && !$0.deployments.isEmpty }.max { $0.index < $1.index }
         if let m = released.max(by: { $0.c < $1.c }), m.api, m.deployments.isEmpty {
             let fix = deployFix(s, m, pools: pools, target: 4)
             add("deploy-\(m.id)", .warning, "cube.box.fill", "\(m.name) has no servers", "Your best released model can't take API traffic.", .models,
@@ -204,12 +206,13 @@ enum Advisor {
         }
         if let m = s.models.filter({ $0.released && !$0.retired && $0.capacityTokensDay > 0 && $0.demandTokensDay > $0.capacityTokensDay * 1.15 }).max(by: { $0.demandTokensDay < $1.demandTokensDay }) {
             let fix = growFix(s, m)
-            add("capacity-\(m.id)", .warning, "flame.fill", "\(m.name) is over capacity", "Demand is \(Int(m.demandTokensDay / m.capacityTokensDay * 100))% of capacity; users are churning.", .models,
+            let utilPct = Operations.safeInt(m.demandTokensDay / m.capacityTokensDay * 100)
+            add("capacity-\(m.id)", .warning, "flame.fill", "\(m.name) is over capacity", "Demand is \(utilPct)% of capacity; users are churning.", .models,
                 fix: fix.map { .deploy(model: m.id, accel: $0.0, chips: $0.1) } ?? (s.ops.autoscale ? nil : .enableDelegate("autoscale")),
                 fix.map { "Add \(Fmt.int($0.2)) chips" } ?? "Let the COO scale it")
         }
         let unreleased = s.models.filter { !$0.released && !$0.retired && !$0.preview }
-        if let m = unreleased.max(by: { $0.c < $1.c }), m.c > (released.map(\.c).max() ?? -10) {
+        if let m = unreleased.max(by: { $0.index < $1.index }), m.index > (released.map(\.index).max() ?? -1) {
             let tier = SafetyFramework.tier(m)
             let unsafe = tier >= .high && !SafetyFramework.meetsBar(m)
             add("release-\(m.id)", unsafe ? .warning : .info, "shippingbox.fill", "\(m.name) is ready to ship",
@@ -222,21 +225,36 @@ enum Advisor {
             add("price", .info, "tag.fill", "Some API prices are stale", "\(stale.map(\.name).joined(separator: ", ")) cost far more than the market pays.", .models,
                 fix: .autoPrice(stale.map(\.id)), "Turn on auto-pricing")
         }
-        if let best, best.design.instruct, let chat = s.chatModelID, chat != best.id,
-           let cm = s.models.first(where: { $0.id == chat }), best.index > cm.index + 2 {
-            add("chat-\(best.id)", .info, "bubble.left.fill", "Your chat app runs \(cm.name)", "\(best.name) scores \(Fmt.score(best.index - cm.index)) points higher.", .market,
-                fix: .setChat(best.id), "Switch to \(best.name)")
+        if let bestChat, let chat = s.chatModelID, chat != bestChat.id,
+           let cm = s.models.first(where: { $0.id == chat }), bestChat.index > cm.index + 2 {
+            add("chat-\(bestChat.id)", .info, "bubble.left.fill", "Your chat app runs \(cm.name)", "\(bestChat.name) scores \(Fmt.score(bestChat.index - cm.index)) points higher.", .market,
+                fix: .setChat(bestChat.id), "Switch to \(bestChat.name)")
         }
-        if let best, best.design.toolUse, let ag = s.agentModelID, ag != best.id,
-           let am = s.models.first(where: { $0.id == ag }), best.index > am.index + 2 {
-            add("agent-\(best.id)", .info, "figure.walk.motion", "Your agent product runs \(am.name)", "\(best.name) would be a better agent.", .market,
-                fix: .setAgent(best.id), "Switch to \(best.name)")
+        if let bestAgent, let ag = s.agentModelID, ag != bestAgent.id,
+           let am = s.models.first(where: { $0.id == ag }), bestAgent.index > am.index + 2 {
+            add("agent-\(bestAgent.id)", .info, "figure.walk.motion", "Your agent product runs \(am.name)", "\(bestAgent.name) would be a better agent.", .market,
+                fix: .setAgent(bestAgent.id), "Switch to \(bestAgent.name)")
         }
 
         // Compute
+        let havePF = Sim.researchPF(s.researchChips)
+        var researchNeeded: [String: Int] = [:]
+        var researchFillCount = 0
+        if (!s.researchQueue.isEmpty || s.autoResearch), havePF < Sim.researchComputeCapPF * 0.9, pools.contains(where: { $0.free > 0 && $0.accel.bf16 > 0 }) {
+            var probe = s
+            researchFillCount = probe.assignResearchChipsForCap()
+            if researchFillCount > 0 {
+                for p in pools {
+                    let delta = (probe.researchChips[p.accel.id] ?? 0) - (s.researchChips[p.accel.id] ?? 0)
+                    if delta > 0 { researchNeeded[p.accel.id] = delta }
+                }
+            }
+        }
         let total = pools.reduce(0) { $0 + $1.total }
         let reserve = s.ops.reserveShare
-        func spare(_ p: ComputePool) -> Int { max(0, p.free - Int(Double(p.total) * reserve)) }
+        func spare(_ p: ComputePool) -> Int {
+            max(0, p.free - (researchNeeded[p.accel.id] ?? 0) - Operations.safeInt(Double(p.total) * reserve))
+        }
         let idle = pools.reduce(0) { $0 + spare($1) }
         if total >= 16 && idle >= max(16, total / 20) {
             let biggest = pools.filter { $0.owned > 0 }.max { spare($0) < spare($1) }
@@ -271,7 +289,7 @@ enum Advisor {
                 let rent = q.rate * pb.suggestMW * 1000
                 add("power-bound", .warning, "bolt.trianglebadge.exclamationmark.fill", "Your datacenters are \(Fmt.pct(pb.used, decimals: 0)) full",
                     "Little new power is on the way, so new chips will have nowhere to go. Lease space now, or buy or build a campus on the Datacenters page. The quick lease is a 3-year term, all of it handed over on \(GameCalendar.addDays(s.date, q.days).gameShort); rent starts then, and a month's rent (\(Fmt.money(rent))) is held as a refundable deposit today.", .datacenters,
-                    fix: .leaseCapacity(q.locationID, pb.suggestMW, 3),
+                    fix: s.cash >= rent ? .leaseCapacity(q.locationID, pb.suggestMW, 3) : nil,
                     "Lease \(Fmt.watts(pb.suggestMW * 1e6)) in \(loc.name.split(separator: ",").first.map(String.init) ?? loc.name) (\(Fmt.money(rent))/mo from \(GameCalendar.addDays(s.date, q.days).gameShort), \(Fmt.money(rent)) deposit)")
             }
         }
@@ -280,10 +298,16 @@ enum Advisor {
                 "\(Fmt.watts(site.plannedKW * 1000)) of planned capacity is on hold until you can pay for the next phase.", .datacenters)
         }
         for r in s.rentals {
-            guard let end = r.end, r.term.months != nil, GameCalendar.daysBetween(s.date, end) <= 14, GameCalendar.daysBetween(s.date, end) >= 0 else { continue }
-            let name = HardwareCatalog.get(r.accelID)?.name ?? r.accelID
+            guard let end = r.end, r.term.months != nil, GameCalendar.daysBetween(s.date, end) <= 14, GameCalendar.daysBetween(s.date, end) >= 0,
+                  let a = HardwareCatalog.get(r.accelID) else { continue }
+            let name = a.name
+            let paused = s.runs.filter { $0.status == .paused }.reduce(0) { acc, run in acc + run.design.parts.filter { $0.accelID == r.accelID }.reduce(0) { $0 + $1.chips } }
+            let idle = Economy.pool(s, r.accelID).map { $0.free - paused - Operations.safeInt(Double($0.total) * s.ops.reserveShare) >= r.count } ?? false
+            let canRenew = !idle && Economy.canRent(a, s) && Partners.blocker(a, s) == nil
+                && (Economy.rentQuote(a, s, renewing: r.count).map { $0.isFinite && $0 > 0 && $0 * r.term.discount * 24 * Double(r.count) <= s.cash + s.cloudCredits } ?? false)
             add("rental-\(r.id)", .warning, "clock.badge.exclamationmark", "\(Fmt.int(r.count))× \(name) reservation ends \(end.gameShort)",
-                "When it ends, those chips leave your fleet and whatever runs on them gets cut back.", .compute, fix: .renewRental(r.id), "Renew it")
+                "When it ends, those chips leave your fleet and whatever runs on them gets cut back.", .compute,
+                fix: canRenew ? .renewRental(r.id) : nil, "Renew it")
         }
 
         // 3.9: garage 4 -> 16 kW electrical upgrade while cash is comfortable ($90K+ for a $45K job).
@@ -293,17 +317,12 @@ enum Advisor {
                 "A $45K 240 V subpanel takes your garage from \(Fmt.trim(haveKW, 0)) kW to 16 kW — 4× the power for starter rigs before leasing a colo.", .progression)
         }
         // 3.9: research scales steeply up to the ~88 PF linear knee, then keeps rewarding mega-clusters logarithmically.
-        let havePF = Sim.researchPF(s.researchChips)
-        if (!s.researchQueue.isEmpty || s.autoResearch), havePF < Sim.researchComputeCapPF * 0.9, pools.contains(where: { $0.free > 0 && $0.accel.bf16 > 0 }) {
-            var probe = s
-            let n = probe.assignResearchChipsForCap()
-            if n > 0 {
-                let onNow = s.researchChips.values.reduce(0, +)
-                let kneePct = Fmt.pct(min(1, havePF / Sim.researchComputeCapPF), decimals: 0)
-                add("research-chips", .warning, "flask.fill", "Research has \(onNow == 0 ? "no chips" : "only \(Fmt.int(onNow)) chips") working",
-                    "Experiments run at \(Fmt.trim(s.rpToday, 0)) RP/day (\(kneePct) of the ~88 PF linear knee). Assigning \(Fmt.int(n)) idle chips reaches the full linear boost, with smaller log gains beyond.", .research,
-                    fix: .fillResearch, "Put \(Fmt.int(n)) idle chips on research")
-            }
+        if researchFillCount > 0 {
+            let onNow = s.researchChips.values.reduce(0, +)
+            let kneePct = Fmt.pct(min(1, havePF / Sim.researchComputeCapPF), decimals: 0)
+            add("research-chips", .warning, "flask.fill", "Research has \(onNow == 0 ? "no chips" : "only \(Fmt.int(onNow)) chips") working",
+                "Experiments run at \(Fmt.trim(s.rpToday, 0)) RP/day (\(kneePct) of the ~88 PF linear knee). Assigning \(Fmt.int(researchFillCount)) idle chips reaches the full linear boost, with smaller log gains beyond.", .research,
+                fix: .fillResearch, "Put \(Fmt.int(researchFillCount)) idle chips on research")
         }
         // 3.9: chips bought for a site that isn't open yet earn and train nothing.
         let waiting = Economy.waitingChips(s)
@@ -415,8 +434,9 @@ enum Advisor {
         let attract = SecurityOps.attractiveness(s)
         if attract >= 1.0 && s.security < .sl3 && s.securityTarget <= s.security.rawValue {
             let next = SecurityLevel(rawValue: s.security.rawValue + 1) ?? s.security
+            let cost = SecurityOps.upgradeCost(next, s)
             add("security", .warning, "lock.shield.fill", "Your weights are a target at \(s.security.title)", "Near-frontier weights draw criminals and state hackers. Upgrade security.", .security,
-                fix: .upgradeSecurity, "Upgrade to \(next.title) (\(Fmt.money(SecurityOps.upgradeCost(next, s))))")
+                fix: s.cash >= cost ? .upgradeSecurity : nil, "Upgrade to \(next.title) (\(Fmt.money(cost)))")
         }
 
         // 3.9: Upcoming Indie & Efficiency Contest for small labs (within 30 days).
@@ -446,7 +466,7 @@ enum Advisor {
             add("synergy-\(syn.id)", .info, "sparkles.rectangle.stack.fill", "Build synergy almost active: \(syn.name)",
                 "One perk path away (\(perk.name) in \(perk.branch.rawValue)). \(syn.summary). \(readyText)", .strategy)
         }
-        if s.culturePoints >= 2 {
+        if s.culturePoints >= 1 {
             let affordable = CultureCatalog.all.filter { p in
                 !s.perks.contains(p.id) && p.cost <= s.culturePoints && isPerkUnlockable(p, owned: s.perks)
             }
@@ -496,12 +516,12 @@ enum Advisor {
                     "1+ year tenure and skill 65+. Promote into a specialty, Mentor, Workhorse or Loyal (+20% pay, +3 skill, +15 morale).", .team)
             }
         }
-        let underpaid = s.employees.filter { $0.salary < Macro.salary($0.role, s.year) * 0.75 }
+        let underpaid = People.underpaid(s)
         if underpaid.count >= 3 && !s.ops.autoRaises {
-            // 3.9: the fix lifts everyone under 85% of market to at least 90% (one 15% step left most of them still flagged).
-            let cost = s.employees.reduce(0.0) { acc, e in
-                let mkt = Macro.salary(e.role, s.year)
-                return e.salary < mkt * 0.85 ? acc + max(e.salary * 1.15, mkt * 0.9) - e.salary : acc
+            // 3.9: matches `raiseUnderpaid()` — lifts everyone under 85% of their market rate to 90%.
+            let cost = underpaid.reduce(0.0) { acc, e in
+                let to = (People.marketSalary(s, e) * 0.9 / 1_000).rounded() * 1_000
+                return acc + max(0, to - e.salary)
             }
             add("pay", .warning, "dollarsign.arrow.circlepath", "\(underpaid.count) people are paid well below market", "Morale falls and rivals poach. Give raises, or let the COO keep pay current.", .team,
                 fix: .raises, "Give raises (+\(Fmt.money(cost))/yr payroll)")
@@ -759,30 +779,43 @@ enum Advisor {
         return lo
     }
 
-    /// Chips to give model `m` on the fastest pool with room, sized to its demand (`replicas` replicas when it has
-    /// none yet): (accelID, total chips after, tokens a day they serve).
+    /// Chips to give model `m` on the fastest pool with room, sized to its demand shortfall across all deployments
+    /// (`replicas` replicas when it has none yet): (accelID, total chips after, tokens a day they add).
     static func deployFix(_ s: GameState, _ m: AIModel, pools: [ComputePool], target replicas: Int) -> (String, Int, Double)? {
         let b = s.bonuses
-        var best: (String, Int, Double)?
+        let shortfall = max(0, m.demandTokensDay / 0.8 - Physics.modelCapacity(m, state: s, bonuses: b))
+        var best: (id: String, chips: Int, cap: Double, per: Double)?
         for p in pools where p.free > 0 {
-            guard let (per, k) = Operations.perChip(m, p.accel.id, b) else { continue }
-            let want = m.demandTokensDay > 0 ? Int((m.demandTokensDay / 0.8 / per / Double(k)).rounded(.up)) * k : k * replicas
-            let n = min(p.free, max(k, want)) / k * k
-            guard n > 0 else { continue }
-            let cap = Double(n) * per
+            guard let (per, k) = Operations.perChip(m, p.accel.id, b), per > 0, k > 0 else { continue }
+            let cur = m.deployments.first { $0.accelID == p.accel.id }?.chips ?? 0
+            let wantAdd = m.demandTokensDay > 0
+                ? (shortfall > 0 ? Operations.safeInt((shortfall / per / Double(k)).rounded(.up), max: 1_000_000_000_000 / k) * k : 0)
+                : k * replicas
+            guard wantAdd > 0 else { continue }
+            let add = min(p.free, max(k, wantAdd)) / k * k
+            guard add > 0 else { continue }
+            let cap = Double(add) * per
             // Fastest chips first; among equals, the pool that covers most.
-            if best == nil || per > (Operations.perChip(m, best!.0, b)?.0 ?? 0) + 1e-9
-                || (abs(per - (Operations.perChip(m, best!.0, b)?.0 ?? 0)) <= 1e-9 && cap > best!.2) { best = (p.accel.id, n, cap) }
+            if let current = best {
+                if per > current.per + 1e-9 || (abs(per - current.per) <= 1e-9 && cap > current.cap) {
+                    best = (p.accel.id, cur + add, cap, per)
+                }
+            } else {
+                best = (p.accel.id, cur + add, cap, per)
+            }
         }
-        return best
+        return best.map { ($0.id, $0.chips, $0.cap) }
     }
 
-    /// Chips that bring an over-capacity model to ~80% load on its own hardware: (accelID, total after, added).
+    /// Chips that bring an over-capacity model to ~80% load across all deployments: (accelID, total after, added).
     static func growFix(_ s: GameState, _ m: AIModel) -> (String, Int, Int)? {
         let b = s.bonuses
-        guard let dep = m.deployments.max(by: { $0.chips < $1.chips }), let (per, k) = Operations.perChip(m, dep.accelID, b) else { return nil }
-        let wanted = Int((m.demandTokensDay / 0.8 / per / Double(k)).rounded(.up)) * k
-        let add = min(wanted - dep.chips, Economy.freeChips(s, dep.accelID)) / k * k
+        guard let dep = m.deployments.max(by: { $0.chips < $1.chips }),
+              let (per, k) = Operations.perChip(m, dep.accelID, b), per > 0, k > 0 else { return nil }
+        let shortfall = max(0, m.demandTokensDay / 0.8 - Physics.modelCapacity(m, state: s, bonuses: b))
+        guard shortfall > 0 else { return nil }
+        let wantAdd = Operations.safeInt((shortfall / per / Double(k)).rounded(.up), max: 1_000_000_000_000 / k) * k
+        let add = min(wantAdd, Economy.freeChips(s, dep.accelID)) / k * k
         guard add > 0 else { return nil }
         return (dep.accelID, dep.chips + add, add)
     }
@@ -816,10 +849,19 @@ enum Advisor {
             return s.setLease(accel, chips: chips)
         case .renewRental(let id):
             guard let i = s.rentals.firstIndex(where: { $0.id == id }), let end = s.rentals[i].end, let months = s.rentals[i].term.months else { return "Nothing to renew." }
-            s.rentals[i].end = GameCalendar.addMonths(end, months)
-            if let rate = Economy.rentQuote(HardwareCatalog.get(s.rentals[i].accelID) ?? HardwareCatalog.h100, s, renewing: s.rentals[i].count) {
-                s.rentals[i].hourly = rate * s.rentals[i].term.discount
+            let r = s.rentals[i]
+            guard let a = HardwareCatalog.get(r.accelID) else { return "Unknown hardware." }
+            if !Economy.canRent(a, s) { return "\(a.name) is no longer available to rent." }
+            if let blocker = Partners.blocker(a, s) { return blocker }
+            let paused = s.runs.filter { $0.status == .paused }.reduce(0) { acc, run in acc + run.design.parts.filter { $0.accelID == r.accelID }.reduce(0) { $0 + $1.chips } }
+            if let pool = Economy.pool(s, r.accelID), pool.free - paused - Operations.safeInt(Double(pool.total) * s.ops.reserveShare) >= r.count {
+                return "Those \(a.name) chips are sitting idle; let the reservation lapse."
             }
+            guard let rate = Economy.rentQuote(a, s, renewing: r.count), rate.isFinite, rate > 0 else { return "No cloud quote available for \(a.name)." }
+            let hourly = rate * r.term.discount
+            guard hourly.isFinite, hourly * 24 * Double(r.count) <= s.cash + s.cloudCredits else { return "Insufficient cash and cloud credits to renew \(a.name)." }
+            s.rentals[i].end = GameCalendar.addMonths(end, months)
+            s.rentals[i].hourly = hourly
             return nil
         case .raise(let fraction):
             return s.startRaise(fraction: fraction)
@@ -832,19 +874,20 @@ enum Advisor {
         case .auditRSI(let id):
             return s.auditRSI(id)
         case .setChat(let id):
+            guard let m = s.models.first(where: { $0.id == id }), m.released, !m.retired, m.design.instruct, !m.deployments.isEmpty else {
+                return "That model isn't live with servers for chat."
+            }
             s.setChatModel(id)
             return nil
         case .setAgent(let id):
+            guard let m = s.models.first(where: { $0.id == id }), m.released, !m.retired, m.design.toolUse, !m.deployments.isEmpty else {
+                return "That model isn't live with servers for agents."
+            }
             s.setAgentModel(id)
             return nil
         case .raises:
-            // 3.9: at least 90% of market, so the warning (under 75%) actually clears.
-            var n = 0
-            for e in s.employees where e.salary < Macro.salary(e.role, s.year) * 0.85 {
-                s.giveRaise(e.id)
-                if let i = s.employees.firstIndex(where: { $0.id == e.id }) { s.employees[i].salary = max(s.employees[i].salary, Macro.salary(e.role, s.year) * 0.9) }
-                n += 1
-            }
+            // 3.9: shared helper lifts everyone under 85% of their market rate to 90%.
+            let (n, _) = s.raiseUnderpaid()
             return n > 0 ? nil : "Nobody is paid below 85% of the market any more."
         case .enableDelegate(let name):
             // Turn it on and let it do its first round now, not at its next scheduled check.

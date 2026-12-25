@@ -152,10 +152,10 @@ enum Books {
 
     // MARK: Disposals
 
-    /// Books the gain or loss when assets carried at `book` leave for `proceeds` in cash (posted as an asset sale).
-    static func disposed(_ s: inout GameState, proceeds: Double, book: Double) {
+    /// Books the gain or loss when assets carried at `book` leave for `proceeds` in cash (posted as an asset sale by default).
+    static func disposed(_ s: inout GameState, proceeds: Double, book: Double, kind: CashFlowKind = .assetSales) {
         s.month.assetGains += proceeds - book
-        post(&s, .assetSales, proceeds)
+        post(&s, kind, proceeds)
     }
 
     /// A datacenter sold or written off: its remaining depreciation record goes with it.

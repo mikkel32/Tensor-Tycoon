@@ -193,16 +193,21 @@ enum People {
         // Mentors lift everyone (softened cap + small scaling bonus); divas grate on their peers.
         let mentors = s.employees.filter { $0.talent == .mentor }.count
         let mentorBoost = min(12.0, Double(mentors) * 1.5) + (mentors > 8 ? min(3.0, Double(mentors - 8) * 0.35) : 0)
-        let divaRoles = s.employees.filter { $0.talent == .diva }.map(\.role)
+        struct OfficeRole: Hashable { var office: String; var role: Role }
+        var divaCounts: [OfficeRole: Int] = [:]
+        for e in s.employees where e.talent == .diva {
+            divaCounts[OfficeRole(office: e.office, role: e.role), default: 0] += 1
+        }
         for i in s.employees.indices {
             s.employees[i].morale += mentorBoost
-            let divas = divaRoles.filter { $0 == s.employees[i].role }.count - (s.employees[i].talent == .diva ? 1 : 0)
+            let key = OfficeRole(office: s.employees[i].office, role: s.employees[i].role)
+            let divas = (divaCounts[key] ?? 0) - (s.employees[i].talent == .diva ? 1 : 0)
             s.employees[i].morale -= Double(max(0, divas)) * 2.5
             s.employees[i].morale = clamp(s.employees[i].morale, 0, 100)
         }
         for p in poached {
             s.employees.removeAll { $0.id == p.id }
-            let rival = s.rng.pick(s.competitors.filter { s.year >= $0.def.founded.decimal }.map { $0.def.name } + ["a big-tech lab"])
+            let rival = s.rng.pick(s.competitors.filter { $0.alive && s.year >= $0.def.founded.decimal }.map { $0.def.name } + ["a big-tech lab"])
             Sim.news(&s, "\(rival) poaches \(p.name)", "Your \(p.role.title.lowercased()) (skill \(Int(p.skill))) left for a bigger package. Keep pay competitive to hold on to talent.",
                      .company, important: p.skill > 75, good: false)
             if p.star || p.skill >= 75 { Cast.leftYou(&s, p, to: rival, why: "lured by a bigger offer") }   // 3.4
@@ -312,14 +317,16 @@ enum Events {
 
         // Heat waves for hot regions in summer
         let month = GameCalendar.components(s.date).month
-        if (6...8).contains(month), s.sites.contains(where: { ["texas", "arizona", "uae"].contains($0.locationID) && $0.kind != .garage }), s.rng.chance(0.3) {
-            let extra = s.sites.filter { ["texas", "arizona", "uae"].contains($0.locationID) }.reduce(0.0) { acc, site in
+        if (6...8).contains(month), s.sites.contains(where: { ["texas", "arizona", "uae"].contains($0.locationID) && $0.isReady(s.date) && $0.kind != .garage }), s.rng.chance(0.3) {
+            let extra = s.sites.filter { ["texas", "arizona", "uae"].contains($0.locationID) && $0.isReady(s.date) && $0.kind != .garage }.reduce(0.0) { acc, site in
                 acc + Economy.siteLoadKW(s, site.id) * 24 * 7 * site.powerPrice * 2
             }
-            s.cash -= extra
-            s.month.costPower += extra
-            Sim.news(&s, "Heat wave: power prices spike", "Grid prices hit 3x for a week. Your hot-climate sites paid \(Fmt.money(extra)) extra.",
-                     .market, image: "substation", good: false)
+            if extra > 0 {
+                s.cash -= extra
+                s.month.costPower += extra
+                Sim.news(&s, "Heat wave: power prices spike", "Grid prices hit 3x for a week. Your hot-climate sites paid \(Fmt.money(extra)) extra.",
+                         .market, image: "substation", good: false)
+            }
         }
 
         // Defense contract decision
@@ -355,7 +362,7 @@ enum Events {
                         image: "sf_skyline",
                         options: [DecisionOption(label: "Hire them (\(Fmt.money(salary))/yr)", detail: "Unlocks \(item.name) in your research tree. About a 30% chance \(comp.name) sues within six months. Needs a free desk."),
                                   DecisionOption(label: "Pass", detail: "Poaching invites lawsuits.")],
-                        amount: salary, ref: tech)
+                        amount: salary, ref: "\(lab)|\(tech)")
         }
 
         // Trade-secret suits from researchers you poached.
@@ -422,8 +429,13 @@ enum Events {
         case ("merger_offer", 0), ("fire_sale", 0):
             guard let c = s.competitors.first(where: { $0.id == d.ref }) else { return "That lab is gone." }
             if let why = Acquisitions.blocker(c, s) { return why }
-            let cashPart = d.amount * (d.kind == "merger_offer" ? 0.5 : 0.7)
+            let cashFrac: Double = s.isPublicProgram ? 1.0 : (d.kind == "merger_offer" ? 0.5 : 0.7)
+            let cashPart = d.amount * cashFrac
             return cashPart > s.cash ? "The cash part is \(Fmt.money(cashPart)); you have \(Fmt.money(max(0, s.cash))). Raise money first." : nil
+        case (Stars.raidKind, 0):
+            return d.amount > s.cash ? "The signing bonus is \(Fmt.money(d.amount)); you have \(Fmt.money(max(0, s.cash)))." : nil
+        case ("alien_errata", 0):
+            return d.amount > s.cash ? "Patching the microcode costs \(Fmt.money(d.amount)); you have \(Fmt.money(max(0, s.cash)))." : nil
         case (let k, _) where k.hasPrefix(GovRelations.prefix): return GovRelations.optionBlocker(d, option, s)   // 3.9
         case (let k, _) where Drama.owns(k): return Drama.blocker(d, option, s)   // 3.9: dramatic events
         default:
@@ -447,11 +459,11 @@ enum Events {
         case ("lawsuit", 0):
             s.cash -= d.amount
             s.month.costOther += d.amount
-            markLawsuit(&s, d.ref)
+            markLawsuit(&s, d.ref, date: d.date)
             Sim.news(&s, "Copyright case settled for \(Fmt.money(d.amount))", "Expensive, but it's behind you.", .policy)
         case ("lawsuit", _):
             if s.rng.chance(0.6) {
-                markLawsuit(&s, d.ref)
+                markLawsuit(&s, d.ref, date: d.date)
                 Sim.news(&s, "You won the copyright case", "The judge ruled training was fair use. Legal fees: \(Fmt.money(d.amount * 0.05)).", .policy, good: true)
                 s.cash -= d.amount * 0.05
                 s.month.costOther += d.amount * 0.05   // 3.8: legal fees are costs
@@ -459,14 +471,14 @@ enum Events {
                 s.cash -= d.amount * 2
                 s.month.costOther += d.amount * 2
                 s.brand = max(0, s.brand - 8)
-                markLawsuit(&s, d.ref)
+                markLawsuit(&s, d.ref, date: d.date)
                 Sim.news(&s, "You lost the copyright case", "Damages of \(Fmt.money(d.amount * 2)). Brand −8.", .policy, important: true, good: false)
             }
         case ("defense", 0):
             s.deals.append(EnterpriseDeal(client: "Department of Defense", title: "classified deployment", monthly: d.amount / 12, tokensPerDay: 0,
                                           months: 12, monthsLeft: 12, minIndex: 0, minSafety: 0, expires: s.date, active: true))
             s.brand = max(0, s.brand - 8)
-            for i in s.employees.indices where s.employees[i].role == .safety { s.employees[i].morale -= 20 }
+            for i in s.employees.indices where s.employees[i].role == .safety { s.employees[i].morale = max(0, s.employees[i].morale - 20) }
         case ("defense", _):
             s.brand = min(100, s.brand + 3)
         case (let k, _) where Drama.owns(k): Drama.resolve(&s, d, option: option)   // 3.9: dramatic events
@@ -484,24 +496,28 @@ enum Events {
         case ("partner_offer", _):
             Partners.resolveOffer(&s, ref: d.ref, option: option)
         case ("poach", 0):
+            let parts = d.ref.split(separator: "|", maxSplits: 1).map(String.init)
+            let exactLab: String? = parts.count == 2 ? parts[0] : nil
+            let tech = parts.count == 2 ? parts[1] : d.ref
             // 3.9: they need a desk: headquarters first, then any satellite with room (they used to overfill headquarters).
             let hqRoom = HQ.staffCount(s, office: "") < Economy.office(s, s.officeLevel).capacity
             let sat = s.hq.satellites.first { HQ.staffCount(s, office: $0.id.uuidString) < $0.seats }
             guard hqRoom || sat != nil else {
-                Sim.news(&s, "No desk for the \(ResearchCatalog.byID[d.ref]?.name ?? "rival") researcher", "Every office is full, so they took another offer. Move to a bigger office or add desks on the Team page.",
+                Sim.news(&s, "No desk for the \(ResearchCatalog.byID[tech]?.name ?? "rival") researcher", "Every office is full, so they took another offer. Move to a bigger office or add desks on the Team page.",
                          .company, good: false)
                 break
             }
-            if !s.exoticOwned.contains(d.ref) { s.exoticOwned.append(d.ref) }
+            if !s.exoticOwned.contains(tech) { s.exoticOwned.append(tech) }
+            if !s.isPublicProgram { s.employeePoolShares += s.totalShares * 0.2 / 100 }
             var hire = Employee(name: "\(s.rng.pick(NameBank.first)) \(s.rng.pick(NameBank.last))", role: .researcher, skill: 82,
                                 salary: d.amount, morale: 80, hired: s.date, equity: s.isPublicProgram ? 0 : 0.2)
             if !hqRoom, let sat { hire.office = sat.id.uuidString }
             s.employees.append(hire)
-            Sim.news(&s, "New hire brings \(ResearchCatalog.byID[d.ref]?.name ?? "a secret technique")", "You can now research it on the Research page.", .research, good: true)
+            Sim.news(&s, "New hire brings \(ResearchCatalog.byID[tech]?.name ?? "a secret technique")", "You can now research it on the Research page.", .research, good: true)
             // Their old lab may come after you for it.
-            if s.rng.chance(0.3), let lab = s.rivalTech.sorted(by: { $0.key < $1.key }).first(where: { $0.value.contains(d.ref) })?.key {
+            if s.rng.chance(0.3), let lab = exactLab ?? s.rivalTech.sorted(by: { $0.key < $1.key }).first(where: { $0.value.contains(tech) })?.key {
                 let amount = clamp(max(d.amount * 4, s.valuation * 0.001), 2e6, 1e9)
-                s.pendingSuits.append(PendingSuit(lab: lab, tech: d.ref, due: GameCalendar.addDays(s.date, s.rng.int(30, 180)), amount: amount))
+                s.pendingSuits.append(PendingSuit(lab: lab, tech: tech, due: GameCalendar.addDays(s.date, s.rng.int(30, 180)), amount: amount))
             }
         case ("poach", _):
             break
@@ -567,15 +583,24 @@ enum Events {
         case ("acquisition", 0):
             guard !s.isPublicProgram else { break }   // public institutions are not sold as private exits
             s.exitValue = d.amount
-            s.gameOver = "Acquired for \(Fmt.money(d.amount)) on \(s.date.gameShort). Your stake: \(Fmt.money(d.amount * s.founderStake))."
-            Sim.news(&s, "\(s.companyName) acquired for \(Fmt.money(d.amount))", s.gameOver!, .finance, important: true, good: true)
+            let summary = "Acquired for \(Fmt.money(d.amount)) on \(s.date.gameShort). Your stake: \(Fmt.money(d.amount * s.founderStake))."
+            s.gameOver = summary
+            Sim.news(&s, "\(s.companyName) acquired for \(Fmt.money(d.amount))", summary, .finance, important: true, good: true)
         default:
             break
         }
     }
 
-    static func markLawsuit(_ s: inout GameState, _ ref: String) {
-        for i in s.models.indices where s.models[i].usedShadowData { s.models[i].lawsuitResolved = true }
+    static func markLawsuit(_ s: inout GameState, _ ref: String, date: Date? = nil) {
+        if let id = UUID(uuidString: ref), let i = s.models.firstIndex(where: { $0.id == id }) {
+            s.models[i].lawsuitResolved = true
+            return
+        }
+        if let date {
+            for i in s.models.indices where s.models[i].usedShadowData && s.models[i].released && s.models[i].created <= date {
+                s.models[i].lawsuitResolved = true
+            }
+        }
     }
 }
 
@@ -687,7 +712,8 @@ extension GameState {
         var n = 0, added = 0.0
         for e in People.underpaid(self) {
             guard let i = employees.firstIndex(where: { $0.id == e.id }) else { continue }
-            let to = (People.marketSalary(self, e) * 0.9 / 1_000).rounded() * 1_000
+            let to = max(employees[i].salary, (People.marketSalary(self, e) * 0.9 / 1_000).rounded() * 1_000)
+            guard to > employees[i].salary else { continue }
             added += to - employees[i].salary
             employees[i].salary = to
             employees[i].morale = min(100, employees[i].morale + 15)

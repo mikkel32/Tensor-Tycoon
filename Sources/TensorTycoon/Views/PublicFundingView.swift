@@ -45,7 +45,7 @@ private struct GovHero: View {
         let p = s.publicProgram
         let withheld = p.clawback
         ZStack(alignment: .bottomLeading) {
-            Photo(key: "gov_capitol").frame(height: 190).frame(maxWidth: .infinity).clipped()
+            Photo(key: "gov_capitol", thumb: false, size: .banner).frame(height: 190).frame(maxWidth: .infinity).clipped()
             LinearGradient(colors: [Color.purple.opacity(0.92), Color.indigo.opacity(0.75), Color.black.opacity(0.35)], startPoint: .leading, endPoint: .trailing)
             HStack(alignment: .bottom, spacing: 20) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -104,7 +104,8 @@ private struct AskGovernmentCard: View {
 
     var body: some View {
         let s = state
-        let blocked = GovRequests.blocker(s)
+        let blocked = kind == .funding ? GovRequests.fundingBlocker(s) : GovRequests.blocker(s)
+        let clawPct = Fmt.pct(GovRequests.effectiveClawbackShare(s), decimals: 0)
         Card {
             HStack(alignment: .firstTextBaseline) {
                 Label("Ask the government", systemImage: "hand.raised.fill").font(.title2.weight(.bold)).foregroundStyle(GovTheme.tint)
@@ -114,7 +115,7 @@ private struct AskGovernmentCard: View {
                 }
                 .pickerStyle(.segmented).frame(width: 360).labelsHidden()
             }
-            Text("Granted the moment you ask. In return the committee attaches tasks, more for a bigger request, due by a deadline. Deliver them all: oversight +5 and a culture point. Miss the deadline: oversight −8\(kind == .funding ? ", and 30% of the money is withheld from your next budgets" : kind == .chips ? ", and half the GPUs are reassigned to other agencies" : "").")
+            Text("Granted the moment you ask. In return the committee attaches tasks, more for a bigger request, due by a deadline. Deliver them all: oversight +5 and a culture point. Miss the deadline: oversight −8\(kind == .funding ? ", and \(clawPct) of the money is withheld from your next budgets" : kind == .chips ? ", and up to half the GPUs (those not in use) are reassigned to other agencies" : "").")
                 .font(.callout).foregroundStyle(.secondary)
             HStack(alignment: .top, spacing: 18) {
                 VStack(alignment: .leading, spacing: 12) {
@@ -133,6 +134,7 @@ private struct AskGovernmentCard: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).strokeBorder(GovTheme.tint.opacity(0.45), lineWidth: 1.5))
         .onAppear { resetChips(s) }
         .onChange(of: kind) { _, _ in resetChips(s) }
+        .onChange(of: GovRequests.chipRange(s)) { _, newRange in clampChips(newRange) }
     }
 
     // MARK: Pickers
@@ -164,7 +166,7 @@ private struct AskGovernmentCard: View {
                 Text(Fmt.int(n)).font(.system(size: 44, weight: .heavy, design: .rounded).monospacedDigit()).foregroundStyle(GovTheme.gradient)
                 Text(a.name).font(.title2.weight(.semibold))
             }
-            Text("\(Fmt.count(a.bf16 * Double(n))) TFLOPS BF16 · \(Fmt.watts(Economy.chipKW(a) * Double(n) * 1000)) · arrives in \(GovRequests.chipDays) days at the national facility, power paid by the ministry")
+            Text("\(Fmt.tflops(a.bf16 * Double(n))) BF16 · \(Fmt.watts(Economy.chipKW(a) * Double(n) * 1000)) · arrives in \(GovRequests.chipDays) days at the national facility, power paid by the ministry")
                 .font(.callout).foregroundStyle(.secondary)
             if range.upperBound > range.lowerBound {
                 Slider(value: $chips, in: Double(range.lowerBound)...Double(range.upperBound)).tint(GovTheme.tint)
@@ -176,7 +178,10 @@ private struct AskGovernmentCard: View {
                     }
                     Button("Max \(Fmt.int(range.upperBound))") { chips = Double(range.upperBound) }.buttonStyle(.bordered).controlSize(.small)
                 }
-            } else if range.upperBound == 0 {
+            } else if range.upperBound > 0 {
+                Label("Room left for exactly \(Fmt.plural(range.upperBound, "GPU")) at the facility.", systemImage: "cpu.fill")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
                 Label("The facility has no power left for more GPUs. Ask for more power first.", systemImage: "bolt.slash.fill").foregroundStyle(.orange)
             }
         } else {
@@ -224,7 +229,18 @@ private struct AskGovernmentCard: View {
 
     private func resetChips(_ s: GameState) {
         let r = GovRequests.chipRange(s)
-        if chips <= 0 || Int(chips) > r.upperBound { chips = Double(min(r.upperBound, max(r.lowerBound, 1_024))) }
+        guard r.upperBound > 0 else { chips = 0; return }
+        let cur = Int(chips.rounded())
+        if chips <= 0 || cur < r.lowerBound || cur > r.upperBound {
+            chips = Double(min(r.upperBound, max(r.lowerBound, 1_024)))
+        }
+    }
+
+    private func clampChips(_ r: ClosedRange<Int>) {
+        guard r.upperBound > 0 else { chips = 0; return }
+        let cur = Int(chips.rounded())
+        if cur < r.lowerBound { chips = Double(r.lowerBound) }
+        else if cur > r.upperBound { chips = Double(r.upperBound) }
     }
 
     private func tier(_ s: GameState) -> Int {
@@ -352,18 +368,18 @@ private struct FacilityCard: View {
                 if batches.isEmpty && pendingRequests.isEmpty {
                     Text("No GPUs installed in the national facility yet.").font(.caption).foregroundStyle(.secondary)
                 }
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(Array(batches.enumerated()), id: \.offset) { _, b in
                         HStack {
                             Image(systemName: "cpu.fill").foregroundStyle(GovTheme.tint)
                             Text(b.0?.name ?? "GPU").font(.callout.weight(.medium))
                             Spacer()
                             Text(Fmt.int(b.1)).font(.title3.weight(.bold).monospacedDigit())
-                            Text("· \(Fmt.count((b.0?.bf16 ?? 0) * Double(b.1))) TF").font(.caption).foregroundStyle(.secondary)
+                            Text("· \(Fmt.tflops((b.0?.bf16 ?? 0) * Double(b.1)))").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
-                LazyVStack(alignment: .leading, spacing: Theme.Space.s) {
+                VStack(alignment: .leading, spacing: Theme.Space.s) {
                     ForEach(pendingRequests) { r in
                         Label("\(r.title) arriving \(r.arrives?.gameShort ?? "soon")", systemImage: r.kind == .chips ? "shippingbox.fill" : "hammer.fill")
                             .font(.caption).foregroundStyle(.secondary)
@@ -395,7 +411,7 @@ private struct CommitmentsCard: View {
             if open.isEmpty {
                 Text("Nothing owed. Ask for funding, GPUs or power above and the tasks will show here.").font(.callout).foregroundStyle(.secondary)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(open) { r in
                         let days = GameCalendar.daysBetween(s.date, r.due)
                         let total = Double(max(1, GameCalendar.daysBetween(r.issued, r.due)))
@@ -430,7 +446,7 @@ private struct CommitmentsCard: View {
                 }
             }
             if !closed.isEmpty {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(Array(closed)) { r in
                         HStack {
                             Image(systemName: r.status == .completed ? "checkmark.seal.fill" : "xmark.octagon.fill").foregroundStyle(r.status == .completed ? Color.green : Color.red)
@@ -523,19 +539,19 @@ private struct CommissionsCard: View {
             }
             if !offers.isEmpty {
                 section("Orders waiting for an answer", "tray.and.arrow.down.fill")
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(offers) { c in OfferRow(state: s, commission: c, activeCount: active.count) }
                 }
             }
             if !active.isEmpty {
                 section("Building now", "hammer.fill")
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(active) { c in ActiveCommissionRow(state: s, commission: c) }
                 }
             }
             if !service.isEmpty {
                 section("In service", "checkmark.seal.fill")
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(service) { c in
                         HStack(spacing: 10) {
                             Image(systemName: c.symbol).foregroundStyle(.green).frame(width: 24)
@@ -551,7 +567,7 @@ private struct CommissionsCard: View {
             }
             if !record.isEmpty {
                 section("Record", "archivebox.fill")
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(Array(record.prefix(6))) { c in
                         HStack {
                             Image(systemName: c.status == .completed ? "checkmark.circle.fill" : c.status == .failed || c.status == .cancelled ? "xmark.octagon.fill" : "minus.circle")
@@ -617,6 +633,7 @@ private struct OfferRow: View {
     var body: some View {
         let c = commission
         let left = GameCalendar.daysBetween(state.date, c.expires)
+        let expired = left < 0
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: c.symbol).font(.title2).foregroundStyle(.orange).frame(width: 32)
@@ -632,18 +649,20 @@ private struct OfferRow: View {
             }
             RequirementChips(commission: c)
             HStack {
-                Text("\(Fmt.money(c.value * Commissions.upfront)) when you accept, the rest on delivery. \(Fmt.plural(c.deliveryDays, "day")) to deliver a model trained after you accept. Offer open \(Fmt.plural(max(0, left), "more day")).")
+                Text("\(Fmt.money(c.value * Commissions.upfront)) when you accept, the rest on delivery. \(Fmt.plural(c.deliveryDays, "day")) to deliver a model trained after you accept. \(expired ? "Offer expired." : "Offer open \(Fmt.plural(left, "more day")).")")
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
-                if activeCount >= Commissions.maxActive {
+                if expired {
+                    Text("Expired").font(.caption2).foregroundStyle(Theme.bad)
+                } else if activeCount >= Commissions.maxActive {
                     Text("Max \(Commissions.maxActive) active").font(.caption2).foregroundStyle(Theme.warning)
                 }
                 Button("Decline") { store.mutate { $0.declineCommission(c.id) } }
                     .help("Decline this agency commission.")
                 Button("Accept") { store.act("Order accepted") { $0.acceptCommission(c.id) } }
                     .buttonStyle(.borderedProminent)
-                    .disabled(activeCount >= Commissions.maxActive)
-                    .help(activeCount >= Commissions.maxActive ? "You can build for \(Commissions.maxActive) agencies at once — deliver one first." : "Accept this order and receive \(Fmt.money(c.value * Commissions.upfront)) upfront.")
+                    .disabled(activeCount >= Commissions.maxActive || expired)
+                    .help(expired ? "This offer has expired." : (activeCount >= Commissions.maxActive ? "You can build for \(Commissions.maxActive) agencies at once — deliver one first." : "Accept this order and receive \(Fmt.money(c.value * Commissions.upfront)) upfront."))
             }
         }
         .padding(11)
@@ -661,7 +680,13 @@ private struct ActiveCommissionRow: View {
         let c = commission
         let days = c.due.map { GameCalendar.daysBetween(s.date, $0) } ?? 0
         let elapsed = 1 - Double(max(0, days)) / Double(max(1, c.deliveryDays))
-        let models = Commissions.candidatesModels(c, s)
+        let evaluatedModels = s.models
+            .filter { !$0.retired && !$0.preview && $0.created >= (c.accepted ?? c.offered) }
+            .map { m -> (model: AIModel, checks: [Commissions.Check], ok: Bool) in
+                let checks = Commissions.checks(c, m, s)
+                return (m, checks, checks.allSatisfy(\.met))
+            }
+            .sorted { ($0.ok ? 1 : 0, $0.model.c) > ($1.ok ? 1 : 0, $1.model.c) }
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: c.symbol).font(.title2).foregroundStyle(.purple).frame(width: 32)
@@ -675,7 +700,7 @@ private struct ActiveCommissionRow: View {
             }
             Meter(value: elapsed, tint: days < 45 ? .orange : .purple, height: 6)
             RequirementChips(commission: c)
-            if models.isEmpty {
+            if evaluatedModels.isEmpty {
                 HStack {
                     Text("No model trained since you accepted. Design one aimed at \(c.domain.label.lowercased()) in the Model Lab; a specialist fork or post-training pass in \(c.domain.label.lowercased()) helps it clear the bar.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -684,9 +709,10 @@ private struct ActiveCommissionRow: View {
                     Button("Families") { store.open(.families) }
                 }
             } else {
-                ForEach(models.prefix(4)) { m in
-                    let checks = Commissions.checks(c, m, s)
-                    let ok = Commissions.qualifies(c, m, s)
+                ForEach(evaluatedModels.prefix(4), id: \.model.id) { item in
+                    let m = item.model
+                    let checks = item.checks
+                    let ok = item.ok
                     HStack(alignment: .center, spacing: 8) {
                         Image(systemName: ok ? "checkmark.circle.fill" : "circle.dashed").foregroundStyle(ok ? Color.green : Color.secondary)
                             .accessibilityLabel(ok ? "Meets all requirements" : "Missing requirements")

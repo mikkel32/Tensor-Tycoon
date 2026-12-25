@@ -342,7 +342,7 @@ private struct SignatureChooser: View {
         Card {
             CardHeader("Choose your signature secret", symbol: "crown.fill",
                        subtitle: "Every lab now has one research programme nobody else can copy. It starts at level 1 and grows with the research you give it.")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 8)], spacing: 8) {
+            EqualColumns(minWidth: 170, spacing: 8, maxColumns: 6) {
                 ForEach(SignatureSecret.allCases) { sig in
                     Button { pick = sig } label: {
                         HStack(spacing: 8) {
@@ -1708,7 +1708,7 @@ private struct RivalIntelSection: View {
                     Pill(text: "Recruiters busy until \(ready.gameShort)", color: .orange, symbol: "hourglass")
                 }
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 400), spacing: 12, alignment: .top)], spacing: 12) {
+            EqualColumns(minWidth: 400, spacing: 12, maxColumns: 4) {
                 ForEach(s.competitors.filter { !$0.acquired }) { comp in
                     RivalTechCard(comp: comp, state: s, fee: fee) { target = comp.id }
                 }

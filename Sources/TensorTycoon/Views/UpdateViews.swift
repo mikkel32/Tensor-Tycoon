@@ -275,6 +275,8 @@ struct UpdateSheet: View {
                             .padding(20)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .scrollContentBackground(.visible)
+                    .background(Color(nsColor: .windowBackgroundColor))
                     if updater.phase != .available || !updater.steps.isEmpty {
                         Divider()
                         UpdateSteps(release: release).padding(16)
@@ -377,6 +379,8 @@ struct WhatsNewSheet: View {
                     .padding(20)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .scrollContentBackground(.visible)
+            .background(Color(nsColor: .windowBackgroundColor))
             Divider()
             HStack {
                 Spacer()

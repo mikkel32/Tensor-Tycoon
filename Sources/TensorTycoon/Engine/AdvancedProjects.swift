@@ -321,6 +321,7 @@ enum AdvancedProjects {
     /// rivals'), clearances and facilities are kept up, and royalties come in.
     static func monthly(_ s: inout GameState) {
         if s.advanced.salt.isEmpty { s.advanced.salt = String(s.rng.state ^ 0xAD5A_17, radix: 36) }
+        syncSeconded(&s)
         closeBids(&s)
         post(&s)
         for i in s.advanced.programmes.indices where s.advanced.programmes[i].status == .active { step(&s, i) }
@@ -942,7 +943,7 @@ enum AdvancedProjects {
             } else {
                 let q = quote(kind, level: sl, capacity: 1, s.year)
                 let officers = officersNeeded(kind, level: sl)
-                let cleared = s.employees.filter { clearanceLevel(s, $0.id) >= sl }.count
+                let cleared = freeOfficers(s, level: sl)
                 let pendingOfficers = s.advanced.clearances.filter { $0.ready != nil && $0.target >= sl && !$0.renewal }.compactMap(\.ready).sorted()
                 var lead = 0.0, leadWorst = 0.0
                 if cleared < officers {
@@ -1117,6 +1118,7 @@ enum AdvancedProjects {
         let startStage = p.stage
         var workRate = 0.0
         var progressMonth = 0.0
+        var costReimbursed = 0.0
 
         if p.stage == .award {
             if f.mobilised {
@@ -1132,7 +1134,7 @@ enum AdvancedProjects {
                 }
             }
         }
-        // Work.
+        let costStage = startStage == .award && p.stage >= .feasibility ? .feasibility : startStage
         if p.stage >= .feasibility && p.stage <= .completion {
             // 3.8: a stop-work order pauses the schedule (see `stoppedMonths`); say why, once per order.
             if !f.security {
@@ -1143,25 +1145,15 @@ enum AdvancedProjects {
                 }
             }
             p.stopWork = !f.security
-            let rate = f.total
-            workRate = rate
-            let before = p.completion
-            p.progress += rate / stageLength(sol, p.stage)
-            while p.progress >= 1 && p.status == .active && p.stage <= .completion {
-                s.advanced.programmes[i] = p
-                if !finishStage(&s, i) { p = s.advanced.programmes[i]; break }
-                p = s.advanced.programmes[i]
-            }
-            progressMonth = p.completion - before
+            workRate = f.total
         }
-        revenueBefore = min(revenueBefore, p.revenue)
 
         // Costs: direct cash (materials, tests, compliance, cloud compute when unclassified) and allocated costs (your
         // staff's salaries, with the clearance premium, and facility running costs, already paid elsewhere but charged to
         // the contract). A quarter of direct spending is the standing team's overhead (it runs every month, so slips cost
         // money), three quarters follow the work actually done — rework included — at the stage it started in.
-        let workDone = startStage >= .feasibility && startStage <= .completion ? workRate * startStage.intensity : 0
-        let overhead = startStage == .award || p.stopWork ? 0.05 : 0.25   // 3.8: idle under a stop-work order
+        let workDone = costStage >= .feasibility && costStage <= .completion ? workRate * costStage.intensity : 0
+        let overhead = costStage == .award || p.stopWork ? 0.05 : 0.25   // 3.8: idle under a stop-work order
         let direct = est.cash / Double(sol.months) * (overhead + 0.75 * workDone) * p.growth
         let team = s.employees.filter { p.staff.contains($0.id) }
         let salaries = team.reduce(0) { $0 + $1.salary * (1 + premiumRate(clearanceLevel(s, $1.id))) } / 12
@@ -1176,34 +1168,51 @@ enum AdvancedProjects {
         s.advanced.programmes[i] = p
 
         // Cost-plus: the government reimburses costs every month, up to the ceiling (target cost + 25%).
-        if sol.type == .costPlus && p.stage >= .award {
+        // Charged before finishStage/complete so delivery P&L logs and news include the final month.
+        if sol.type == .costPlus && p.stage >= .award && p.status == .active {
             let reimbursable = sol.estCost * 1.25
             let already = p.contractRevenue - feePaid(p)
             let billable = direct + allowable + facility
             let claim = max(0, min(billable, reimbursable - already))
+            costReimbursed = claim
             income(&s, i, claim)
             if claim < billable - 1, !p.history.contains(where: { $0.text.hasPrefix("Over the cost ceiling") }) {
                 log(&s.advanced.programmes[i], s.date, "Over the cost ceiling: further costs are yours.", -1)
             }
             p = s.advanced.programmes[i]
-            // Audits twice a year: findings disallow part of what was billed since the last one.
-            if p.status == .active && p.months % 6 == 0 {
-                p.audits += 1
-                let chance = 0.22 + 0.04 * Double(p.reworks) - (s.safetyScore > 70 ? 0.05 : 0)
-                let r = roll(s, "audit|\(p.sol.id)|\(p.months)")
-                if r < chance {
-                    let billed = p.books.suffix(5).reduce(0) { $0 + $1.revenue } + claim
-                    let claw = (billed * (0.03 + 0.04 * roll(s, "auditsize|\(p.sol.id)|\(p.months)")) / 1000).rounded() * 1000
-                    p.findings += 1
-                    p.disallowed += claw
-                    s.cash -= claw
-                    s.month.costOther += claw
-                    s.advanced.ratings[sol.agency] = clamp(rating(s, sol.agency) - 0.5, -10, 10)
-                    log(&p, s.date, "Audit finding: \(Fmt.money(claw)) of billed costs disallowed (roll \(Fmt.trim(r, 2)) under \(Fmt.pct(chance, decimals: 0)) finding odds).", -1)
-                } else {
-                    log(&p, s.date, "Audit clean (roll \(Fmt.trim(r, 2)) over \(Fmt.pct(chance, decimals: 0)) finding odds).", 1)
-                    s.advanced.ratings[sol.agency] = clamp(rating(s, sol.agency) + 0.2, -10, 10)
-                }
+        }
+
+        // Work.
+        if p.status == .active && p.stage >= .feasibility && p.stage <= .completion {
+            let before = p.completion
+            p.progress += workRate / stageLength(sol, p.stage)
+            while p.progress >= 1 && p.status == .active && p.stage <= .completion {
+                s.advanced.programmes[i] = p
+                if !finishStage(&s, i) { p = s.advanced.programmes[i]; break }
+                p = s.advanced.programmes[i]
+            }
+            progressMonth = p.completion - before
+            s.advanced.programmes[i] = p
+        }
+        revenueBefore = min(revenueBefore, p.revenue)
+
+        // Audits twice a year on cost-plus contracts: findings disallow only reimbursed costs, never milestone fees.
+        if sol.type == .costPlus && p.status == .active && p.months % 6 == 0 {
+            p.audits += 1
+            let chance = 0.22 + 0.04 * Double(p.reworks) - (s.safetyScore > 70 ? 0.05 : 0)
+            let r = roll(s, "audit|\(p.sol.id)|\(p.months)")
+            if r < chance {
+                let billed = p.books.suffix(5).reduce(0) { $0 + $1.costReimbursed } + costReimbursed
+                let claw = (billed * (0.03 + 0.04 * roll(s, "auditsize|\(p.sol.id)|\(p.months)")) / 1000).rounded() * 1000
+                p.findings += 1
+                p.disallowed += claw
+                s.cash -= claw
+                s.month.costOther += claw
+                s.advanced.ratings[sol.agency] = clamp(rating(s, sol.agency) - 0.5, -10, 10)
+                log(&p, s.date, "Audit finding: \(Fmt.money(claw)) of billed costs disallowed (roll \(Fmt.trim(r, 2)) under \(Fmt.pct(chance, decimals: 0)) finding odds).", -1)
+            } else {
+                log(&p, s.date, "Audit clean (roll \(Fmt.trim(r, 2)) over \(Fmt.pct(chance, decimals: 0)) finding odds).", 1)
+                s.advanced.ratings[sol.agency] = clamp(rating(s, sol.agency) + 0.2, -10, 10)
             }
             s.advanced.programmes[i] = p
         }
@@ -1246,7 +1255,7 @@ enum AdvancedProjects {
             }
         }
         p = s.advanced.programmes[i]
-        p.books.append(ProgrammeMonth(date: s.date, revenue: p.revenue - revenueBefore, direct: direct, allocated: allocated, progress: progressMonth))
+        p.books.append(ProgrammeMonth(date: s.date, revenue: p.revenue - revenueBefore, direct: direct, allocated: allocated, progress: progressMonth, costReimbursed: costReimbursed))
         if p.books.count > 60 { p.books.removeFirst(p.books.count - 60) }
         s.advanced.programmes[i] = p
     }
@@ -1487,13 +1496,19 @@ enum AdvancedProjects {
     static func facilityShare(_ s: GameState, _ p: Programme) -> Double {
         guard p.sol.level > .unclassified || p.template?.facility != nil, p.status == .active else { return 0 }
         var share = 0.0
-        let usedCompute = computeAssigned(s, atLeast: 1)
-        let usedSeats = seatsAssigned(s, atLeast: 1)
+        let isClassified = p.sol.level > .unclassified
+        let usedCompute = isClassified ? computeAssigned(s, atLeast: 1) : 0
+        let capCompute = isClassified ? computeCapacity(s, atLeast: 1) : 0
+        let usedSeats = isClassified ? seatsAssigned(s, atLeast: 1) : 0
         for f in s.advanced.facilities where f.isReady(s.date) {
             if f.kind == .secureLab {
-                if usedSeats > 0 { share += f.opex * Double(p.staff.count) / max(usedSeats, f.capacity) }
+                if isClassified && f.level >= p.sol.classification && usedSeats > 0 {
+                    share += f.opex * Double(p.staff.count) / max(usedSeats, f.capacity)
+                }
             } else if f.kind.isCompute {
-                if usedCompute > 0 { share += f.opex * p.compute / max(usedCompute, computeCapacity(s, atLeast: 1)) }
+                if isClassified && f.level >= p.sol.classification && usedCompute > 0 {
+                    share += f.opex * p.compute / max(usedCompute, capCompute)
+                }
             } else if p.template?.facility == f.kind && f.level >= spaceLevel(p.sol.level) {
                 let users = Double(spaceUsers(s, f.kind, atLeast: 1).count)
                 share += f.opex / max(users, f.capacity)
@@ -1993,12 +2008,39 @@ enum AdvancedProjects {
     /// security officers). Every facility needs at least one cleared officer once it's accredited (`officersRequired`).
     static func officersNeeded(_ kind: FacilityKind, level: Int) -> Int { kind.isProgrammeSpace ? clamp(level, 1, 3) + 1 : 0 }
 
+    /// Cleared people available at `level` or higher after reserving officers for existing ready and building
+    /// facilities (highest accreditation first, matching `checkFacilities`).
+    static func freeOfficers(_ s: GameState, level: Int) -> Int {
+        let target = clamp(level, 1, 3)
+        var pool = [0, 0, 0, 0]
+        for e in s.employees {
+            let l = clamp(clearanceLevel(s, e.id), 0, 3)
+            if l > 0 { pool[l] += 1 }
+        }
+        let order = s.advanced.facilities.sorted {
+            (-$0.level, $0.started, $0.id.uuidString) < (-$1.level, $1.started, $1.id.uuidString)
+        }
+        for f in order {
+            var need = officersRequired(f.kind, level: f.level)
+            var take = pool
+            var l = clamp(f.level, 1, 3)
+            while need > 0 && l <= 3 {
+                let k = min(need, take[l])
+                take[l] -= k
+                need -= k
+                l += 1
+            }
+            if need == 0 { pool = take }
+        }
+        return (target...3).reduce(0) { $0 + pool[$1] }
+    }
+
     /// What stops you building a facility kind (other than money and a site).
     static func facilityBlockers(_ kind: FacilityKind, level: Int, _ s: GameState) -> [String] {
         var out: [String] = []
         let need = officersNeeded(kind, level: level)
-        let have = s.employees.filter { clearanceLevel(s, $0.id) >= level }.count
-        if have < need { out.append("\(need) staff cleared \(Classification(rawValue: level)?.clearance ?? "") to run it (you have \(have))") }
+        let have = freeOfficers(s, level: level)
+        if have < need { out.append("\(need) staff cleared \(Classification(rawValue: level)?.clearance ?? "") to run it (you have \(have) free)") }
         switch kind {
         case .confidentialScience:
             if labsFor(s, level: level).isEmpty {
@@ -2117,6 +2159,13 @@ enum AdvancedProjects {
         if (s.advanced.commercialised[agency] ?? .distantPast) < until { s.advanced.commercialised[agency] = until }
     }
 
+    /// True when a secrecy decision carries the full six-option menu (not a post-denial follow-up).
+    static func isFullSecrecyPrompt(_ d: Decision) -> Bool {
+        let parts = d.ref.split(separator: "|").map(String.init)
+        let codes = parts.count > 1 ? parts[1].split(separator: ",").compactMap { Int($0) } : [0, 1, 2, 3, 4, 5]
+        return codes.count == 6 && d.options.count == 6
+    }
+
     static func resolveSecrecy(_ s: inout GameState, _ d: Decision, option: Int) {
         let parts = d.ref.split(separator: "|").map(String.init)
         guard let first = parts.first, let id = UUID(uuidString: first), let i = s.advanced.programmes.firstIndex(where: { $0.id == id }),
@@ -2147,7 +2196,11 @@ enum AdvancedProjects {
                 log(&p, s.date, "Clean-room rebuild started (\(Fmt.money(cost))).")
             } else {
                 p.secrecy = .classified
-                log(&p, s.date, "Couldn't fund a clean-room rebuild; the discovery stays classified.", -1)
+                s.advanced.ratings[p.sol.agency] = clamp(rating(s, p.sol.agency) + 1.5, -10, 10)
+                addTrust(&s, p.sol.agency, 2)
+                s.politicalCapital = min(100, s.politicalCapital + 2)
+                if let agency { Stakeholders.move(&s, [agency.region.rawValue: 2], "Kept a classified discovery from \(p.sol.title) under wraps") }
+                log(&p, s.date, "Couldn't fund a clean-room rebuild (\(Fmt.money(cost))); kept the discovery classified instead.", -1)
             }
         case 3:
             p.secrecy = .licensed

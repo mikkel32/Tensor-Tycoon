@@ -131,15 +131,19 @@ private struct ChatProductCard: View {
                 }
                 Toggle("Free tier (more users, much more compute)", isOn: Binding(get: { s.freeTier }, set: { v in store.mutate { $0.freeTier = v } }))
                     .toggleStyle(.switch)
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 10) {
-                    MiniStat(label: "Weekly users", value: Fmt.count(s.consumerUsers))
-                    MiniStat(label: "Paying", value: "\(Fmt.count(s.paidUsers)) (\(Fmt.pct(conv)))")
-                    // 3.9: what the app actually billed this month, run-rated (as the agent card does): none while
-                    // "Not launched", and less while chips run short.
-                    MiniStat(label: "Revenue / mo", value: Fmt.money(s.month.revConsumer / Double(max(1, GameCalendar.components(s.date).day)) * 30.4))
-                    MiniStat(label: "Market share", value: Fmt.pct(s.consumerShare))
-                    MiniStat(label: "Tokens / user / day", value: Fmt.count(Macro.tokensPerUserDay(s.year)))
-                    MiniStat(label: "Requests served", value: Fmt.pct(s.consumerServedFraction, decimals: 0))
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
+                    GridRow {
+                        MiniStat(label: "Weekly users", value: Fmt.count(s.consumerUsers))
+                        MiniStat(label: "Paying", value: "\(Fmt.count(s.paidUsers)) (\(Fmt.pct(conv)))")
+                        // 3.9: what the app actually billed this month, run-rated (as the agent card does): none while
+                        // "Not launched", and less while chips run short.
+                        MiniStat(label: "Revenue / mo", value: Fmt.money(s.month.revConsumer / Double(max(1, GameCalendar.components(s.date).day)) * 30.4))
+                    }
+                    GridRow {
+                        MiniStat(label: "Market share", value: Fmt.pct(s.consumerShare))
+                        MiniStat(label: "Tokens / user / day", value: Fmt.count(Macro.tokensPerUserDay(s.year)))
+                        MiniStat(label: "Requests served", value: Fmt.pct(s.consumerServedFraction, decimals: 0))
+                    }
                 }
                 if s.chatMoment == nil {
                     Label("Consumer AI hasn't taken off yet. A chat model at GPT-3.5 level with RLHF could start the boom early.", systemImage: "sparkles")
@@ -186,13 +190,17 @@ private struct AgentProductCard: View {
                     Text("$\(Int(s.agentPrice))/mo").font(.headline.monospacedDigit()).frame(width: 90, alignment: .trailing)
                         .help(worth.map { "A seat of your agent is worth about $\(Int($0))/month to buyers: the wage of the work it does. Revenue plateaus around there." } ?? "Pick the model that powers your agent product.")
                 }
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 10) {
-                    MiniStat(label: "Seats", value: Fmt.count(s.agentSeats))
-                    MiniStat(label: "Seat share", value: Fmt.pct(s.agentShare))
-                    MiniStat(label: "Revenue / mo", value: Fmt.money(monthly))
-                    MiniStat(label: "Seats worldwide", value: Fmt.count(seatPool))
-                    MiniStat(label: "Tokens / seat / day", value: Fmt.count(Macro.tokensPerSeatDay(s.year)))
-                    MiniStat(label: "Tokens / day", value: Fmt.count(s.agentSeats * Macro.tokensPerSeatDay(s.year)))
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
+                    GridRow {
+                        MiniStat(label: "Seats", value: Fmt.count(s.agentSeats))
+                        MiniStat(label: "Seat share", value: Fmt.pct(s.agentShare))
+                        MiniStat(label: "Revenue / mo", value: Fmt.money(monthly))
+                    }
+                    GridRow {
+                        MiniStat(label: "Seats worldwide", value: Fmt.count(seatPool))
+                        MiniStat(label: "Tokens / seat / day", value: Fmt.count(Macro.tokensPerSeatDay(s.year)))
+                        MiniStat(label: "Tokens / day", value: Fmt.count(s.agentSeats * Macro.tokensPerSeatDay(s.year)))
+                    }
                 }
                 Text("Agents are judged on agentic skill — SWE-bench, Terminal-Bench, OSWorld and long task horizons — not chat quality. They burn a lot of tokens, so deploy enough inference chips or seats will churn.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -213,6 +221,7 @@ private struct MiniStat: View {
     let value: String
     var body: some View {
         MetricTile(label: label, value: value, style: .plain)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -269,9 +278,14 @@ private struct ShareChart: View, Equatable {
 }
 
 extension ShareChart {
+    private static let byName: [String: CompetitorDef] = Dictionary(
+        CompetitorCatalog.all.map { ($0.name, $0) },
+        uniquingKeysWith: { first, _ in first }
+    )
+
     func color(_ lab: String, _ player: Bool) -> Color {
         if player { return playerColor }
-        if let def = CompetitorCatalog.all.first(where: { $0.name == lab }) { return Theme.competitorColor(def.color) }
+        if let def = Self.byName[lab] { return Theme.competitorColor(def.color) }
         return .gray.opacity(0.5)
     }
 }

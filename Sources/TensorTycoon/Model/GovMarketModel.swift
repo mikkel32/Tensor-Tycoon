@@ -82,8 +82,10 @@ struct GovOpp: Codable, Identifiable, Hashable, Sendable {
     // Your proposal
     @D var effort: Int = 0
     @D var lead: UUID? = nil
-    /// The lead's skill when the proposal went in (the evaluation reads the proposal, not who still works for you).
+    /// The lead's skill (role-adjusted) when the proposal went in (the evaluation reads the proposal, not who still works for you).
     @D var leadSkill: Double? = nil
+    /// Whether the named lead was a star when the proposal went in.
+    @D var leadStar: Bool = false
     @D var writeStart: Date? = nil
     @D var writeDone: Date? = nil
     @D var price: Double = 0.95

@@ -276,6 +276,8 @@ struct ProgrammeMonth: Codable, Hashable, Sendable {
     var direct: Double
     var allocated: Double
     var progress: Double
+    /// Cost-plus reimbursed costs booked this month (separate from milestone fees in `revenue`).
+    @D var costReimbursed: Double = 0
 }
 
 enum ProgrammeStatus: String, Codable, Sendable {

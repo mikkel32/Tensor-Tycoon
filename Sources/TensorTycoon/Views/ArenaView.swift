@@ -11,6 +11,7 @@ struct ArenaView: View {
 
     var body: some View {
         let s = store.game
+        let overallBoard = s.arena.opened == nil ? [] : Arena.table(s, nil)
         Page(title: "Model Arena",
              subtitle: "\(Arena.name(s.year)): crowds compare two anonymous answers and vote. Ratings move with every day's battles; a top spot sells your API and chat app.",
              screen: .arena) {
@@ -18,10 +19,10 @@ struct ArenaView: View {
             if s.arena.opened == nil {
                 ArenaNotOpenCard(state: s)
             } else {
-                ArenaHeadline(state: s)
+                ArenaHeadline(state: s, board: overallBoard)
                 if let p = s.arena.pledge { ArenaPledgeCard(pledge: p, state: s) }
                 HStack(alignment: .top, spacing: Theme.gap) {
-                    ArenaTableCard(state: s, category: $category, showAll: $showAll)
+                    ArenaTableCard(state: s, overallBoard: overallBoard, category: $category, showAll: $showAll)
                     VStack(spacing: Theme.gap) {
                         ArenaTopTenCard(state: s)
                         ArenaFeedCard(state: s)
@@ -73,10 +74,10 @@ struct ArenaNotOpenCard: View {
 /// Your standing in numbers.
 struct ArenaHeadline: View {
     let state: GameState
+    let board: [ArenaEntry]
 
     var body: some View {
         let s = state
-        let board = Arena.table(s, nil)
         let mine = board.first { $0.isPlayer && !$0.anonymous }
         let rank = mine.flatMap { s.arena.ranks[$0.id] }
         let pull = mine.flatMap { UUID(uuidString: $0.id) }.map { Arena.pull(s, $0) } ?? 1
@@ -141,8 +142,6 @@ struct ArenaPledgeCard: View {
                 Pill(spare > 0 ? "Can lose #1 \(Fmt.plural(spare, "more week"))" : "No weeks to spare", tone: spare > 0 ? .neutral : .warning)
                 Pill(text: "Pays \(Fmt.money(payout))", color: Theme.good, symbol: "banknote")
                 Pill(text: "+\(Int(p.confidence.rounded())) confidence", color: .blue, symbol: "chart.line.uptrend.xyaxis")
-                Pill(text: "+1 CP", color: .purple, symbol: "sparkles")
-                    .help("Awards +1 Culture Point on completion.")
                 Spacer(minLength: 0)
             }
         }
@@ -152,13 +151,14 @@ struct ArenaPledgeCard: View {
 /// The live table, overall or by category.
 struct ArenaTableCard: View {
     let state: GameState
+    let overallBoard: [ArenaEntry]
     @Binding var category: ArenaCategory?
     @Binding var showAll: Bool
 
     var body: some View {
         let s = state
         let cats = Arena.openCategories(s)
-        let rows = Arena.table(s, category)
+        let rows = category == nil ? overallBoard : Arena.table(s, category)
         let ranked = rows.enumerated().compactMap { idx, e -> (rank: Int, entry: ArenaEntry)? in
             (showAll || idx < 15 || e.isPlayer) ? (idx + 1, e) : nil
         }
@@ -264,6 +264,10 @@ struct ArenaSparkline: View, Equatable {
     var tint: Color = .accentColor
 
     var body: some View {
+        let range: (Int, Int)? = {
+            guard values.count >= 2, let first = values.first, let last = values.last else { return nil }
+            return (Int(first.rounded()), Int(last.rounded()))
+        }()
         Group {
             if values.count >= 2, let lo = values.min(), let hi = values.max() {
                 let span = max(8, hi - lo)
@@ -284,8 +288,8 @@ struct ArenaSparkline: View, Equatable {
                 Text("new").font(.caption2).foregroundStyle(.tertiary).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
         }
-        .help(values.count >= 2 ? "Weekly overall rating: \(Int(values.first!.rounded())) → \(Int(values.last!.rounded()))" : "On the board less than two weeks")
-        .accessibilityLabel(values.count >= 2 ? "Rating from \(Int(values.first!.rounded())) to \(Int(values.last!.rounded()))" : "New")
+        .help(range.map { "Weekly overall rating: \($0.0) → \($0.1)" } ?? "On the board less than two weeks")
+        .accessibilityLabel(range.map { "Rating from \($0.0) to \($0.1)" } ?? "New")
     }
 }
 
@@ -409,8 +413,8 @@ struct ArenaFeedCard: View {
         let s = state
         let entryByID = Dictionary(s.arena.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let items = s.arena.feed.compactMap { m -> (ArenaMatch, Highlight?)? in
-            let hl = highlight(for: m, entries: entryByID)
             if mineOnly && m.aLab != "player" && m.bLab != "player" { return nil }
+            let hl = highlight(for: m, entries: entryByID)
             if upsetsOnly && hl == nil { return nil }
             return (m, hl)
         }

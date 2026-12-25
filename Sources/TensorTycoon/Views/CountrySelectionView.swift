@@ -31,7 +31,7 @@ struct CountrySelectionView: View {
             if comparing {
                 CountryComparison(selected: country, selectedCity: city, year: year) { pick($0, $1) }
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 12)], spacing: 12) {
+                EqualColumns(minWidth: 300, spacing: 12, maxColumns: 5) {
                     ForEach(CountryCatalog.all) { c in
                         CountryCard(country: c, selected: country == c.id, cityID: country == c.id ? city : c.cities[0].id, year: year,
                                     expanded: expanded == c.id,
@@ -50,8 +50,9 @@ struct CountrySelectionView: View {
 
     private func pick(_ countryID: String, _ cityID: String?) {
         let c = CountryCatalog.get(countryID)
+        let sameCountry = country == c.id
         country = c.id
-        city = cityID.flatMap { id in c.cities.first { $0.id == id }?.id } ?? (country == c.id && c.cities.contains { $0.id == city } ? city : c.cities[0].id)
+        city = cityID.flatMap { id in c.cities.first { $0.id == id }?.id } ?? (sameCountry && c.cities.contains { $0.id == city } ? city : c.cities[0].id)
     }
 }
 
@@ -128,7 +129,7 @@ private struct CountryCard: View {
                 .overlay(LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom))
                 .overlay(alignment: .bottomLeading) {
                     HStack(spacing: 10) {
-                        FlagView(id: country.id).frame(width: 42, height: 28)
+                        FlagView(id: country.id).equatable().frame(width: 42, height: 28)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(country.name).font(.title2.weight(.bold)).foregroundStyle(.white)
                             Text(city.name).font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
@@ -227,7 +228,7 @@ private struct CountryBadges: View {
     var body: some View {
         let energy = CountryText.energyBadge(country)
         let talent = CountryText.talentBadge(country)
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 5, alignment: .leading)], alignment: .leading, spacing: 5) {
+        EqualColumns(minWidth: 112, spacing: 5, maxColumns: 3) {
             Pill(text: energy.label, color: energy.color, symbol: energy.symbol)
                 .help(energy.help)
             Pill(text: talent.label, color: talent.color, symbol: talent.symbol)
@@ -411,7 +412,7 @@ private struct CountryPhotoStrip: View {
                     ForEach(keys, id: \.self) { key in
                         let credit = ImageLibrary.credit(key)
                         VStack(alignment: .leading, spacing: 3) {
-                            Photo(key: key)
+                            Photo(key: key, size: .icon)
                                 .frame(height: 64)
                                 .frame(maxWidth: .infinity)
                                 .clipShape(.rect(cornerRadius: 6))
@@ -479,10 +480,9 @@ private struct CountryComparison: View {
     var body: some View {
         let rows: [(HQCountry, HQCity)] = CountryCatalog.all.flatMap { c in c.cities.map { (c, $0) } }
         let ms = metrics
-        let bests: [Double?] = ms.map { m in
-            let vals = rows.map { m.value($0.0, $0.1) }
-            return m.lower ? vals.min() : vals.max()
-        }
+        let valuesMatrix: [[Double]] = ms.map { m in rows.map { m.value($0.0, $0.1) } }
+        let textMatrix: [[String]] = ms.map { m in rows.map { m.text($0.0, $0.1) } }
+        let bests: [Double?] = zip(ms, valuesMatrix).map { m, vals in m.lower ? vals.min() : vals.max() }
         ScrollView(.horizontal) {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
                 GridRow {
@@ -512,11 +512,10 @@ private struct CountryComparison: View {
                         .help("Choose \(city.name), \(c.name)")
                         .accessibilityAddTraits(picked ? .isSelected : [])
                         ForEach(ms.indices, id: \.self) { i in
-                            let m = ms[i]
-                            let isBest = m.value(c, city) == bests[i]
+                            let isBest = valuesMatrix[i][r] == bests[i]
                             HStack(spacing: 2) {
                                 if isBest { Image(systemName: Tone.good.symbol).font(.caption2).foregroundStyle(Theme.good).accessibilityLabel("Best") }
-                                Text(m.text(c, city)).font(.caption.monospacedDigit().weight(isBest ? .bold : .regular))
+                                Text(textMatrix[i][r]).font(.caption.monospacedDigit().weight(isBest ? .bold : .regular))
                             }
                             .frame(width: 78, alignment: .trailing)
                         }
@@ -795,7 +794,7 @@ struct SatelliteOfficesCard: View {
             }
             let candidatesByOffice = Dictionary(grouping: s.candidates, by: \.office).mapValues(\.count)
             let staffByOffice = Dictionary(grouping: s.employees, by: \.office).mapValues(\.count)
-            LazyVStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(s.hq.satellites) { o in
                     let key = o.id.uuidString
                     let c = CountryCatalog.get(o.country)

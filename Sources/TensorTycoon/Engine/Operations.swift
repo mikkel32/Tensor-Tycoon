@@ -155,6 +155,12 @@ enum Operations {
         return (cap / Double(k), k)
     }
 
+    /// Finite, non-negative clamped conversion from `Double` to `Int` to prevent runtime traps on huge/NaN/Inf values.
+    static func safeInt(_ x: Double, max limit: Int = 1_000_000_000_000) -> Int {
+        guard x.isFinite, x > 0 else { return 0 }
+        return Int(min(x, Double(clamp(limit, 0, 1_000_000_000_000))))
+    }
+
     static func autoscale(_ s: inout GameState, _ b: ResearchBonuses, precision: Double) {
         let target = s.ops.target
         let reserve = s.ops.reserveShare
@@ -173,7 +179,7 @@ enum Operations {
             let used = Set(m.deployments.map(\.accelID))
             var cands: [(id: String, per: Double, k: Int)] = []
             for p in Economy.pools(s) {
-                if let (per, k) = perChip(m, p.accel.id, b), p.free > 0 || used.contains(p.accel.id) { cands.append((p.accel.id, per, k)) }
+                if let (per, k) = perChip(m, p.accel.id, b), p.free > 0 || p.leased > 0 || p.research > 0 || used.contains(p.accel.id) { cands.append((p.accel.id, per, k)) }
             }
             // 3.9: among new pools, prefer chips that serve well for what they'd train (keep the best training chips
             // free for the next run); ties go to the fastest.
@@ -193,40 +199,47 @@ enum Operations {
                 for c in cands where remaining > 0 {
                     guard let pool = Economy.pool(s, c.id) else { continue }
                     let current = s.models[i].deployments.first { $0.accelID == c.id }?.chips ?? 0
-                    let wantedAdd = seed ? c.k : Int((remaining / c.per / Double(c.k)).rounded(.up)) * c.k
+                    let wantedAdd = seed ? c.k : (c.per > 0 && c.k > 0 ? safeInt((remaining / c.per / Double(c.k)).rounded(.up), max: 1_000_000_000_000 / c.k) * c.k : 0)
                     // 3.9: guard-rail — below 80% of demand served, users matter more than the free share, and
                     // chips parked on research come back before anyone is turned away.
                     let starving = demand > 0 && cap < demand * 0.8
-                    let keepFree = starving ? 0 : Int(Double(pool.total) * reserve)
+                    let keepFree = starving ? 0 : safeInt(Double(pool.total) * reserve)
                     var room = max(0, pool.free - keepFree)
                     let savedResearch = s.researchChips[c.id]
                     let savedLease = s.leases[c.id]
-                    if starving, room < wantedAdd, let onResearch = s.researchChips[c.id], onResearch > 0 {
-                        // 3.9: only what buys whole replicas (a few chips short of one went back to research every day).
-                        let usable = min(wantedAdd, room + onResearch) / c.k * c.k
-                        let back = max(0, usable - room)
-                        if back > 0 {
-                            s.researchChips[c.id] = onResearch - back > 0 ? onResearch - back : nil
-                            room += back
-                            note(&s, "autoscale", "Took \(Fmt.int(back)) \(pool.accel.name) off research: \(m.name) was serving under 80% of its demand.")
-                        }
-                    }
-                    // Serving your own users beats renting chips to strangers: take leased chips back first, but only
-                    // what buys whole replicas (a recall it can't use would sit idle and get leased out again).
+                    var recalledLease = 0
+                    var pulledResearch = 0
                     let leased = s.leases[c.id] ?? 0
-                    if room < wantedAdd && leased > 0 {
-                        let usable = min(wantedAdd, room + leased) / c.k * c.k
-                        let back = max(0, usable - room)
-                        if back > 0, s.setLease(c.id, chips: leased - back) == nil {
+                    let onResearch = starving ? (s.researchChips[c.id] ?? 0) : 0
+                    let targetTotal = c.k > 0 ? min(wantedAdd, room + leased + onResearch) / c.k * c.k : 0
+                    let needBack = max(0, targetTotal - room)
+                    // Serving your own users beats renting chips to strangers: take leased chips back first, then research
+                    // (only what buys whole replicas, so nothing recalled sits idle).
+                    if needBack > 0 && leased > 0 {
+                        let back = min(needBack, leased)
+                        if s.setLease(c.id, chips: leased - back) == nil {
                             room += back
-                            note(&s, "autoscale", "Recalled \(Fmt.int(back)) leased \(pool.accel.name) to serve \(m.name).")
+                            recalledLease = back
                         }
                     }
-                    let add = min(wantedAdd, room) / c.k * c.k
+                    let stillNeed = max(0, targetTotal - room)
+                    if starving && stillNeed > 0 && onResearch > 0 {
+                        let back = min(stillNeed, onResearch)
+                        s.researchChips[c.id] = onResearch - back > 0 ? onResearch - back : nil
+                        room += back
+                        pulledResearch = back
+                    }
+                    let add = c.k > 0 ? min(wantedAdd, room) / c.k * c.k : 0
                     guard add > 0, s.deploy(m.id, accelID: c.id, chips: current + add) == nil else {
                         s.researchChips[c.id] = savedResearch
                         s.leases[c.id] = savedLease
                         continue
+                    }
+                    if recalledLease > 0 {
+                        note(&s, "autoscale", "Recalled \(Fmt.int(recalledLease)) leased \(pool.accel.name) to serve \(m.name).")
+                    }
+                    if pulledResearch > 0 {
+                        note(&s, "autoscale", "Took \(Fmt.int(pulledResearch)) \(pool.accel.name) off research: \(m.name) was serving under 80% of its demand.")
                     }
                     remaining -= Double(add) * c.per
                     let why = seed ? "seeded 1 replica (\(Fmt.int(add)) \(pool.accel.name)) for \(m.name)."
@@ -235,8 +248,9 @@ enum Operations {
                 }
                 // Still short after every pool: try rentable pools within the budget, when serving pays for them.
                 if !seed, remaining > 0 {
-                    for c in cands where remaining > 0 && remaining / c.per >= Double(c.k) {
-                        let chips = Int((remaining / c.per / Double(c.k)).rounded(.up)) * c.k
+                    for c in cands where remaining > 0 && c.per > 0 && c.k > 0 && remaining / c.per >= Double(c.k) {
+                        let chips = safeInt((remaining / c.per / Double(c.k)).rounded(.up), max: 1_000_000_000_000 / c.k) * c.k
+                        guard chips > 0 else { continue }
                         let n = rentForServing(&s, m, accelID: c.id, chips: chips, perChip: c.per * aim, k: c.k)
                         guard n > 0 else { continue }
                         let cur = s.models[i].deployments.first { $0.accelID == c.id }?.chips ?? 0
@@ -257,7 +271,7 @@ enum Operations {
                     return va != vb ? va > vb : $0.accelID < $1.accelID
                 }) {
                     guard let (per, k) = perChip(m, d.accelID, b), surplus > 0 else { continue }
-                    var drop = min(d.chips, Int(surplus / per / Double(k)) * k)
+                    var drop = per > 0 && k > 0 ? min(d.chips, safeInt(surplus / per / Double(k), max: d.chips / k + 1) * k) : 0
                     // 3.9: a model in limited-access testing sells nothing yet but goes on sale soon: keep its replica too.
                     let keepOne = demand > 0 || Launches.testingUntil(s, m.id) != nil
                     let totalDeployed = s.models[i].deployments.reduce(0) { $0 + $1.chips }
@@ -268,6 +282,7 @@ enum Operations {
                     guard drop >= k else { continue }
                     let left = (d.chips - drop) / k * k   // 3.9: whole replicas (deploy refuses a part replica)
                     if s.deploy(m.id, accelID: d.accelID, chips: left) == nil {
+                        if s.models[i].deployments.count < 2 { s.models[i].disaggregated = false }
                         surplus -= Double(drop) * per
                         log(&s, "Capacity: freed \(Fmt.int(drop)) \(HardwareCatalog.get(d.accelID)?.name ?? d.accelID) from \(m.name) (demand fell).")
                     }
@@ -291,9 +306,10 @@ enum Operations {
             let va = trainValue($0.accel.id), vb = trainValue($1.accel.id)
             return va != vb ? va < vb : $0.accel.id > $1.accel.id
         }) else { return }
-        // Idle chips above the reserve, plus chips leased out (deploy recalls them).
+        // Idle chips above the reserve, plus delegate-leased chips (hand-leased pools stay untouched).
         var free: [String: Int] = Dictionary(uniqueKeysWithValues: pools.map {
-            ($0.accel.id, max(0, $0.free - Int(Double($0.total) * s.ops.reserveShare)) + (s.leases[$0.accel.id] ?? 0))
+            let recallable = s.ops.handLeased.contains($0.accel.id) ? 0 : (s.leases[$0.accel.id] ?? 0)
+            return ($0.accel.id, max(0, $0.free - safeInt(Double($0.total) * s.ops.reserveShare)) + recallable)
         })
         for i in s.models.indices where s.models[i].released && !s.models[i].retired {
             let m = s.models[i]
@@ -307,10 +323,12 @@ enum Operations {
                     return abs(rx - ry) > 1e-9 * max(rx, ry) ? rx > ry : $0.0 < $1.0
                 }
             for (id, per, k) in others where toMove > 0 && per > 0 && k > 0 {
-                let n = min(free[id] ?? 0, Int((toMove / per).rounded(.up))) / k * k
+                let avail = free[id] ?? 0
+                let n = min(avail, safeInt((toMove / per).rounded(.up), max: avail)) / k * k
                 guard n > 0 else { continue }
                 // Whole replicas off the best chips, never more capacity than the new chips bring.
-                let back = min(onBest.chips - moved, Int(Double(n) * per / perBest + 1e-9) / kBest * kBest)
+                let remainingOnBest = max(0, onBest.chips - moved)
+                let back = min(remainingOnBest, safeInt(Double(n) * per / perBest + 1e-9, max: remainingOnBest)) / kBest * kBest
                 guard back > 0 else { continue }
                 let cur = s.models[i].deployments.first { $0.accelID == id }?.chips ?? 0
                 guard s.deploy(m.id, accelID: id, chips: cur + n) == nil else { continue }
@@ -319,6 +337,7 @@ enum Operations {
                 toMove -= Double(back) * perBest
             }
             if moved > 0, s.deploy(m.id, accelID: best.accel.id, chips: (onBest.chips - moved) / kBest * kBest) == nil {
+                if s.models[i].deployments.count < 2 { s.models[i].disaggregated = false }
                 log(&s, "Capacity: moved \(m.name) off \(Fmt.int(moved)) \(best.accel.name) onto other chips, keeping them free for training.")
             }
         }
@@ -332,12 +351,13 @@ enum Operations {
         let monthly = rate * 24 * 30.4
         guard monthly.isFinite, monthly > 0 else { return 0 }
         let price = m.api && m.apiPrice > 0 ? m.apiPrice : Treasury.targetPrice(m, s)
-        guard perChip * price / 1e6 * 30.4 > monthly * 1.3 else { return 0 }
+        let effectivePerChip = perChip / max(1, Families.thinkingTokens(m, s.bonuses))
+        guard effectivePerChip.isFinite, price.isFinite, effectivePerChip * price / 1e6 * 30.4 > monthly * 1.3 else { return 0 }
         s.ops.delegateRentals.formIntersection(Set(s.rentals.map(\.id)))
         let mine = s.rentals.filter { s.ops.delegateRentals.contains($0.id) }
         let spent = mine.reduce(0) { $0 + $1.hourly * 24 * 30.4 * Double($1.count) }
         let existing = s.rentals.filter { $0.accelID == accelID }.reduce(0) { $0 + $1.count }
-        let n = min(chips, Int(max(0, s.ops.rentBudget - spent) / monthly), max(0, Economy.rentalLimit(a, s) - existing)) / k * k
+        let n = min(chips, safeInt(max(0, s.ops.rentBudget - spent) / monthly), max(0, Economy.rentalLimit(a, s) - existing)) / k * k
         guard n > 0, rate * 24 * Double(n) <= s.cash + s.cloudCredits else { return 0 }
         if let j = s.rentals.firstIndex(where: { $0.accelID == accelID && $0.term == .onDemand && s.ops.delegateRentals.contains($0.id) }) {
             let old = s.rentals[j].count
@@ -357,7 +377,7 @@ enum Operations {
         s.ops.delegateRentals.formIntersection(Set(s.rentals.map(\.id)))
         for id in s.ops.delegateRentals.sorted(by: { $0.uuidString < $1.uuidString }) {
             guard let j = s.rentals.firstIndex(where: { $0.id == id }), let pool = Economy.pool(s, s.rentals[j].accelID) else { continue }
-            let spare = pool.free - Int(Double(pool.total) * s.ops.reserveShare)
+            let spare = pool.free - safeInt(Double(pool.total) * s.ops.reserveShare)
             guard spare > 0 else { continue }
             let n = min(s.rentals[j].count, spare)
             let name = HardwareCatalog.get(s.rentals[j].accelID)?.name ?? s.rentals[j].accelID
@@ -375,7 +395,7 @@ enum Operations {
 
     static func autoLaunch(_ s: inout GameState) {
         let bestReleased = s.models.filter { $0.released && !$0.retired }.map(\.index).max() ?? -1
-        if let m = s.models.filter({ !$0.released && !$0.retired && !$0.preview }).max(by: {
+        if let m = s.models.filter({ !$0.released && !$0.retired && !$0.preview && (SafetyFramework.tier($0) < .high || SafetyFramework.meetsBar($0)) }).max(by: {
             $0.index != $1.index ? $0.index < $1.index : $0.id.uuidString > $1.id.uuidString
         }), m.index > bestReleased + 0.5 {
             if s.launch(m.id, by: "delegate") == nil {
@@ -405,20 +425,23 @@ enum Operations {
             let r = s.rentals[i]
             guard let end = r.end, let months = r.term.months, GameCalendar.daysBetween(today, end) <= ahead,
                   let a = HardwareCatalog.get(r.accelID),
+                  Economy.canRent(a, s), Partners.blocker(a, s) == nil,
                   let rate = Economy.rentQuote(a, s, renewing: r.count), rate.isFinite, rate > 0 else { continue }
+            let hourly = rate * r.term.discount
+            guard hourly.isFinite, hourly * 24 * Double(r.count) <= s.cash + s.cloudCredits else { continue }
             let name = a.name
             // 3.9: only keep what earns its rent: a rental whose chips mostly sit idle past the free share is left to lapse.
             // Chips of a paused run count as in use (it needs them back to resume).
             let paused = s.runs.filter { $0.status == .paused }.reduce(0) { acc, run in acc + run.design.parts.filter { $0.accelID == r.accelID }.reduce(0) { $0 + $1.chips } }
-            if let pool = Economy.pool(s, r.accelID), pool.free - paused - Int(Double(pool.total) * s.ops.reserveShare) >= r.count, !s.ops.delegateRentals.contains(r.id) {
+            if let pool = Economy.pool(s, r.accelID), pool.free - paused - safeInt(Double(pool.total) * s.ops.reserveShare) >= r.count, !s.ops.delegateRentals.contains(r.id) {
                 let msg = "Let \(Fmt.int(r.count))× \(name) rental lapse: \(Fmt.int(pool.free - paused)) of your \(Fmt.int(pool.total)) \(name) sit idle, so it isn't needed."
                 if !s.opsLog.prefix(40).contains(where: { $0.hasSuffix(msg) }) { note(&s, "renew", msg) }   // visits repeat until it ends
                 continue
             }
             s.rentals[i].end = GameCalendar.addMonths(end, months)
-            s.rentals[i].hourly = rate * r.term.discount
-            note(&s, "renew", "Renewed \(Fmt.int(r.count))× \(name) (\(r.term.rawValue.lowercased())) at \(Fmt.price(rate * r.term.discount))/hr; it is in use.",
-                 money: rate * r.term.discount * 24 * 30.4 * Double(r.count))
+            s.rentals[i].hourly = hourly
+            note(&s, "renew", "Renewed \(Fmt.int(r.count))× \(name) (\(r.term.rawValue.lowercased())) at \(Fmt.price(hourly))/hr; it is in use.",
+                 money: hourly * 24 * 30.4 * Double(r.count))
         }
     }
 
@@ -436,13 +459,13 @@ enum Operations {
         let researchActive = !s.researchQueue.isEmpty || s.autoResearch
         for pool in Economy.pools(s) where pool.owned > 0 {
             let id = pool.accel.id
-            let keepFree = Int(Double(pool.total) * s.ops.reserveShare)
+            let keepFree = safeInt(Double(pool.total) * s.ops.reserveShare)
             var idle = pool.free - keepFree
             let current = s.leases[id] ?? 0
             // Research first, unless the player wants lease only: it costs nothing and is taken back for training.
             if idle > 0, s.ops.idleFirst == 0, researchActive, !underServed, pool.accel.bf16 > 0 {
                 let needPF = Sim.researchComputeCapPF - Sim.researchPF(s.researchChips)
-                var take = min(idle, Int((max(0, needPF) * 1000 / pool.accel.bf16).rounded(.up)))
+                var take = min(idle, safeInt((max(0, needPF) * 1000 / pool.accel.bf16).rounded(.up), max: idle))
                 if let limit = s.researchChipLimit[id] { take = min(take, max(0, limit - pool.research)) }   // 3.9: the player's research limit
                 if take > 0 {
                     s.researchChips[id, default: 0] += take
@@ -487,7 +510,7 @@ enum Operations {
                 : "\(short.map(\.name).joined(separator: ", ")) \(short.count == 1 ? "is" : "are") short of capacity; adds chips \(when)."
         }
         if s.ops.leaseIdle {
-            let idle = pools.reduce(0) { $0 + max(0, $1.free - Int(Double($1.total) * s.ops.reserveShare)) }
+            let idle = pools.reduce(0) { $0 + max(0, $1.free - safeInt(Double($1.total) * s.ops.reserveShare)) }
             out["leaseIdle"] = idle > 0 ? "\(Fmt.int(idle)) chips are idle beyond the free share; routes them \(when) (\(s.ops.idleFirst == 0 ? "research, then lease" : "lease"))."
                 : "No spare chips beyond the free share."
         }
@@ -506,7 +529,7 @@ enum Operations {
                 out["autoSilicon"] = "Waiting for your first chip team or foundry booking."
             } else {
                 let liveDesigns = Set(s.semi.designs.filter(\.inProduction).map(\.id))
-                let ready = Int(s.semi.designs.filter(\.inProduction).reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
+                let ready = safeInt(s.semi.designs.filter(\.inProduction).reduce(0.0) { $0 + $1.stockMine.reduce(0, +) })
                 let soonBook = liveDesigns.isEmpty ? 0 : s.semi.bookings.filter {
                     guard let did = $0.designID, liveDesigns.contains(did) else { return false }
                     let left = GameCalendar.daysBetween(s.date, $0.end)
@@ -568,12 +591,12 @@ enum Operations {
         let chips = Economy.totalChips(s)
         let rr = Economy.runRate(s)
         var want: [Role: Int] = [:]
-        want[.mlEngineer] = min(60, Int((0.5 + Double(max(maxRun, chips / 4)) / 1_500).rounded(.up)))
-        want[.infra] = min(80, Int((Double(maxRun) / 600).rounded(.up)))
-        want[.researcher] = min(60, 3 + Int(log2(1 + max(s.valuation, 1) / 1e8) * 3))
+        want[.mlEngineer] = min(60, safeInt((0.5 + Double(max(maxRun, chips / 4)) / 1_500).rounded(.up), max: 60))
+        want[.infra] = min(80, safeInt((Double(maxRun) / 600).rounded(.up), max: 80))
+        want[.researcher] = min(60, 3 + safeInt(log2(1 + max(s.valuation, 1) / 1e8) * 3, max: 57))
         want[.safety] = max(1, (want[.researcher] ?? 0) / 6)
         want[.data] = max(1, (want[.researcher] ?? 0) / 8)
-        want[.sales] = rr > 1e7 ? min(40, 1 + Int(rr / 5e7)) : 0
+        want[.sales] = rr > 1e7 ? min(40, 1 + safeInt(rr / 5e7, max: 39)) : 0
         return want
     }
 
@@ -634,26 +657,9 @@ enum Operations {
     }
 
     static func autoRaises(_ s: inout GameState) {
-        var given = 0
-        var added = 0.0
-        // 3.9: measured against the market rate morale uses (skill and local pay), not San Francisco's median, which
-        // raised cheap local hires far past what keeps them happy; the note now carries what it adds to payroll.
-        let ranked = People.underpaid(s).sorted {
-            let ra = $0.salary / max(1, People.marketSalary(s, $0))
-            let rb = $1.salary / max(1, People.marketSalary(s, $1))
-            return ra != rb ? ra < rb : $0.id.uuidString < $1.id.uuidString
-        }
-        for e in ranked where given < max(1, s.employees.count / 4) {
-            let market = People.marketSalary(s, e)
-            // One 15% step can leave a big gap open (and the same people were raised every week); close it to 90%.
-            var steps = 0
-            while steps < 3, (s.employees.first { $0.id == e.id }?.salary ?? .infinity) < market * 0.9 { s.giveRaise(e.id); steps += 1 }
-            let diff = (s.employees.first { $0.id == e.id }?.salary ?? e.salary) - e.salary
-            if diff > 0 {
-                added += diff
-                given += 1
-            }
-        }
+        guard s.cash > 0 && (Treasury.runwayMonths(s) ?? 99) >= 3 else { return }
+        // 3.9: measured against the market rate morale uses (skill and local pay), sharing the same helper as Advisor/Team.
+        let (given, added) = s.raiseUnderpaid()
         if given > 0 {
             note(&s, "raises", "Raised pay for \(given) \(given == 1 ? "person" : "people") who had fallen behind the market (+\(Fmt.money(added / 12))/mo payroll).", money: added / 12)
         }
@@ -670,7 +676,7 @@ enum Operations {
             // 3.9: the best qualifying model that has servers (a contract on one without breaches daily, so it's refused).
             let fits = s.models.filter { $0.released && !$0.retired && $0.index + 0.01 >= d.minIndex }
             let served = fits.filter { Physics.modelCapacity($0, state: s, bonuses: b) > 0 }
-            guard let m = (served.isEmpty ? fits : served).max(by: {
+            guard let m = served.max(by: {
                 $0.index != $1.index ? $0.index < $1.index : $0.id.uuidString > $1.id.uuidString
             }),
                   s.safetyScore >= d.minSafety else { continue }
@@ -697,7 +703,9 @@ enum Operations {
                     note(&s, "serveopt", "Enabled prompt prefix caching on \(name) (+22% throughput).")
                 }
             }
-            if !s.models[i].disaggregated && Physics.canDisaggregate(s.models[i], bonuses: b) {
+            if s.models[i].disaggregated && s.models[i].deployments.count < 2 {
+                s.models[i].disaggregated = false
+            } else if !s.models[i].disaggregated && Physics.canDisaggregate(s.models[i], bonuses: b) {
                 if s.setDisaggregated(id, true) == nil {
                     note(&s, "serveopt", "Enabled disaggregated prefill/decode across \(name)'s heterogeneous chip fleet.")
                 }
@@ -725,8 +733,8 @@ enum Operations {
                 let fits = s.totalFitsAcrossSites(for: chip).readyTotal
                 let step = max(64, chip.minOrder)
                 guard fits >= step, s.cash > serverCost * 4 else { continue }
-                let cashCap = Int(max(0, s.cash * 0.25) / serverCost)
-                let count = min(Int(d.stockMine[b]), fits, cashCap) / step * step
+                let cashCap = safeInt(max(0, s.cash * 0.25) / serverCost)
+                let count = min(safeInt(d.stockMine[b]), fits, cashCap) / step * step
                 guard count >= step else { continue }
                 if s.orderOwnChipsMultiSite(chip.id, count: count) == nil {
                     note(&s, "silicon", "Deployed \(Fmt.int(count))× \(chip.name) from own stock across ready sites.", money: Double(count) * serverCost)
@@ -789,9 +797,13 @@ enum Operations {
                 guard target.isFinite, target > 0 else { continue }
                 let cur = d.prices[b]
                 if cur <= 0 || abs(target - cur) / max(1, cur) >= 0.05 {
-                    s.semi.designs[i].prices[b] = target
-                    let sku = SemiCatalog.binNames.indices.contains(b) ? SemiCatalog.binNames[b] : "Bin \(b)"
-                    note(&s, "silicon", "Repriced \(d.name) \(sku) SKU from \(Fmt.money(cur)) to \(Fmt.money(target)).")
+                    if s.setChipPrice(d.id, bin: b, price: target) == nil {
+                        let updated = s.semi.designs[i].prices[b]
+                        if updated != cur {
+                            let sku = SemiCatalog.binNames.indices.contains(b) ? SemiCatalog.binNames[b] : "Bin \(b)"
+                            note(&s, "silicon", "Repriced \(d.name) \(sku) SKU from \(Fmt.money(cur)) to \(Fmt.money(updated)).")
+                        }
+                    }
                 }
             }
         }
@@ -869,7 +881,7 @@ extension GameState {
         var placed = 0, capacity = 0.0
         for accelID in order {
             guard let a = HardwareCatalog.get(accelID), let (per, k) = Operations.perChip(m, accelID, b) else { continue }
-            let want = remaining > 0 ? Int((remaining / per / Double(k)).rounded(.up)) * k : max(k, goalChips / max(1, k) * k)
+            let want = remaining > 0 ? (per > 0 && k > 0 ? Operations.safeInt((remaining / per / Double(k)).rounded(.up), max: 1_000_000_000_000 / k) * k : 0) : max(k, goalChips / max(1, k) * k)
             let n = min(Economy.freeChips(self, accelID), max(k, want)) / k * k
             guard n > 0, deploy(id, accelID: accelID, chips: n + (models.first { $0.id == id }?.deployments.first { $0.accelID == accelID }?.chips ?? 0)) == nil else { continue }
             placed += n

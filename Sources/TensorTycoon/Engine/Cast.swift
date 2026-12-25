@@ -443,7 +443,7 @@ enum Cast {
     }
 
     /// Someone new to the story (not yet added).
-    static func newPerson(_ s: GameState, key: String, name: String? = nil, hq: String, kind: CastKind, org: String, role: String,
+    static func newPerson(_ s: inout GameState, key: String, name: String? = nil, hq: String, kind: CastKind, org: String, role: String,
                           focus: String, stature: Double, lab: String = "") -> CastMember {
         let made = makeName(s, key: key, hq: hq)
         let nm = name ?? made.name
@@ -460,7 +460,8 @@ enum Cast {
         let parts = nm.folding(options: .diacriticInsensitive, locale: nil).lowercased().replacingOccurrences(of: "-", with: "")
             .replacingOccurrences(of: "'", with: "").split(separator: " ")
         let handle = "@" + (parts.count >= 2 ? "\(parts[0])\(parts[parts.count - 1].prefix(1))" : String(parts.first ?? "anon"))
-        let id = "gen-\(String(UInt64(roll(s, key + "|id") * 2_176_782_336), radix: 36))-\(s.cast.count)"
+        s.castCounter += 1
+        let id = "gen-\(String(UInt64(roll(s, key + "|id") * 2_176_782_336), radix: 36))-\(s.castCounter)"
         var m = CastMember(id: id, name: nm, kind: kind.rawValue, role: role, org: org, traits: [t1.rawValue, t2.rawValue],
                            voice: voiceFor(t1, s, key + "|voice").rawValue, open: open, safety: safety, regulation: regulation,
                            handle: handle, region: region, stature: stature, since: s.date)
@@ -560,7 +561,7 @@ enum Cast {
             Pulse.personal(&s, s.cast[i].id, "joined")
         } else {
             let hq = spec.kind == .sovereign ? spec.hq : (spec.kind == .spinout && isLab(spec.parentID) ? CompetitorCatalog.def(spec.parentID).hq : spec.hq)
-            let m = newPerson(s, key: key, hq: hq, kind: .scientist, org: spec.id, role: "Chief scientist",
+            let m = newPerson(&s, key: key, hq: hq, kind: .scientist, org: spec.id, role: "Chief scientist",
                               focus: pick(s, key + "|focus", RivalLifecycle.teams) ?? "research", stature: 0.3, lab: spec.id)
             let prevLab = pick(s, key + "|prev", pastLabs(s, yearsAgo: 4, region: m.region, excluding: spec.id)) ?? ""
             let uni = university(s, key + "|uni", region: m.region)
@@ -591,7 +592,7 @@ enum Cast {
         let key = "found|\(spec.id)"
         let today = date ?? s.date
         let nameHQ = spec.kind == .spinout && isLab(spec.parentID) ? CompetitorCatalog.def(spec.parentID).hq : spec.hq
-        var m = newPerson(s, key: key, name: spec.ceo, hq: nameHQ, kind: .leader, org: spec.id, role: role,
+        var m = newPerson(&s, key: key, name: spec.ceo, hq: nameHQ, kind: .leader, org: spec.id, role: role,
                           focus: spec.thesis, stature: spec.kind == .sovereign ? 0.45 : 0.4, lab: spec.id)
         m.blurb = spec.kind == .sovereign ? "Leads \(lab), a \(lowerFirst(spec.archetype))." : "Founded \(lab) to build \(spec.thesis)."
         let uni = university(s, key + "|uni", region: m.region)
@@ -714,8 +715,14 @@ enum Cast {
     }
 
     /// Researchers you inherit in an acquisition carry the names of the lab's people who joined you.
-    static func linkInherited(_ s: inout GameState, _ joined: [Int]) {
-        var fresh = s.employees.indices.filter { s.employees[$0].hired == s.date && s.employees[$0].role == .researcher }
+    static func linkInherited(_ s: inout GameState, _ joined: [Int], employeeIDs: [UUID]? = nil) {
+        let allowed = employeeIDs.map(Set.init)
+        var fresh = s.employees.indices.filter { idx in
+            let e = s.employees[idx]
+            guard e.hired == s.date && e.role == .researcher else { return false }
+            if let allowed { return allowed.contains(e.id) }
+            return !s.cast.contains(where: { $0.employeeID == e.id.uuidString })
+        }
         for i in joined {
             guard let e = fresh.popLast() else { break }
             s.employees[e].name = s.cast[i].name
@@ -731,7 +738,7 @@ enum Cast {
         if let i = s.cast.firstIndex(where: { $0.employeeID == e.id.uuidString }) { return i }
         if s.cast.isEmpty { seed(&s) }
         let title = jobTitle(e.role)
-        var m = newPerson(s, key: "yours|\(e.id.uuidString)", name: e.name, hq: HQ.isDefault(s) ? (s.sites.first?.location.name ?? "San Francisco") : HQ.place(s), kind: .researcher,
+        var m = newPerson(&s, key: "yours|\(e.id.uuidString)", name: e.name, hq: HQ.isDefault(s) ? (s.sites.first?.location.name ?? "San Francisco") : HQ.place(s), kind: .researcher,
                           org: "player", role: title, focus: jobFocus(e.role), stature: e.star ? 0.4 : 0.25)
         m.employeeID = e.id.uuidString
         m.since = e.hired
@@ -784,7 +791,7 @@ enum Cast {
                     s.cast[i].stature = min(1, max(s.cast[i].stature, 0.5))
                     moves.append(Move(personID: next.id, kind: .promoted, from: lab, to: lab, role: title, weight: 0.85))
                 } else {
-                    let p = newPerson(s, key: "ceo|\(lab)|\(m)", hq: c.def.hq, kind: .leader, org: lab, role: title, focus: "the business", stature: 0.5, lab: lab)
+                    let p = newPerson(&s, key: "ceo|\(lab)|\(m)", hq: c.def.hq, kind: .leader, org: lab, role: title, focus: "the business", stature: 0.5, lab: lab)
                     let prev = pick(s, "ceo-prev|\(lab)|\(m)", ["Nimbus Cloud", "a chip giant", "a search giant", "a consulting firm"]) ?? "a tech giant"
                     addWithPast(&s, p, past: [(6, prev, "Executive", "Ran a division at \(prev).")], text: "Hired as \(possessive(name)) \(lowerFirst(title)).")
                     moves.append(Move(personID: p.id, kind: .joined, from: "", to: lab, role: title, weight: 0.8))
@@ -813,7 +820,7 @@ enum Cast {
     /// Someone new hired into a lab, with a past.
     static func hire(_ s: inout GameState, _ lab: String, role: String, kind: CastKind, key: String, moves: inout [Move]) {
         let hq = s.competitors.first { $0.id == lab }?.def.hq ?? "San Francisco"
-        let p = newPerson(s, key: key, hq: hq, kind: kind, org: lab, role: role, focus: kind == .scientist ? "research" : focus(forRole: role),
+        let p = newPerson(&s, key: key, hq: hq, kind: kind, org: lab, role: role, focus: kind == .scientist ? "research" : focus(forRole: role),
                           stature: kind == .scientist ? 0.35 : 0.25, lab: lab)
         let uni = university(s, key + "|uni", region: p.region)
         let elsewhere = pick(s, key + "|prev", pastLabs(s, yearsAgo: 4, region: p.region, excluding: lab))
@@ -966,7 +973,7 @@ enum Cast {
             move(&s, i, to: fund, role: "Partner", kind: .investor, text: "Left \(p.org) to become a partner at \(fund).")
             moves.append(Move(personID: p.id, kind: .investor, from: p.org, to: fund, role: "Partner", weight: 0.2))
             // The desk doesn't stay empty for long.
-            var hire = newPerson(s, key: "desk-new|\(m)", hq: "New York", kind: .analyst, org: p.org, role: "AI analyst", focus: p.focus, stature: 0.35)
+            var hire = newPerson(&s, key: "desk-new|\(m)", hq: "New York", kind: .analyst, org: p.org, role: "AI analyst", focus: p.focus, stature: 0.35)
             hire.voice = VoiceStyle.numbers.rawValue
             let uni = university(s, "desk-new-uni|\(m)", region: hire.region)
             addWithPast(&s, hire, past: [(7, uni, "PhD researcher", "PhD in economics at \(uni).")], text: "Joined \(p.org) to cover AI.")

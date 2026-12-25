@@ -19,7 +19,7 @@ struct BlueprintLibrary: View {
                 Text("Save a design as a blueprint in the Model Lab. It keeps the full architecture, learning-rate schedule, checkpoints and optional supervision policy; launching still checks hardware, research, memory and cash.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
-                LazyVStack(spacing: 8) {
+                VStack(spacing: 8) {
                     ForEach(blueprints) { bp in
                         HStack(alignment: .center, spacing: 12) {
                             Image(systemName: bp.automation.enabled ? "checklist.checked" : "doc.text.fill")
@@ -274,7 +274,7 @@ struct TrainingOutcomeInsights: View {
                 Text("Complete a full training run to earn bonus RP for research and record its actual capability against the launch forecast. One result is shown here without moving forecasts; correction starts at two comparable runs and uncertainty narrows after three.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
-                LazyVStack(spacing: 8) {
+                VStack(spacing: 8) {
                     ForEach(recent) { outcome in
                         let run = state.runs.first(where: { $0.id == outcome.runID })
                         let evidence = run.map { TrainingSystems.evidence($0.design, state: state, flops: outcome.compute) } ?? RecipeEvidence()

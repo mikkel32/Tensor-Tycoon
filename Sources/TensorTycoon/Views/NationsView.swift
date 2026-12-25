@@ -32,9 +32,10 @@ struct NationsView: View {
                 }
                 // 3.4 overhaul: the country layer, attractiveness and your national partnerships
                 let picked = country ?? (HQ.isDefault(s) ? "fr" : s.hqCountry)
-                CountriesCard(state: s, selected: picked) { country = $0 }
+                let appeals = Dictionary(uniqueKeysWithValues: CountryCatalog.all.map { ($0.id, Nations.appeal(s, $0.id)) })
+                CountriesCard(state: s, selected: picked, appeals: appeals) { country = $0 }
                 CardGrid(minWidth: 340, maxColumns: 2) {
-                    CountryDetailCard(state: s, id: picked)
+                    CountryDetailCard(state: s, id: picked, appeal: appeals[picked] ?? Nations.appeal(s, picked))
                     NationalPartnershipsCard(state: s)
                 }
             }
@@ -79,7 +80,7 @@ private struct NationsEffectsCard: View {
         Card {
             CardHeader("Effects on you", symbol: "person.crop.circle.badge.exclamationmark",
                        subtitle: "What national strategies do to your costs and business right now")
-            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(r.title).font(.callout).frame(width: 170, alignment: .leading)
@@ -119,7 +120,7 @@ private struct NationsRivalsCard: View {
             if labs.isEmpty {
                 Text("Labs pick a specialty once they have a model on the market.").font(.callout).foregroundStyle(.secondary)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(labs.prefix(8)) { c in
                         if let st = s.nations.focus[c.id], let f = st.rivalFocus {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -173,7 +174,7 @@ private struct NationsTable: View {
                 Text("Jobless").frame(width: 54, alignment: .trailing)
             }
             .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
                 ForEach(Region.allCases) { r in
                     let st = n.strategy(r)
                     let e = n.economy(r)
@@ -210,9 +211,10 @@ private struct NationsTable: View {
                     .accessibilityAddTraits(r == selected ? .isSelected : [])
                 }
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120, maximum: 200), spacing: 10, alignment: .leading)], alignment: .leading, spacing: 6) {
+            EqualColumns(minWidth: 120, spacing: 10, maxColumns: 7) {
                 ForEach(NationLever.allCases) { l in
                     Label(l.title, systemImage: l.symbol).font(.caption2).foregroundStyle(.secondary).help(l.high)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
@@ -273,7 +275,7 @@ private struct NationsTimelineCard: View {
             if notes.isEmpty && rows.isEmpty {
                 Text("No strategy reviews or recessions recorded yet.").font(.callout).foregroundStyle(.secondary)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(note.kind == "recession" ? note.date.gameMonth : "\(note.date.ym.year)").font(.caption.monospacedDigit().weight(.semibold)).frame(width: 64, alignment: .leading)
@@ -295,7 +297,7 @@ private struct NationsTimelineCard: View {
                     Text("Jobless").frame(width: 56, alignment: .trailing)
                 }
                 .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, y in
                         HStack {
                             Text("\(y.year)").frame(width: 40, alignment: .leading)
@@ -324,7 +326,10 @@ struct NationLeversChart: View, Equatable {
     let rows: [NationYear]
 
     static func == (a: NationLeversChart, b: NationLeversChart) -> Bool {
-        a.rows.count == b.rows.count && a.rows.last?.year == b.rows.last?.year && a.rows.last?.levels == b.rows.last?.levels
+        a.rows.count == b.rows.count
+            && a.rows.first?.region == b.rows.first?.region
+            && a.rows.last?.year == b.rows.last?.year
+            && a.rows.last?.levels == b.rows.last?.levels
     }
 
     var body: some View {
@@ -399,7 +404,7 @@ struct LabSpecialisationCard: View {
                 if !scores.isEmpty {
                     Text("How each specialty scored at its last review").font(.caption.weight(.semibold))
                     let top = max(0.01, scores.first?.value ?? 1)
-                    LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                    VStack(alignment: .leading, spacing: Theme.Space.m) {
                         ForEach(scores, id: \.key) { k, v in
                             if let rf = RivalFocus(rawValue: k) {
                                 HStack(spacing: 8) {
@@ -485,6 +490,7 @@ struct NationsCard: View {
 private struct CountriesCard: View {
     let state: GameState
     let selected: String
+    let appeals: [String: (value: Double, parts: [(label: String, value: Double)])]
     let pick: (String) -> Void
 
     var body: some View {
@@ -492,9 +498,9 @@ private struct CountriesCard: View {
         Card {
             CardHeader("Countries", symbol: "mappin.and.ellipse",
                        subtitle: "Attractiveness for an AI lab, 0–100: a summary of what the game charges and pays you there today (costs, tax, talent, capital, public money, power, the economy, chip access). Click a country for its own dials.")
-            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
                 ForEach(CountryCatalog.all) { c in
-                    let a = Nations.appeal(s, c.id)
+                    let a = appeals[c.id] ?? Nations.appeal(s, c.id)
                     let last = s.nations.countries[c.id]?.history.dropLast().last?.appeal
                     let change = last.map { a.value - $0 }
                     let reasonShort = Self.reasons(a.parts)
@@ -540,16 +546,17 @@ private struct CountriesCard: View {
 private struct CountryDetailCard: View {
     let state: GameState
     let id: String
+    let appeal: (value: Double, parts: [(label: String, value: Double)])
 
     var body: some View {
         let s = state
         let c = CountryCatalog.get(id)
         let cp = s.nations.countries[id]
-        let a = Nations.appeal(s, id)
+        let a = appeal
         Card {
             CardHeader("\(c.name): attractiveness \(Int(a.value.rounded()))", symbol: "flag.fill",
                        subtitle: c.character.isEmpty ? "The US sets its own rules as a region." : "National dials on top of the \(c.region.short)'s, reviewed each January")
-            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
                 ForEach(Array(a.parts.enumerated()), id: \.offset) { _, p in
                     HStack(spacing: 8) {
                         Text(p.label).font(.caption).frame(width: 220, alignment: .leading)
@@ -563,7 +570,7 @@ private struct CountryDetailCard: View {
             if !c.character.isEmpty {
                 Divider()
                 let region = s.nations.strategy(c.region)
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(NationLever.allCases) { l in
                         let v = Nations.level(s, country: id, l)
                         let r = region.level(l)

@@ -20,21 +20,20 @@ struct BenchmarksView: View {
         let generatedCount = all.filter(\.generated).count
         let count2026 = all.filter { $0.introduced.year == 2026 }.count
         let upcomingCount = all.filter { $0.introduced > s.date.ym }.count
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let q = query.trimmingCharacters(in: .whitespaces)
         let hasFilters = !q.isEmpty || kindFilter != nil || liveOnly || only2026
         let visible = all.filter { b in
             (kindFilter == nil || b.kind == kindFilter)
                 && (!liveOnly || b.isActive(s.date, saturated: s.benchSaturated))
                 && (!only2026 || b.introduced.year == 2026)
-                && (q.isEmpty || b.name.lowercased().contains(q) || b.about.lowercased().contains(q))
+                && (q.isEmpty || b.name.range(of: q, options: .caseInsensitive) != nil || b.about.range(of: q, options: .caseInsensitive) != nil)
         }
-        let families = Dictionary(grouping: visible, by: \.family)
-            .sorted {
-                let a = $0.value.map(\.mid).max() ?? 0
-                let b = $1.value.map(\.mid).max() ?? 0
-                return a != b ? a > b : $0.key < $1.key
-            }
+        let groupedFamilies: [String: [Benchmark]] = Dictionary(grouping: visible, by: \.family)
+        let families: [(key: String, value: [Benchmark], maxMid: Double)] = groupedFamilies.map { key, value in
+            (key: key, value: value, maxMid: value.map(\.mid).max() ?? 0)
+        }.sorted { $0.maxMid != $1.maxMid ? $0.maxMid > $1.maxMid : $0.key < $1.key }
         let active = all.filter { $0.isActive(s.date, saturated: s.benchSaturated) }
+        let boardSnap = Self.computeBoardSnapshot(all: all, indexSet: d.indexSet, visible: visible, board: d.board, released: released, mine: mine)
         Page(title: "Benchmarks", subtitle: "Real benchmarks from SQuAD to ARC-AGI-3 — knowledge, math, code, agents, vision, speech, long context, instruction following, safety, and dangerous capabilities. When models from two labs pass a benchmark's saturation line it retires, and a harder successor pitched at the field appears.", screen: .benchmarks) {
             KPIRow(minWidth: 190) {
                 StatTile(title: "Benchmarks tracked", value: Fmt.int(all.count), detail: "\(Fmt.int(generatedCount)) generated · \(Fmt.int(count2026)) from 2026", symbol: "checklist", tint: .blue)
@@ -52,8 +51,8 @@ struct BenchmarksView: View {
                                        message: "Active text benchmarks appear here once they launch.", compact: true)
                     } else {
                         ForEach(d.indexSet) { b in
-                            let sota = best(b, in: released)
-                            let you = best(b, in: mine)
+                            let sota = boardSnap.bestReleased[b.id]
+                            let you = boardSnap.bestMine[b.id]
                             let retiring = s.benchSaturated[b.id] != nil
                             let satFrac = (b.saturation - b.floor) / max(1, b.ceiling - b.floor)
                             let sotaFrac = sota.map { ($0.1 - b.floor) / max(1, b.ceiling - b.floor) } ?? 0
@@ -110,7 +109,7 @@ struct BenchmarksView: View {
                         SaturationLegend()
                     }
                 }
-                FrontierSafetyCard(state: s, released: released, mine: mine)
+                FrontierSafetyCard(state: s, worldPair: boardSnap.worldPair, yoursPair: boardSnap.yoursPair)
                     .frame(width: 420)
             }
 
@@ -161,7 +160,7 @@ struct BenchmarksView: View {
                 }
             }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 420), spacing: 14, alignment: .top)], spacing: 14) {
+            EqualColumns(minWidth: 420, spacing: 14, maxColumns: 4) {
                 ForEach(families, id: \.key) { fam in
                     let members = fam.value.sorted { $0.introduced != $1.introduced ? $0.introduced < $1.introduced : $0.id < $1.id }
                     Card {
@@ -172,7 +171,7 @@ struct BenchmarksView: View {
                             }
                         }
                         ForEach(members) { b in
-                            BenchRow(bench: b, state: s, sota: best(b, in: released), you: best(b, in: mine)) { selected = b }
+                            BenchRow(bench: b, state: s, sota: boardSnap.bestReleased[b.id], you: boardSnap.bestMine[b.id]) { selected = b }
                         }
                     }
                 }
@@ -196,7 +195,36 @@ struct BenchmarksView: View {
         .sheet(item: $selected) { b in BenchmarkDetail(bench: b) }
     }
 
-    private func best(_ b: Benchmark, in entries: [Leaderboard.Entry]) -> (Leaderboard.Entry, Double)? {
+    private struct BoardSnapshot {
+        var bestReleased: [String: (Leaderboard.Entry, Double)] = [:]
+        var bestMine: [String: (Leaderboard.Entry, Double)] = [:]
+        var worldPair: (entry: Leaderboard.Entry, score: Double)? = nil
+        var yoursPair: (entry: Leaderboard.Entry, score: Double)? = nil
+    }
+
+    private static func computeBoardSnapshot(all: [Benchmark], indexSet: [Benchmark], visible: [Benchmark], board: [Leaderboard.Entry], released: [Leaderboard.Entry], mine: [Leaderboard.Entry]) -> BoardSnapshot {
+        var snap = BoardSnapshot()
+        for e in board {
+            if e.isPlayer {
+                let x = SafetyFramework.dangerX(e.profile)
+                if x > (snap.yoursPair?.score ?? -.infinity) { snap.yoursPair = (e, x) }
+            } else if e.released {
+                let x = SafetyFramework.dangerX(e.profile)
+                if x > (snap.worldPair?.score ?? -.infinity) { snap.worldPair = (e, x) }
+            }
+        }
+        var neededIDs = Set(indexSet.map(\.id))
+        for b in visible { neededIDs.insert(b.id) }
+        snap.bestReleased.reserveCapacity(neededIDs.count)
+        snap.bestMine.reserveCapacity(neededIDs.count)
+        for b in all where neededIDs.contains(b.id) {
+            if let r = best(b, in: released) { snap.bestReleased[b.id] = r }
+            if let m = best(b, in: mine) { snap.bestMine[b.id] = m }
+        }
+        return snap
+    }
+
+    private static func best(_ b: Benchmark, in entries: [Leaderboard.Entry]) -> (Leaderboard.Entry, Double)? {
         var out: (Leaderboard.Entry, Double)? = nil
         for e in entries {
             let v = e.score(b)
@@ -268,24 +296,16 @@ private struct KindChip: View {
 /// Where the world's best model and yours sit against the frontier-safety thresholds.
 private struct FrontierSafetyCard: View {
     let state: GameState
-    let released: [Leaderboard.Entry]
-    let mine: [Leaderboard.Entry]
+    let worldPair: (entry: Leaderboard.Entry, score: Double)?
+    let yoursPair: (entry: Leaderboard.Entry, score: Double)?
 
     var body: some View {
-        let worldPair = released.filter { !$0.isPlayer }.reduce(into: (entry: Optional<Leaderboard.Entry>.none, score: -Double.infinity)) { best, e in
-            let x = SafetyFramework.dangerX(e.profile)
-            if x > best.score { best = (e, x) }
-        }
-        let yoursPair = mine.reduce(into: (entry: Optional<Leaderboard.Entry>.none, score: -Double.infinity)) { best, e in
-            let x = SafetyFramework.dangerX(e.profile)
-            if x > best.score { best = (e, x) }
-        }
-        let world = worldPair.entry
-        let yours = yoursPair.entry
+        let world = worldPair?.entry
+        let yours = yoursPair?.entry
         let yourModel = yours.flatMap { e in state.models.first { $0.id.uuidString == e.profile.key } }
         Card {
             CardHeader(title: "Frontier safety thresholds", symbol: "exclamationmark.shield.fill", subtitle: "Dangerous-capability evals (WMDP, Cybench, VCT…) decide what a release needs") { HelpButton(term: .safetyThresholds) }
-            DangerGauge(world: world == nil ? nil : worldPair.score, yours: yours == nil ? nil : yoursPair.score)
+            DangerGauge(world: worldPair?.score, yours: yoursPair?.score)
                 .equatable()
                 .frame(height: 64)
             if world == nil && yours == nil {
@@ -492,7 +512,9 @@ private struct BenchmarkSOTAChart: View, Equatable {
     let saturation: Double
 
     static func == (a: BenchmarkSOTAChart, b: BenchmarkSOTAChart) -> Bool {
-        a.history.count == b.history.count && a.history.last?.0 == b.history.last?.0 && a.history.last?.1 == b.history.last?.1
+        a.history.count == b.history.count
+            && a.history.first?.0 == b.history.first?.0 && a.history.first?.1 == b.history.first?.1
+            && a.history.last?.0 == b.history.last?.0 && a.history.last?.1 == b.history.last?.1
             && a.floor == b.floor && a.ceiling == b.ceiling && a.saturation == b.saturation
     }
 
@@ -534,7 +556,10 @@ private struct BenchmarkDetail: View {
             if v > running { running = v; return (e.date, v) }
             return nil
         }
-        let mine = d.board.filter(\.isPlayer).sorted { $0.score(bench) > $1.score(bench) }
+        let mine: [(entry: Leaderboard.Entry, score: Double)] = d.board
+            .filter(\.isPlayer)
+            .map { ($0, $0.score(bench)) }
+            .sorted { $0.score != $1.score ? $0.score > $1.score : $0.entry.id < $1.entry.id }
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Image(systemName: bench.kind.symbol)
@@ -579,12 +604,13 @@ private struct BenchmarkDetail: View {
             if !mine.isEmpty {
                 Card {
                     CardHeader("Your models", symbol: "cube.box", subtitle: upcoming ? "Projected scores — launches \(bench.introduced.label)" : nil)
-                    ForEach(mine.prefix(6)) { e in
+                    ForEach(mine.prefix(6), id: \.entry.id) { item in
+                        let e = item.entry
                         HStack(spacing: 6) {
                             Text(e.model)
                             if !e.released { Pill(text: "unreleased", color: .orange) }
                             Spacer()
-                            Text(bench.format(e.score(bench))).monospacedDigit().fontWeight(.semibold)
+                            Text(bench.format(item.score)).monospacedDigit().fontWeight(.semibold)
                         }
                     }
                 }

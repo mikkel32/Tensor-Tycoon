@@ -38,11 +38,16 @@ struct TrainingView: View {
             if !firsts.isEmpty { LabHistoryCard(firsts: firsts) }
             TrainingOutcomeInsights(state: s)
             if !past.isEmpty {
-                let modelsByID = Dictionary(s.models.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                let shownPast = Array(past.prefix(historyLimit))
+                let neededModelIDs = Set(shownPast.compactMap(\.modelID))
+                let modelsByID: [UUID: AIModel] = neededModelIDs.isEmpty ? [:] : Dictionary(
+                    s.models.lazy.filter { neededModelIDs.contains($0.id) }.map { ($0.id, $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
                 Text("History").font(.title3.weight(.semibold)).padding(.top, 6)
                 Card {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(past.prefix(historyLimit))) { run in
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(shownPast) { run in
                             let model = run.modelID.flatMap { modelsByID[$0] }
                             // Finished runs open their results; cancelled runs and scaling ladders have none, so they're plain rows.
                             if run.modelID != nil {
@@ -114,6 +119,7 @@ extension TrainingView {
 
 /// Every live run as a chip: pick one for the command centre. Runs with a call waiting are marked.
 private struct RunSwitcher: View {
+    @Environment(GameStore.self) private var store
     let runs: [TrainingRun]
     let selected: UUID?
     let decisions: [Decision]
@@ -153,6 +159,9 @@ private struct RunSwitcher: View {
             .padding(.bottom, 2)
         }
         .scrollIndicators(.never)
+        .onScrollPhaseChange { _, phase in
+            store.setScrollActive(phase != .idle)
+        }
     }
 }
 
@@ -301,7 +310,12 @@ private struct LaunchSequence: View {
             guard !calm else { return }
             let pause = frontier ? 1_000 : 800
             for i in 1...beats.count {
-                try? await Task.sleep(for: .milliseconds(i == 1 ? 150 : pause))
+                do {
+                    try await Task.sleep(for: .milliseconds(i == 1 ? 150 : pause))
+                } catch {
+                    break
+                }
+                guard !Task.isCancelled else { break }
                 withAnimation(.easeOut(duration: 0.4)) { step = max(step, i) }
                 if frontier && beats[i - 1] == .cluster {
                     withAnimation(.easeInOut(duration: Double(pause) / 1_000 * 0.9)) { online = 1 }
@@ -388,7 +402,6 @@ struct FirstCeremony: View {
             guard !calm else { return }
             withAnimation(.spring(duration: 0.7)) { shown = true }
         }
-        .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isModal)
     }
 }
@@ -409,7 +422,7 @@ private struct LadderCard: View {
                     }
                     Text("Five proxy runs from \(Fmt.flops(run.flopsTotal / 300)) to \(Fmt.flops(run.flopsTotal)) FLOPs, validating the recipe for a \(Fmt.flops(run.proxyCompute)) run.")
                         .font(.callout).foregroundStyle(.secondary)
-                    Meter(value: run.progress, tint: .indigo, height: 8)
+                    Meter(value: run.progress.isFinite ? clamp(run.progress, 0, 1) : 0, tint: .indigo, height: 8)
                 }
                 Spacer()
                 LadderChart(points: run.loss)
@@ -429,20 +442,21 @@ private struct LadderChart: View, Equatable {
     let points: [LossPoint]
 
     static func == (a: LadderChart, b: LadderChart) -> Bool {
-        a.points.count == b.points.count && a.points.last?.tokensT == b.points.last?.tokensT
+        a.points == b.points
     }
 
     var body: some View {
         if points.count < 2 {
             Text("The first proxy runs are warming up.").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
+            let predPoints = points.filter { $0.pred > 0 }
             Chart {
-                ForEach(Array(points.enumerated()).filter { $0.element.pred > 0 }, id: \.offset) { _, p in
+                ForEach(predPoints, id: \.tokensT) { p in
                     LineMark(x: .value("Tokens (T)", max(p.tokensT, 1e-6)), y: .value("Loss", p.pred), series: .value("Series", "Power law"))
                         .foregroundStyle(.gray.opacity(0.7))
                         .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
                 }
-                ForEach(Array(points.enumerated()), id: \.offset) { _, p in
+                ForEach(points, id: \.tokensT) { p in
                     PointMark(x: .value("Tokens (T)", max(p.tokensT, 1e-6)), y: .value("Loss", p.loss))
                         .foregroundStyle(.indigo)
                         .symbolSize(14)
@@ -601,7 +615,7 @@ private struct CommandCentre: View {
                     Text("The first checkpoint saves at \(Int((run.interval * 100).rounded()))% of \(TrainingInterventions.phaseName(run)).").font(.callout).foregroundStyle(.secondary)
                 } else {
                     ScrollView(.horizontal) {
-                        LazyHStack(spacing: 10) {
+                        HStack(spacing: 10) {
                             ForEach(run.saved.reversed()) { cp in
                                 CheckpointCard(cp: cp, runID: run.id, canRollback: run.status != .done && run.status != .cancelled, isPostTraining: inPost)
                             }
@@ -609,6 +623,9 @@ private struct CommandCentre: View {
                         .padding(.bottom, 4)
                     }
                     .scrollIndicators(.automatic)
+                    .onScrollPhaseChange { _, phase in
+                        store.setScrollActive(phase != .idle)
+                    }
                 }
             }
 
@@ -683,7 +700,7 @@ private struct CommandCentre: View {
         let d = run.design
         return HStack(alignment: .top, spacing: 16) {
             if let a {
-                Photo(key: a.image)
+                Photo(key: a.image, size: .icon)
                     .frame(width: 120, height: 80)
                     .clipShape(.rect(cornerRadius: 10))
                     .acceleratorPhotoLabel(a)
@@ -862,7 +879,7 @@ private struct CommandCentre: View {
 
     private func estimatedRunRP(_ run: TrainingRun, state s: GameState) -> Double {
         let b = s.bonuses
-        let baseRate = max(1.0, Sim.researchRate(s, b))
+        let baseRate = max(1.0, ResearchLab.totalDailyRP(s, b))
         var novelty = run.design.mode == .scratch ? 1.0 : 0.65
         let prevBest = s.models.filter { !$0.preview && $0.id != run.modelID }.map(\.index).max()
         if let fc = run.forecast, fc.index > (prevBest ?? -.infinity) { novelty += 0.25 }
@@ -927,7 +944,7 @@ private struct InterventionsPanel: View {
                 .padding(8)
                 .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.control))
             }
-            LazyVGrid(columns: Theme.columns(min: 260), alignment: .leading, spacing: 10) {
+            EqualColumns(minWidth: 260, spacing: 10, maxColumns: 5) {
                 tile("Diagnostic sweep", symbol: "stethoscope", body: diagnoseBody(cost.money, rep),
                      result: latest("Diagnostic sweep"), blocker: diag, action: "Run the sweep",
                      tooltip: "Rewinds ¼ day of compute and spends \(Fmt.money(cost.money)) to scan for silent bugs, benchmark leakage and overfitting.") {
@@ -1093,7 +1110,8 @@ private struct OpsPanel: View {
         let now = Training.goodput(chips: chips, coverage: cov, state: s, bonuses: b)
         let full = Training.goodput(chips: chips, coverage: 1, state: s, bonuses: b)
         let watchers = s.swarms.filter { $0.mission == .trainingOps && !$0.paused && ($0.targetRunID == run.id || $0.targetRunID == nil) }
-        let minutes = 1_440 / max(1e-9, Double(chips) * Training.failuresPerChipDay)
+        let opsPrevented = Training.opsEffect(clamp(cov, 0, 1), s).prevented
+        let minutes = 1_440 / max(1e-9, Double(chips) * Training.failuresPerChipDay * max(0, 1 - opsPrevented))
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -1122,7 +1140,7 @@ private struct OpsPanel: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
+            EqualColumns(minWidth: 150, spacing: 8, maxColumns: 2) {
                 LiveStat(label: "Goodput now", value: Fmt.pct(now, decimals: 0), symbol: "gauge.with.dots.needle.67percent", tint: now > 0.85 ? .green : .orange)
                 LiveStat(label: "At full coverage", value: Fmt.pct(full, decimals: 0), symbol: "checkmark.seal.fill", tint: .teal)
                 LiveStat(label: "Failures prevented", value: Fmt.count(run.prevented), symbol: "shield.checkered", tint: .indigo)
@@ -1156,6 +1174,9 @@ private struct OpsAssignSheet: View {
             .sorted { $0.quality > $1.quality }
         let models = modelQualities.map(\.model)
         let qualityByID = Dictionary(modelQualities.map { ($0.model.id, $0.quality) }, uniquingKeysWith: { first, _ in first })
+        let modelIDs = models.map(\.id)
+        let freePools = d.pools.filter { $0.free > 0 }
+        let freePoolIDs = freePools.map(\.accel.id)
         let existing = s.swarms.filter { $0.mission == .trainingOps }
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -1197,7 +1218,7 @@ private struct OpsAssignSheet: View {
                 }
                 Picker("Hardware", selection: $accelID) {
                     Text("Choose…").tag("")
-                    ForEach(d.pools.filter { $0.free > 0 }) { p in Text("\(p.accel.name) — \(Fmt.int(p.free)) free").tag(p.accel.id) }
+                    ForEach(freePools) { p in Text("\(p.accel.name) — \(Fmt.int(p.free)) free").tag(p.accel.id) }
                 }
                 HStack {
                     Text("Coverage to add")
@@ -1237,9 +1258,29 @@ private struct OpsAssignSheet: View {
         .padding(22)
         .frame(width: 640)
         .onAppear {
-            if modelID == nil { modelID = models.first?.id }
-            if accelID.isEmpty { accelID = d.pools.filter { $0.free > 0 }.max(by: { $0.free < $1.free })?.accel.id ?? "" }
+            reconcileModels(models)
+            reconcilePools(freePools)
         }
+        .onChange(of: modelIDs) { _, _ in
+            let current = store.game.models.filter { !$0.retired }
+                .map { (model: $0, quality: Swarms.quality($0, store.game, mission: .trainingOps)) }
+                .sorted { $0.quality > $1.quality }
+                .map(\.model)
+            reconcileModels(current)
+        }
+        .onChange(of: freePoolIDs) { _, _ in
+            reconcilePools(store.derived.pools.filter { $0.free > 0 })
+        }
+    }
+
+    private func reconcileModels(_ models: [AIModel]) {
+        if let id = modelID, models.contains(where: { $0.id == id }) { return }
+        modelID = models.first?.id
+    }
+
+    private func reconcilePools(_ freePools: [ComputePool]) {
+        if !accelID.isEmpty, freePools.contains(where: { $0.accel.id == accelID }) { return }
+        accelID = freePools.max(by: { $0.free < $1.free })?.accel.id ?? ""
     }
 }
 
@@ -1256,9 +1297,12 @@ private struct LiveStat: View {
 
 /// Stage pills with live progress through pre-training and each post-training phase.
 private struct StageTimeline: View {
+    @Environment(GameStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let run: TrainingRun
 
     var body: some View {
+        let calm = reduceMotion || store.reduceAnimations || store.scrollActivity.isScrolling
         HStack(spacing: 6) {
             ForEach(Array(run.stages.enumerated()), id: \.offset) { idx, st in
                 let progress = progress(idx, st)
@@ -1266,7 +1310,7 @@ private struct StageTimeline: View {
                     HStack(spacing: 4) {
                         Image(systemName: progress >= 1 ? "checkmark.circle.fill" : (progress > 0 ? "circle.dotted.circle" : "circle"))
                             .foregroundStyle(progress >= 1 ? Color.green : (progress > 0 ? StageColors.color(st.name) : Color.secondary))
-                            .symbolEffect(.pulse, isActive: progress > 0 && progress < 1 && run.status != .paused)
+                            .symbolEffect(.pulse, isActive: !calm && progress > 0 && progress < 1 && run.status != .paused)
                         Text(st.name).font(.caption.weight(.semibold)).lineLimit(1)
                     }
                     Meter(value: progress, tint: StageColors.color(st.name), height: 6)
@@ -1387,17 +1431,18 @@ private struct GradNormChart: View, Equatable {
     let points: [LossPoint]
 
     static func == (a: GradNormChart, b: GradNormChart) -> Bool {
-        a.points.count == b.points.count && a.points.last?.tokensT == b.points.last?.tokensT
+        a.points.count == b.points.count && a.points.suffix(120).elementsEqual(b.points.suffix(120))
     }
     var body: some View {
-        Chart(Array(points.suffix(120).enumerated()), id: \.offset) { _, p in
+        let recent = Array(points.suffix(120))
+        Chart(recent, id: \.tokensT) { p in
             LineMark(x: .value("t", p.tokensT), y: .value("‖g‖", p.gnorm.isFinite ? min(p.gnorm, 4) : 0))
                 .foregroundStyle(p.spike ? Color.red : Color.gray)
         }
         .chartXAxis(.hidden)
         .chartYAxis { AxisMarks(values: .automatic(desiredCount: 2)) }   // 3.4: a scale, so a spike reads as a spike
         .accessibilityLabel("Gradient norm")
-        .accessibilityValue(points.last.map { "\(Fmt.trim($0.gnorm, 2)), \(points.suffix(120).filter(\.spike).count) spikes recently" } ?? "")
+        .accessibilityValue(recent.last.map { "\(Fmt.trim($0.gnorm, 2)), \(recent.filter(\.spike).count) spikes recently" } ?? "")
     }
 }
 
@@ -1416,31 +1461,33 @@ struct LossChart: View, Equatable {
         if points.count < 2 {
             Text("Warming up…").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
+            let predPoints = points.filter { $0.pred > 0 }
+            let spikePoints = points.filter(\.spike)
             Chart {
-                ForEach(Array(points.enumerated()).filter { $0.element.pred > 0 }, id: \.offset) { _, p in
+                ForEach(predPoints, id: \.tokensT) { p in
                     LineMark(x: .value("Tokens (T)", p.tokensT), y: .value("Loss", p.pred), series: .value("Series", "Forecast"))
                         .interpolationMethod(.monotone)
                         .foregroundStyle(.gray.opacity(0.7))
                         .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
                 }
-                ForEach(Array(points.enumerated()), id: \.offset) { _, p in
+                ForEach(points, id: \.tokensT) { p in
                     LineMark(x: .value("Tokens (T)", p.tokensT), y: .value("Loss", p.loss), series: .value("Series", "Actual"))
                         .interpolationMethod(.monotone)
                         .foregroundStyle(Theme.accentGradient)
                 }
-                ForEach(Array(validation.enumerated()), id: \.offset) { _, v in
+                ForEach(validation, id: \.t) { v in
                     LineMark(x: .value("Tokens (T)", v.t), y: .value("Loss", v.l), series: .value("Series", "Validation"))
                         .interpolationMethod(.monotone)
                         .foregroundStyle(.purple.opacity(0.75))
                         .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [2, 2]))
                 }
-                ForEach(Array(points.enumerated()).filter { $0.element.spike }, id: \.offset) { _, p in
+                ForEach(spikePoints, id: \.tokensT) { p in
                     PointMark(x: .value("Tokens (T)", p.tokensT), y: .value("Loss", p.loss))
                         .foregroundStyle(.red)
                         .symbolSize(60)
                         .annotation(position: .top) { Image(systemName: "bolt.fill").font(.caption2).foregroundStyle(.red) }
                 }
-                ForEach(Array(checkpoints.enumerated()), id: \.offset) { _, t in
+                ForEach(checkpoints, id: \.self) { t in
                     RuleMark(x: .value("Checkpoint", t))
                         .foregroundStyle(.green.opacity(0.35))
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
@@ -1449,18 +1496,17 @@ struct LossChart: View, Equatable {
             .chartYScale(domain: .automatic(includesZero: false))
             .chartXAxisLabel("Tokens seen (T)")
             .accessibilityLabel("Training loss")
-            .accessibilityValue(summary)
+            .accessibilityValue(summary(spikeCount: spikePoints.count))
         }
     }
 
     /// What VoiceOver reads for the chart: where the loss is against the forecast, and how many spikes so far.
-    private var summary: String {
+    private func summary(spikeCount: Int) -> String {
         guard let last = points.last else { return "" }
         var parts = ["loss \(Fmt.trim(last.loss, 3)) after \(Fmt.tokens(last.tokensT))"]
         if last.pred > 0 { parts.append("forecast \(Fmt.trim(last.pred, 3))") }
         if let v = validation.last { parts.append("held-out \(Fmt.trim(v.l, 3))") }
-        let spikes = points.filter(\.spike).count
-        if spikes > 0 { parts.append(Fmt.plural(spikes, "loss spike")) }
+        if spikeCount > 0 { parts.append(Fmt.plural(spikeCount, "loss spike")) }
         return parts.joined(separator: ", ")
     }
 }
@@ -1593,7 +1639,9 @@ struct ClusterHeatmap: View, Equatable {
     func states(window: Int = 14) -> [CellState] {
         var out = Array(repeating: CellState(), count: cells)
         let days = Array(run.telemetry.suffix(window))
-        let seed = Self.mix((UInt64(run.id.uuidString.prefix(8), radix: 16) ?? 0) &+ UInt64(run.design.chips))
+        let u = run.id.uuid
+        let idPrefix = (UInt64(u.0) << 24) | (UInt64(u.1) << 16) | (UInt64(u.2) << 8) | UInt64(u.3)
+        let seed = Self.mix(idPrefix &+ UInt64(bitPattern: Int64(run.design.chips)))
         for (k, day) in days.enumerated() {
             let age = days.count - 1 - k
             let stamp = UInt64(day.date.timeIntervalSince1970 / 86_400)
@@ -1622,27 +1670,48 @@ struct ClusterHeatmap: View, Equatable {
                 let cols = layout.cols, side = layout.side, ox = layout.ox, oy = layout.oy
                 g.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black.opacity(0.85)))
                 let bright = clamp(mfu / 0.7, 0.25, 1)
+                let cr = side * 0.2
+                let corner = CGSize(width: cr, height: cr)
+                var inactivePath = Path()
+                var basePath = Path()
+                var purplePath = Path()
+                var redPath = Path()
+                var orangePaths = Array(repeating: Path(), count: 6)
+                var watchedPath = Path()
+                let drawWatched = side >= 6
                 for i in 0..<cells {
                     let r = i / cols, c = i % cols
                     let rect = CGRect(x: ox + CGFloat(c) * side + 1, y: oy + CGFloat(r) * side + 1, width: max(1, side - 2), height: max(1, side - 2))
                     let cell = st[i]
-                    let color: Color
                     if !active {
-                        color = .gray.opacity(0.3)
+                        inactivePath.addRoundedRect(in: rect, cornerSize: corner)
                     } else if let age = cell.lastFault, age <= 6 {
-                        color = age == 0 ? .red : .orange.opacity(max(0.35, 0.9 - Double(age) * 0.1))
+                        if age == 0 {
+                            redPath.addRoundedRect(in: rect, cornerSize: corner)
+                        } else {
+                            orangePaths[age - 1].addRoundedRect(in: rect, cornerSize: corner)
+                        }
                     } else if cell.quarantined > 0 {
-                        color = .purple.opacity(0.8)
+                        purplePath.addRoundedRect(in: rect, cornerSize: corner)
                     } else {
-                        color = (post ? Color.indigo : Color.green).opacity(bright)
+                        basePath.addRoundedRect(in: rect, cornerSize: corner)
                     }
-                    g.fill(Path(roundedRect: rect, cornerRadius: side * 0.2), with: .color(color))
-                    if cell.watched && side >= 6 {
-                        g.stroke(Path(roundedRect: rect, cornerRadius: side * 0.2), with: .color(.cyan.opacity(0.55)), lineWidth: 0.6)
+                    if drawWatched && cell.watched {
+                        watchedPath.addRoundedRect(in: rect, cornerSize: corner)
                     }
-                    if selected == i {
-                        g.stroke(Path(roundedRect: rect.insetBy(dx: -1, dy: -1), cornerRadius: side * 0.2), with: .color(.white), lineWidth: 1.5)
-                    }
+                }
+                if !inactivePath.isEmpty { g.fill(inactivePath, with: .color(.gray.opacity(0.3))) }
+                if !basePath.isEmpty { g.fill(basePath, with: .color((post ? Color.indigo : Color.green).opacity(bright))) }
+                if !purplePath.isEmpty { g.fill(purplePath, with: .color(.purple.opacity(0.8))) }
+                for age in 1...6 where !orangePaths[age - 1].isEmpty {
+                    g.fill(orangePaths[age - 1], with: .color(.orange.opacity(max(0.35, 0.9 - Double(age) * 0.1))))
+                }
+                if !redPath.isEmpty { g.fill(redPath, with: .color(.red)) }
+                if !watchedPath.isEmpty { g.stroke(watchedPath, with: .color(.cyan.opacity(0.55)), lineWidth: 0.6) }
+                if let sel = selected, sel >= 0, sel < cells {
+                    let r = sel / cols, c = sel % cols
+                    let rect = CGRect(x: ox + CGFloat(c) * side + 1, y: oy + CGFloat(r) * side + 1, width: max(1, side - 2), height: max(1, side - 2))
+                    g.stroke(Path(roundedRect: rect.insetBy(dx: -1, dy: -1), cornerRadius: cr), with: .color(.white), lineWidth: 1.5)
                 }
             }
             .onGeometryChange(for: CGSize.self, of: { $0.size }) { _, newSize in
@@ -1696,7 +1765,7 @@ struct ThroughputChart: View, Equatable {
             Text("Each day of training adds a point.").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             Chart {
-                ForEach(Array(days.enumerated()), id: \.offset) { i, d in
+                ForEach(Array(days.enumerated()), id: \.element.date) { i, d in
                     AreaMark(x: .value("Day", i), y: .value("Useful %", d.peak > 0 ? d.useful / d.peak * 100 : 0))
                         .foregroundStyle(.green.opacity(0.25))
                         .interpolationMethod(.stepCenter)

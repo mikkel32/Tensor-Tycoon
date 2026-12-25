@@ -95,10 +95,12 @@ enum AgentOrgs {
     static func fit(_ m: AIModel, _ kind: SwarmMission, _ s: GameState) -> Double { fit(skill: Swarms.fit(m, kind), domain: domainFit(m, kind, s)) }
 
     /// Researcher-equivalents per agent of this model in an organisation of this kind.
-    static func perAgent(_ m: AIModel, _ kind: SwarmMission, _ s: GameState) -> Double { Swarms.quality(m, s) * fit(m, kind, s) }
+    static func perAgent(_ m: AIModel, _ kind: SwarmMission, _ s: GameState) -> Double { perAgent(m, kind, s, s.bonuses) }
+    static func perAgent(_ m: AIModel, _ kind: SwarmMission, _ s: GameState, _ b: ResearchBonuses) -> Double { Swarms.quality(m, s, b) * fit(m, kind, s) }
 
-    static func canFound(_ kind: SwarmMission, _ s: GameState) -> Bool {
-        kind.minQuality <= 0 || s.models.contains { !$0.retired && Swarms.quality($0, s) >= kind.minQuality }
+    static func canFound(_ kind: SwarmMission, _ s: GameState) -> Bool { canFound(kind, s, s.bonuses) }
+    static func canFound(_ kind: SwarmMission, _ s: GameState, _ b: ResearchBonuses) -> Bool {
+        kind.minQuality <= 0 || s.models.contains { !$0.retired && Swarms.quality($0, s, b) >= kind.minQuality }
     }
 
     // MARK: Evaluation
@@ -168,13 +170,14 @@ enum AgentOrgs {
     static func raw(_ o: AgentOrg, members: [AgentSwarm], _ s: GameState, _ b: ResearchBonuses) -> Eval {
         var e = Eval()
         e.verification = clamp(o.verification, 0, 0.5)
+        guard !o.paused else { return e }
         var qSum = 0.0, fitSum = 0.0, edgeSum = 0.0, errSum = 0.0, gateSum = 0.0
         var sups: [(active: Double, q: Double)] = []
         var specialistRaw = 0.0
         for sw in members {
             if let a = HardwareCatalog.get(sw.accelID) { e.computeDaily += sw.paused ? 0 : Economy.chipDailyCost(a, count: sw.chips, state: s) }
             if !sw.paused { e.chips += sw.chips }
-            guard !sw.paused, let m = s.models.first(where: { $0.id == sw.modelID }), !m.retired else { continue }
+            guard !sw.paused, !AdvancedProjects.swarmSeconded(s, sw.id), let m = s.models.first(where: { $0.id == sw.modelID }), !m.retired else { continue }
             let active = min(Double(sw.agents), Swarms.capacityAgents(m, accelID: sw.accelID, chips: sw.chips, s, b))
             let general = Swarms.quality(m, s, b)
             if sw.role == .supervisors {
@@ -232,7 +235,7 @@ enum AgentOrgs {
 
     static func soloBlock(_ kind: SwarmMission, _ s: GameState, _ b: ResearchBonuses) -> SoloBlock {
         var out = SoloBlock()
-        for sw in s.swarms where sw.orgID == nil && !sw.paused && sw.mission == kind {
+        for sw in s.swarms where sw.orgID == nil && !sw.paused && sw.mission == kind && !AdvancedProjects.swarmSeconded(s, sw.id) {
             guard let m = s.models.first(where: { $0.id == sw.modelID }), !m.retired else { continue }
             let active = min(Double(sw.agents), Swarms.capacityAgents(m, accelID: sw.accelID, chips: sw.chips, s, b))
             let sandbag = sw.alignment < 50 ? 0.5 + sw.alignment / 100 : 1
@@ -379,6 +382,8 @@ enum AgentOrgs {
         var solo: [SwarmMission: Double] = [:]
         /// Alien search output weighted by how many of the agents are smart enough to find anything.
         var xenoGated = 0.0
+        /// On day 1 of a month, today's output and spend per running org (folded in after `monthlyReport`).
+        var newMonthToday: [UUID: (workforce: Double, spend: Double)] = [:]
     }
 
     static func key(_ kind: SwarmMission, _ activity: Int) -> String { "\(kind.rawValue).\(activity)" }
@@ -396,7 +401,6 @@ enum AgentOrgs {
             return c
         }
         let newMonth = GameCalendar.components(s.date).day == 1
-        if newMonth { for oi in s.orgs.indices { monthlyReport(&s, oi) } }
         var wByKey: [String: Double] = [:]
         var fullByKey: [String: Double] = [:]
         var evals: [UUID: Eval] = [:]
@@ -413,8 +417,23 @@ enum AgentOrgs {
                 c.workforce[kind] = pooled.solo
             }
         }
+        var researchTechWork = 0.0
+        var topResearchOrg: (idx: Int, w: Double)? = nil
         for oi in s.orgs.indices {
+            // Migrate any legacy per-org technique progress into the shared global pool.
+            if s.orgs[oi].techProgress > 0 && s.orgs[oi].techProgress.isFinite {
+                s.orgTechProgress += s.orgs[oi].techProgress
+                s.orgs[oi].techProgress = 0
+            }
             let o = s.orgs[oi]
+            guard !o.paused else {
+                s.orgs[oi].workforce = 0
+                s.orgs[oi].quality = 0
+                s.orgs[oi].agents = 0
+                s.orgs[oi].supervision = 0
+                s.orgs[oi].spendToday = 0
+                continue
+            }
             let e = evals[o.id] ?? Eval()
             let w = e.workforce
             if e.spendDaily > 0 {
@@ -428,9 +447,13 @@ enum AgentOrgs {
             s.orgs[oi].spendToday = e.spendDaily
             s.orgs[oi].totalOutput += w
             s.orgs[oi].totalSpend += e.spendDaily
-            s.orgs[oi].monthOutput += w
-            s.orgs[oi].monthSpend += e.spendDaily
-            s.orgs[oi].monthDays += 1
+            if newMonth {
+                c.newMonthToday[o.id] = (w, e.spendDaily)
+            } else {
+                s.orgs[oi].monthOutput += w
+                s.orgs[oi].monthSpend += e.spendDaily
+                s.orgs[oi].monthDays += 1
+            }
             // Teams: specialists get their share of the output (training-ops coverage reads it), supervisors none.
             for t in e.teams {
                 guard let si = s.swarms.firstIndex(where: { $0.id == t.id }) else { continue }
@@ -452,21 +475,63 @@ enum AgentOrgs {
             if o.kind == .research {
                 let w1 = e.shares.count > 1 ? w * e.shares[1] : 0
                 let w2 = e.shares.count > 2 ? w * e.shares[2] : 0
-                if w1 + w2 > 0 { techniqueStep(&s, oi, w1 + 3 * w2) }
+                let tw = w1 + 3 * w2
+                if tw > 0 {
+                    researchTechWork += tw
+                    if tw > (topResearchOrg?.w ?? -1) { topResearchOrg = (oi, tw) }
+                }
             }
         }
         var levels: [String: Double] = [:]
         for k in wByKey.keys.sorted() { levels[k] = level(wByKey[k] ?? 0, full: fullByKey[k] ?? 1e5) }
         s.orgLevels = levels
-        // Discovery institutes running autonomous experiments pull every running moonshot's finish date in.
+        if researchTechWork > 0, let oi = topResearchOrg?.idx {
+            techniqueStep(&s, oi, researchTechWork)
+        }
+        // Discovery institutes running autonomous experiments pull every running moonshot's finish date in,
+        // and scale rpTarget proportionally so faster discovery never penalizes completion odds.
         let pull = level(s, .discovery, 1) * 0.5
         if pull > 0 {
             for i in s.moonshots.indices where s.moonshots[i].status == .running {
-                if let end = s.moonshots[i].ends, end > s.date { s.moonshots[i].ends = max(s.date, end.addingTimeInterval(-pull * 86_400)) }
+                guard let end = s.moonshots[i].ends, end > s.date else { continue }
+                let newEnd = max(s.date, end.addingTimeInterval(-pull * 86_400))
+                let actualPull = end.timeIntervalSince(newEnd) / 86_400
+                guard actualPull > 0 else { continue }
+                s.moonshots[i].ends = newEnd
+                if s.moonshots[i].rpTarget > 0 {
+                    if let started = s.moonshots[i].started {
+                        let spanOld = end.timeIntervalSince(started) / 86_400
+                        let spanNew = newEnd.timeIntervalSince(started) / 86_400
+                        if spanOld > 0, spanNew > 0 {
+                            s.moonshots[i].rpTarget = max(1, s.moonshots[i].rpTarget * spanNew / spanOld)
+                        } else if spanNew <= 0 {
+                            s.moonshots[i].rpTarget = min(s.moonshots[i].rpTarget, s.moonshots[i].rpInvested)
+                        }
+                    } else if let d = s.moonshots[i].def {
+                        let planned = Double(max(1, d.months)) * 30.4
+                        s.moonshots[i].rpTarget = max(1, s.moonshots[i].rpTarget * max(0, planned - actualPull) / planned)
+                    }
+                }
+            }
+        }
+        return c
+    }
+
+    /// Runs after `Swarms.daily` has populated `swarmRPToday`, mission levels and `laborToday`, so monthly reports
+    /// and `"rp"` / `"labour"` objectives read real daily values instead of zero.
+    static func postDaily(_ s: inout GameState, newMonthToday: [UUID: (workforce: Double, spend: Double)] = [:]) {
+        guard !s.orgs.isEmpty else { return }
+        if GameCalendar.components(s.date).day == 1 {
+            for oi in s.orgs.indices {
+                monthlyReport(&s, oi)
+                if let today = newMonthToday[s.orgs[oi].id] {
+                    s.orgs[oi].monthOutput += today.workforce
+                    s.orgs[oi].monthSpend += today.spend
+                    s.orgs[oi].monthDays += 1
+                }
             }
         }
         goalsDaily(&s)
-        return c
     }
 
     static func techniqueCost(_ n: Int) -> Double { 100 * pow(1.6, Double(n)) }
@@ -476,21 +541,26 @@ enum AgentOrgs {
     static func techniqueCap(_ s: GameState) -> Int { maxTechniques + Int((10 * level(s, .research, 2)).rounded(.down)) }
 
     static func techniqueStep(_ s: inout GameState, _ oi: Int, _ w: Double) {
-        guard s.orgTechniques < techniqueCap(s) else { return }
-        s.orgs[oi].techProgress += 0.02 * pow(w, 0.6)
-        let cost = techniqueCost(s.orgTechniques)
-        guard s.orgs[oi].techProgress >= cost else { return }
-        s.orgs[oi].techProgress -= cost
-        s.orgTechniques += 1
+        let cap = techniqueCap(s)
+        guard s.orgTechniques < cap, w.isFinite, w > 0 else { return }
+        let gain = 0.02 * pow(w, 0.6)
+        guard gain.isFinite else { return }
+        s.orgTechProgress += gain
         let names = ["a fused attention-and-MLP kernel", "a better learning-rate schedule", "a cheaper mixture-of-experts router",
                      "a lossless activation compression", "an optimizer that needs a third less memory", "a smarter data-loader overlap",
                      "a communication-free pipeline schedule", "an FP6 training recipe", "a self-tuning parallelism planner",
                      "a sparse-gradient all-reduce"]
-        let what = names[(s.orgTechniques - 1) % names.count]
-        report(&s, s.orgs[oi].id, .milestone, "Technique #\(s.orgTechniques): \(what)",
-               "Training runs reach +\(Fmt.trim(mfuBonus(s) * 100, 1)) points of MFU from your department's techniques.")
-        Sim.news(&s, "\(s.orgs[oi].name) publishes a new technique internally",
-                 "Agents found \(what). Every training run gets a little faster (+0.3 points of MFU).", .research, image: "supercomputer", good: true)
+        while s.orgTechniques < cap {
+            let cost = techniqueCost(s.orgTechniques)
+            guard cost.isFinite, cost > 0, s.orgTechProgress >= cost else { break }
+            s.orgTechProgress -= cost
+            s.orgTechniques += 1
+            let what = names[(s.orgTechniques - 1) % names.count]
+            report(&s, s.orgs[oi].id, .milestone, "Technique #\(s.orgTechniques): \(what)",
+                   "Training runs reach +\(Fmt.trim(mfuBonus(s) * 100, 1)) points of MFU from your department's techniques.")
+            Sim.news(&s, "\(s.orgs[oi].name) publishes a new technique internally",
+                     "Agents found \(what). Every training run gets a little faster (+0.3 points of MFU).", .research, image: "supercomputer", good: true)
+        }
     }
 
     static func monthlyReport(_ s: inout GameState, _ oi: Int) {
@@ -764,8 +834,9 @@ extension GameState {
         }
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         let goal = objective.trimmingCharacters(in: .whitespaces)
+        let safeAutonomy = clamp(autonomy, 0, 2)
         let org = AgentOrg(name: trimmed.isEmpty ? kind.orgTitle : trimmed, kind: kind, objective: goal.isEmpty ? kind.defaultObjective : goal,
-                           founded: date, autonomy: autonomy, oversight: clamp(oversight, 0, 0.5), verification: clamp(verification, 0, 0.5),
+                           founded: date, autonomy: safeAutonomy, oversight: clamp(oversight, 0, 0.5), verification: clamp(verification, 0, 0.5),
                            budgetMonthly: max(0, budgetMonthly))
         orgs.append(org)
         if let err = addOrgTeam(org.id, role: .specialists, name: "", modelID: modelID, accelID: accelID, chips: chips, agents: agents) {
@@ -783,6 +854,7 @@ extension GameState {
     /// Turn a stand-alone swarm into the first team of a new organisation on its mission.
     mutating func formOrg(fromSwarm id: UUID) -> String? {
         guard let i = swarms.firstIndex(where: { $0.id == id }), swarms[i].orgID == nil else { return "Not found." }
+        if AdvancedProjects.swarmSeconded(self, id) { return "This swarm is seconded to a government programme. Wait until it ends before forming an organisation from it." }
         if orgs.count >= AgentOrgs.maxOrgs { return "You can run at most \(AgentOrgs.maxOrgs) organisations." }
         let sw = swarms[i]
         let org = AgentOrg(name: sw.mission.orgTitle, kind: sw.mission, objective: sw.mission.defaultObjective, founded: date,
@@ -813,6 +885,10 @@ extension GameState {
         let i = swarms.count - 1
         swarms[i].orgID = orgID
         swarms[i].role = role
+        if o.paused {
+            swarms[i].paused = true
+            Swarms.log(&self, i, "Paused (organisation is paused).")
+        }
         AgentOrgs.report(&self, orgID, .change, "New \(role.title.lowercased()) team: \(teamName)",
                          "\(Fmt.int(agents)) agents of \(modelName) on \(Fmt.int(chips)) chips.")
         return nil
@@ -822,7 +898,8 @@ extension GameState {
                           budgetMonthly: Double, focus: Int) -> String? {
         guard let oi = orgs.firstIndex(where: { $0.id == id }) else { return "Not found." }
         let b = bonuses
-        if autonomy == 2 {
+        let safeAutonomy = clamp(autonomy, 0, 2)
+        if safeAutonomy == 2 {
             for sw in swarms where sw.orgID == id {
                 if let m = models.first(where: { $0.id == sw.modelID }), !Swarms.canRunAutonomous(m, self, b) {
                     return "\(m.name) (team \(sw.name)) can't be trusted to run on its own yet: full autonomy needs an engineer-level model or Automated AI Research."
@@ -834,7 +911,7 @@ extension GameState {
         if !trimmed.isEmpty { orgs[oi].name = trimmed }
         let goal = objective.trimmingCharacters(in: .whitespaces)
         if !goal.isEmpty { orgs[oi].objective = goal }
-        orgs[oi].autonomy = clamp(autonomy, 0, 2)
+        orgs[oi].autonomy = safeAutonomy
         orgs[oi].oversight = clamp(oversight, 0, 0.5)
         orgs[oi].verification = clamp(verification, 0, 0.5)
         orgs[oi].budgetMonthly = max(0, budgetMonthly)
@@ -858,6 +935,7 @@ extension GameState {
     mutating func setOrgGoal(_ id: UUID, key: String, target: Double, months: Int) -> String? {
         guard let oi = orgs.firstIndex(where: { $0.id == id }) else { return "Not found." }
         guard let m = AgentOrgs.metric(key), m.kind == orgs[oi].kind else { return "Pick an objective this organisation can work on." }
+        guard target.isFinite && target > 0 else { return "Enter a valid positive target." }
         let now = m.value(self)
         if target <= now + 1e-9 { return "\(m.title) is already \(m.format(now)): set a higher target." }
         if months < 1 || months > 60 { return "Pick a deadline between 1 and 60 months away." }
@@ -945,8 +1023,10 @@ extension AgentOrgs {
         guard per > 0, per < Int.max / 8 else { return nil }
         let chips = max(copy, per)
         guard chips <= pool.inference / 10, s.rentHardware(a.id, count: max(0, chips - pool.free), term: .onDemand) == nil else { return nil }
-        let agents = min(1_000, Int(Swarms.capacityAgents(m, accelID: a.id, chips: chips, s, b)))
-        return agents >= 100 ? (a.id, chips, agents) : nil
+        let cap = Swarms.capacityAgents(m, accelID: a.id, chips: chips, s, b)
+        guard cap.isFinite, cap >= 100 else { return nil }
+        let agents = Int(min(1_000.0, cap))
+        return (a.id, chips, agents)
     }
 
     /// A team of sensible size for the bot: a quarter of the best free pool, at least one copy of the model, ten
@@ -962,8 +1042,10 @@ extension AgentOrgs {
         // so whether the bot ever founded an organisation came down to luck).
         let chips = min(pool.free, max(copy, min(pool.free / 4, per)))
         guard chips >= copy else { return nil }
-        let agents = min(10_000, Int(Swarms.capacityAgents(m, accelID: a.id, chips: chips, s, b)))
-        return agents >= 100 ? (a.id, chips, agents) : nil
+        let cap = Swarms.capacityAgents(m, accelID: a.id, chips: chips, s, b)
+        guard cap.isFinite, cap >= 100 else { return nil }
+        let agents = Int(min(10_000.0, cap))
+        return (a.id, chips, agents)
     }
 
     static func botStaff(_ s: inout GameState, _ id: UUID, _ m: AIModel) -> Bool {

@@ -983,10 +983,12 @@ enum DataEconomy {
     }
 
     static func setDetection(_ s: inout GameState, _ level: Int) -> String? {
-        let l = clamp(level, 0, 3)
+        let maxLevel = max(0, detectionLevels.count - 1)
+        let l = clamp(level, 0, maxLevel)
+        let cur = clamp(s.dataEco.detection, 0, maxLevel)
         if l == 3 && !s.researched.contains("decontamination") { return "Research Benchmark Decontamination first." }
-        if l > s.dataEco.detection {
-            let cost = detectionLevels[l].setup - detectionLevels[s.dataEco.detection].setup
+        if l > cur {
+            let cost = detectionLevels[l].setup - detectionLevels[cur].setup
             if cost > s.cash { return "Setting it up costs \(Fmt.money(cost))." }
             pay(&s, cost)
         }

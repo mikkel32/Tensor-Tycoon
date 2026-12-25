@@ -155,7 +155,7 @@ enum Hype {
     static func demandFactor(_ s: GameState, _ modelID: UUID?, consumer: Bool) -> Double {
         var f = 1.0
         if let id = modelID {
-            for l in s.hype.launches.prefix(4) where l.modelID == id {
+            for l in s.hype.launches where l.modelID == id {
                 let t = Double(GameCalendar.daysBetween(l.date, s.date))
                 if t >= 0 && t < 90 { f *= 1 + l.boost * pow(0.5, t / boostHalfLife) }
                 break
@@ -317,8 +317,7 @@ enum Hype {
             return
         }
         let day = Conferences.date(v, year)
-        if day < s.date { s.hype.booth = ""; return }
-        guard day == s.date else { return }
+        guard day <= s.date else { return }
         s.hype.booth = ""
         s.hype.boothsRun += 1
         var names: [String] = []
@@ -502,13 +501,19 @@ enum Viral {
                 if let i { s.hype.viral[i].response = "Let it run" }
                 return
             }
+            let age = s.hype.viralDate.map { GameCalendar.daysBetween($0, s.date) } ?? Int.max
+            guard age >= 0 && age < 30 && s.hype.viralBoost > 0 else {
+                if let i { s.hype.viral[i].response = "Too late" }
+                Sim.news(&s, "The \(tag) moment has passed", "Putting ad money behind it now wouldn't move the needle, so you kept the \(Fmt.money(d.amount)).", .company)
+                return
+            }
             guard s.cash >= d.amount else {
                 Sim.news(&s, "No ad money for \(tag)", "There wasn't \(Fmt.money(d.amount)) in the bank.", .company, good: false)
                 return
             }
             s.cash -= d.amount
             s.month.costMarketing += d.amount
-            s.hype.viralBoost *= 1.6
+            s.hype.viralBoost = min(0.6, s.hype.viralBoost * 1.6)
             Hype.add(&s, 4, "Ads behind \(tag)")
             if let i { s.hype.viral[i].response = "Rode the wave"; s.hype.viral[i].hypeDelta += 4 }
             Sim.news(&s, "You put \(Fmt.money(d.amount)) behind \(tag)", "Ads ride the moment while it lasts: more sign-ups on the chat app for the next few weeks.", .company)
@@ -518,7 +523,15 @@ enum Viral {
         switch option {
         case 0:
             let rp = s.rpToday * 4
-            if let head = s.researchQueue.first { s.researchProgress[head] = max(0, (s.researchProgress[head] ?? 0) - rp) }
+            if let head = s.researchQueue.first {
+                let cur = s.researchProgress[head] ?? 0
+                let fromHead = min(cur, rp)
+                s.researchProgress[head] = cur - fromHead
+                let rest = rp - fromHead
+                if rest > 0 { s.researchBanked = max(0, s.researchBanked - rest) }
+            } else {
+                s.researchBanked = max(0, s.researchBanked - rp)
+            }
             Fun.brand(&s, -fallout / 3)
             Stakeholders.move(&s, ["public": 0.8, "researchers": 0.3], "You owned up to \(tag) and shipped a fix")
             if let i { s.hype.viral[i].response = "Apologised and fixed it"; s.hype.viral[i].brandDelta = -fallout / 3 }

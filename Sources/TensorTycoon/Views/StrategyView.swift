@@ -833,7 +833,7 @@ private struct CultureTree: View {
             if category == .all {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: true) {
-                        LazyHStack(alignment: .top, spacing: 12) {
+                        HStack(alignment: .top, spacing: 12) {
                             ForEach(category.branches) { branch in
                                 CultureBranchColumn(
                                     branch: branch,

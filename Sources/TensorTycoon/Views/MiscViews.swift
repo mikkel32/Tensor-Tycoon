@@ -10,10 +10,10 @@ struct NewsView: View {
 
     var body: some View {
         let s = store.game
-        let q = search.trimmingCharacters(in: .whitespaces).lowercased()
+        let q = search.trimmingCharacters(in: .whitespaces)
         let filtered = s.news.filter {
             (category == nil || $0.category == category) && (!importantOnly || $0.important)
-                && (q.isEmpty || $0.title.lowercased().contains(q) || $0.body.lowercased().contains(q))
+                && (q.isEmpty || $0.title.range(of: q, options: .caseInsensitive) != nil || $0.body.range(of: q, options: .caseInsensitive) != nil)
         }
         let items = filtered.prefix(limit)
         // Month by month, newest first, each with that month's briefing headline.
@@ -353,6 +353,8 @@ struct PhotoCreditsSheet: View {
                     .padding(20)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .scrollContentBackground(.visible)
+            .background(Color(nsColor: .windowBackgroundColor))
             Divider()
             HStack {
                 Spacer()

@@ -97,6 +97,9 @@ enum Stars {
         if e.role == .sales, [.compute, .publish].contains(amb) { amb = .lead }   // sellers want a team, not a cluster
         var p = StarProfile(id: key, name: e.name, personality: pers, specialty: spec, ambition: amb,
                             origin: origins[Int(roll(s, "origin|\(key)") * Double(origins.count)) % origins.count], joined: e.hired)
+        p.role = e.role
+        p.skill = e.skill
+        p.lastSalary = e.salary
         p.renown = clamp((e.skill - 80) * 2 + 6, 5, 40)
         p.fatigue = 10 + 20 * roll(s, "fat|\(key)")
         p.story = [StarBeat(date: e.hired, text: "Joined \(s.companyName) as \(Cast.article(e.role.title)) \(e.role.title.lowercased()).")]
@@ -108,10 +111,35 @@ enum Stars {
         if s.stars.profiles[i].story.count > 16 { s.stars.profiles[i].story.removeLast() }
     }
 
+    /// Order-independent, deterministic fingerprint of active employee IDs (safe across launches and same-count churn).
+    static func employeeFingerprint(_ s: GameState) -> String {
+        var h1: UInt64 = 14_695_981_039_346_656_037
+        var h2: UInt64 = 0
+        for e in s.employees {
+            var h: UInt64 = 14_695_981_039_346_656_037
+            for b in e.id.uuidString.utf8 {
+                h ^= UInt64(b)
+                h &*= 1_099_511_628_211
+            }
+            h1 ^= h
+            h2 &+= h &* 0x9E37_79B9_7F4A_7C15
+        }
+        return "\(s.employees.count)|\(String(h1, radix: 16))|\(String(h2, radix: 16))"
+    }
+
     /// Profiles for new stars, alumni records for stars who left by any route (poached, let go, a talent raid).
     static func sync(_ s: inout GameState) {
         s.stars.synced = s.employees.count
-        let ids = Set(s.employees.map { $0.id.uuidString })
+        s.stars.syncedKey = employeeFingerprint(s)
+        let byID = Dictionary(s.employees.map { ($0.id.uuidString, $0) }, uniquingKeysWith: { first, _ in first })
+        for i in s.stars.profiles.indices {
+            if let e = byID[s.stars.profiles[i].id] {
+                s.stars.profiles[i].role = e.role
+                s.stars.profiles[i].skill = e.skill
+                s.stars.profiles[i].lastSalary = e.salary
+            }
+        }
+        let ids = Set(byID.keys)
         for p in s.stars.profiles where !ids.contains(p.id) { departed(&s, p) }
         s.stars.profiles.removeAll { !ids.contains($0.id) }
         guard s.stars.profiles.count < maxProfiles else { return }
@@ -138,7 +166,7 @@ enum Stars {
             lab = c.org
             reason = c.org.isEmpty ? "Left to start something of their own" : "Poached"
         }
-        addAlumnus(&s, p, role: .researcher, skill: 88, salary: 0, lab: lab, reason: reason, amicable: false)
+        addAlumnus(&s, p, role: p.role ?? .researcher, skill: p.skill > 0 ? p.skill : 88, salary: p.lastSalary, lab: lab, reason: reason, amicable: false)
     }
 
     static func addAlumnus(_ s: inout GameState, _ p: StarProfile, role: Role, skill: Double, salary: Double, lab: String, reason: String, amicable: Bool) {
@@ -154,7 +182,7 @@ enum Stars {
     // MARK: Daily and monthly
 
     static func daily(_ s: inout GameState) {
-        if s.stars.synced != s.employees.count { sync(&s) }
+        if s.stars.syncedKey != employeeFingerprint(s) || s.stars.synced != s.employees.count { sync(&s) }
         for i in s.stars.profiles.indices {
             if let until = s.stars.profiles[i].sabbaticalUntil, until <= s.date { backFromSabbatical(&s, i) }
         }
@@ -217,6 +245,7 @@ enum Stars {
     static func breakthrough(_ s: inout GameState, _ i: Int) {
         var d = dice(s, "bt|\(s.stars.profiles[i].id)")
         let p = s.stars.profiles[i]
+        if !p.mandate && p.specialty != .markets && s.rpToday <= 0 { return }
         let result = d.pick(p.specialty.results)
         s.stars.profiles[i].breakthroughs += 1
         let name = p.name
@@ -475,7 +504,7 @@ enum Stars {
         if o.equity > 0 { parts.append("\(Fmt.money(o.equity)) in stock") }
         if !o.title.isEmpty { parts.append("the title \(o.title)") }
         if o.compute { parts.append("a \(Fmt.int(computeGPUs(s)))-GPU cluster of their own") }
-        return parts.count == 1 ? parts[0] : parts.dropLast().joined(separator: ", ") + " and " + parts.last!
+        return parts.count == 1 ? parts[0] : (parts.dropLast().joined(separator: ", ") + " and " + (parts.last ?? ""))
     }
 
     /// Clusters and research agendas mean nothing to a seller.
@@ -544,7 +573,8 @@ enum Stars {
     }
 
     static func equityValue(_ s: GameState, _ o: StarOffer?, _ e: Employee) -> Double {
-        let v = (o?.equity ?? 0) > 0 ? o!.equity : e.salary * 1.5
+        let v: Double
+        if let eq = o?.equity, eq > 0 { v = eq } else { v = e.salary * 1.5 }
         return min(v, max(0, s.valuation) * 0.01)
     }
 
@@ -607,11 +637,15 @@ enum Stars {
         guard let o = s.stars.offer, !o.outgoing, let i = index(s, o.star), let ei = employeeIndex(s, o.star) else { clearOffer(&s); return }
         let odds = stayOdds(s, levers) ?? 0
         let lab = labName(s, o.lab)
-        var given: [String] = []
-        for l in StarLever.allCases where levers.contains(l) {
-            if let g = grant(&s, i, ei, l, offer: o) { given.append(g) }
+        func applyGrants() -> [String] {
+            var given: [String] = []
+            for l in StarLever.allCases where levers.contains(l) {
+                if let g = grant(&s, i, ei, l, offer: o) { given.append(g) }
+            }
+            return given
         }
         if d.chance(odds) {
+            let given = applyGrants()
             s.employees[ei].morale = min(100, s.employees[ei].morale + 10)
             s.stars.profiles[i].renown = min(100, s.stars.profiles[i].renown + 3)
             s.stars.profiles[i].offersFended += 1
@@ -625,6 +659,9 @@ enum Stars {
         }
         if o.round < maxRounds && d.chance(0.2) {
             // They won't go higher, and your star doesn't want to leave without a better offer.
+            let given = applyGrants()
+            s.employees[ei].morale = min(100, s.employees[ei].morale + 8)
+            s.stars.profiles[i].offersFended += 1
             s.stars.warsWon += 1
             beat(&s, i, "Stayed when \(lab) wouldn't go any higher.", tone: 1)
             Sim.news(&s, "\(lab) gives up on \(o.name)", "\(lab) won't raise its offer again. \(firstName(o.name)) is staying\(given.isEmpty ? "" : ", with \(given.joined(separator: ", "))").", .company, good: true)
@@ -670,6 +707,7 @@ enum Stars {
         s.employees.remove(at: ei)
         s.stars.profiles.remove(at: i)
         s.stars.synced = s.employees.count
+        s.stars.syncedKey = employeeFingerprint(s)
         Cast.leftYou(&s, e, to: o.lab, why: amicable ? "on good terms" : "after a bidding war")
         if let c = s.competitors.firstIndex(where: { $0.id == o.lab }) {
             s.competitors[c].brand = min(100, s.competitors[c].brand + 2)
@@ -705,8 +743,9 @@ enum Stars {
             s.employees[ei].salary = to
             return "a raise to \(Fmt.money(to))/yr"
         case .equity:
-            guard !s.isPublicProgram else { return nil }
+            guard !s.isPublicProgram, s.valuation > 0 else { return nil }
             let value = equityValue(s, offer, s.employees[ei])
+            guard value > 0 else { return nil }
             let pct = clamp(value / max(1e7, s.valuation) * 100, 0.001, 1)
             s.employeePoolShares += s.totalShares * pct / 100
             s.employees[ei].equity += pct
@@ -779,14 +818,20 @@ enum Stars {
         s.employees.append(e)
         s.stars.alumni[k].returned = true
         s.stars.boomerangs += 1
-        var p = StarProfile(id: e.id.uuidString, name: a.name, personality: a.personality, specialty: a.specialty, ambition: a.ambition, origin: a.origin, joined: s.date)
-        p.boomerang = true
-        p.awards = a.awards
-        p.renown = 25
         let months = GameCalendar.daysBetween(a.left, s.date) / 30
-        p.story = [StarBeat(date: s.date, text: "Came back after \(months) months at \(labName(s, a.lab)).", tone: 1)] + a.story.prefix(12)
-        s.stars.profiles.append(p)
+        if s.stars.profiles.count < maxProfiles {
+            var p = StarProfile(id: e.id.uuidString, name: a.name, personality: a.personality, specialty: a.specialty, ambition: a.ambition, origin: a.origin, joined: s.date)
+            p.role = e.role
+            p.skill = e.skill
+            p.lastSalary = e.salary
+            p.boomerang = true
+            p.awards = a.awards
+            p.renown = 25
+            p.story = [StarBeat(date: s.date, text: "Came back after \(months) months at \(labName(s, a.lab)).", tone: 1)] + a.story.prefix(12)
+            s.stars.profiles.append(p)
+        }
         s.stars.synced = s.employees.count
+        s.stars.syncedKey = employeeFingerprint(s)
         // The same person in the industry's eyes, not a namesake.
         if let ci = s.cast.firstIndex(where: { $0.name == a.name && $0.lastLab == "player" && $0.employeeID.isEmpty }) {
             Cast.move(&s, ci, to: "player", role: Cast.jobTitle(a.role), kind: .researcher, text: "Returned to \(s.companyName).")
@@ -895,7 +940,7 @@ enum Stars {
             let o2 = raidOdds(s, m, mult: higher, levers: levers, round: 2)
             let c2 = raidCost(s, m, mult: higher, levers: levers)
             s.stars.offer = StarOffer(star: m.id, name: m.name, lab: m.org, round: 2, salary: c2.salary, equity: c2.equity, title: levers.contains(.title) ? "yes" : "",
-                                      compute: levers.contains(.compute), started: s.date, outgoing: true)
+                                      compute: levers.contains(.compute), started: s.date, outgoing: true, mult: higher)
             if levers.contains(.mandate) { s.stars.offer?.title += "|mandate" }
             Events.addDecision(&s, kind: raidKind, title: "\(lab) counters for \(m.name)",
                                body: "\(m.name) was tempted, but \(lab) matched your offer. You can go higher.",
@@ -928,16 +973,27 @@ enum Stars {
             e.equity = pct
         }
         s.employees.append(e)
-        var p = StarProfile(id: e.id.uuidString, name: m.name, personality: castPersonality(m), specialty: castSpecialty(m),
-                            ambition: ambition(for: castPersonality(m), roll(s, "amb|\(m.id)")), origin: m.blurb.isEmpty ? "Was one of \(Cast.possessive(lab)) best-known researchers." : m.blurb, joined: s.date)
-        p.renown = clamp(25 + m.stature * 50, 20, 80)
-        p.story = [StarBeat(date: s.date, text: "Joined from \(lab) after you outbid them for \(Fmt.money(cost.salary))/yr.", tone: 1)]
-        s.stars.profiles.append(p)
+        let pi: Int?
+        if s.stars.profiles.count < maxProfiles {
+            var p = StarProfile(id: e.id.uuidString, name: m.name, personality: castPersonality(m), specialty: castSpecialty(m),
+                                ambition: ambition(for: castPersonality(m), roll(s, "amb|\(m.id)")), origin: m.blurb.isEmpty ? "Was one of \(Cast.possessive(lab)) best-known researchers." : m.blurb, joined: s.date)
+            p.role = e.role
+            p.skill = e.skill
+            p.lastSalary = e.salary
+            p.renown = clamp(25 + m.stature * 50, 20, 80)
+            p.story = [StarBeat(date: s.date, text: "Joined from \(lab) after you outbid them for \(Fmt.money(cost.salary))/yr.", tone: 1)]
+            s.stars.profiles.append(p)
+            pi = s.stars.profiles.count - 1
+        } else {
+            pi = nil
+        }
         s.stars.synced = s.employees.count
+        s.stars.syncedKey = employeeFingerprint(s)
         s.stars.raidsWon += 1
-        let pi = s.stars.profiles.count - 1
         let ei = s.employees.count - 1
-        for l in [StarLever.title, .compute, .mandate] where levers.contains(l) { grant(&s, pi, ei, l, offer: nil) }
+        if let pi {
+            for l in [StarLever.title, .compute, .mandate] where levers.contains(l) { grant(&s, pi, ei, l, offer: nil) }
+        }
         s.cast[ci].lastLab = m.org
         Cast.move(&s, ci, to: "player", role: Cast.jobTitle(.researcher), kind: .researcher, text: "Left \(lab) for \(s.companyName).")
         s.cast[ci].employeeID = e.id.uuidString
@@ -1113,8 +1169,8 @@ enum Stars {
             rehire(&s, k, salary: d.amount)
         case raidKind:
             guard let o = s.stars.offer, o.outgoing, o.star == d.ref else { return }
-            s.stars.offer = nil
             guard option == 0, let m = s.cast.first(where: { $0.id == d.ref && $0.active }) else {
+                s.stars.offer = nil
                 Sim.news(&s, "You walk away from \(o.name)", "\(labName(s, o.lab)) keeps them.", .company)
                 return
             }
@@ -1123,7 +1179,14 @@ enum Stars {
             if o.title.hasPrefix("yes") { lv.insert(.title) }
             if o.compute { lv.insert(.compute) }
             if o.title.contains("mandate") { lv.insert(.mandate) }
-            let mult = o.salary / max(1, raidBaseSalary(s, m))
+            let mult = o.mult > 0 ? o.mult : o.salary / max(1, raidBaseSalary(s, m))
+            let cost = raidCost(s, m, mult: mult, levers: lv)
+            if cost.signing > s.cash {
+                if o.decision.map({ id in !s.decisions.contains { $0.id == id } }) ?? true { s.stars.offer = nil }
+                Sim.news(&s, "Your offer to \(o.name) fell through", "The signing bonus is \(Fmt.money(cost.signing)); you have \(Fmt.money(max(0, s.cash))).", .company, good: false)
+                return
+            }
+            s.stars.offer = nil
             if let why = startRaid(&s, m, mult: mult, levers: lv, round: 2) {
                 Sim.news(&s, "Your offer to \(o.name) fell through", why, .company, good: false)
             }
@@ -1196,8 +1259,14 @@ extension GameState {
     mutating func starGrant(_ id: String, _ lever: StarLever) -> String? {
         guard !isPublicProgram || lever != .equity else { return "Public servants receive salaries and research resources, not equity." }
         guard let i = Stars.index(self, id), let ei = Stars.employeeIndex(self, id) else { return "They're no longer here." }
+        let today = RivalIntel.dayIndex(date)
+        if let lastDay = stars.profiles[i].lastGrantDays[lever.rawValue], today - lastDay < 180 {
+            let left = 180 - (today - lastDay)
+            return "You already granted \(lever.title.lowercased()) recently. Try again in \(Fmt.plural(left, "day"))."
+        }
         if lever == .equity, Stars.equityValue(self, nil, employees[ei]) <= 0 { return "Your company has no valuation to grant stock against." }
         guard let what = Stars.grant(&self, i, ei, lever, offer: nil) else { return "They already have that." }
+        stars.profiles[i].lastGrantDays[lever.rawValue] = today
         employees[ei].morale = min(100, employees[ei].morale + 6 * stars.profiles[i].personality.weight(lever))
         Stars.beat(&self, i, "You gave them \(what).", tone: 1)
         return nil

@@ -66,7 +66,7 @@ struct AlertBanner: View {
     let alert: GameAlert
 
     var body: some View {
-        let isPublic = store.state?.isPublicProgram == true
+        let isPublic = store.toolbar.isPublicProgram
         let actionText = alertActionLabel(alert, isPublicProgram: isPublic)
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: alert.celebrate ? "star.circle.fill" : alert.alertKind.symbol)
@@ -133,7 +133,7 @@ struct AlertHistory: View {
 
     var body: some View {
         let alerts = store.state?.alerts ?? []
-        let isPublic = store.state?.isPublicProgram == true
+        let isPublic = store.toolbar.isPublicProgram
         let unreadCount = alerts.filter { !$0.seen }.count
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {

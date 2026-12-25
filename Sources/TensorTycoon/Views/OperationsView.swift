@@ -270,7 +270,7 @@ struct OperationsView: View {
                 Text(s.ops.anyOn ? "Nothing yet: the delegates act on their schedule." : "Turn on a delegate and its actions show up here.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
-                LazyVStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(s.opsLog.enumerated()), id: \.offset) { _, line in
                         Text(line).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }

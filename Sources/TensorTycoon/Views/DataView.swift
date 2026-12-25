@@ -65,7 +65,7 @@ struct DataView: View {
             } else {
             Card {
                 CardHeader("Inventory", symbol: "tray.full.fill", subtitle: "Original sources and your datasets. Select one for its quality profile.")
-                LazyVStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 2) {
                     ForEach(items) { it in
                         Button {
                             selected = it.id
@@ -100,7 +100,7 @@ struct DataView: View {
                     QualityRadar(quality: it.quality)
                         .equatable()
                         .frame(height: 220)
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 4) {
+                    EqualColumns(minWidth: 140, spacing: 4, maxColumns: 2) {
                         ForEach(it.quality.dims, id: \.0) { dim in
                             HStack {
                                 Text(dim.0).font(.caption).foregroundStyle(.secondary)
@@ -111,7 +111,7 @@ struct DataView: View {
                             .help("\(dim.0): \(Int(dim.1 * 100))/100 (\(dim.2 ? "higher is better" : "lower is better")).")
                         }
                     }
-                    let rel = DataEconomy.relevance(DataEconomy.Entry(id: it.id, name: it.name, kind: it.kind, focus: it.holding?.focus, uniqueT: it.tokensT, quality: it.quality, synthetic: false))
+                    let rel = DataEconomy.relevance(DataEconomy.Entry(id: it.id, name: it.name, kind: it.kind, focus: it.holding?.focus, uniqueT: it.tokensT, quality: it.quality, synthetic: it.holding?.synthetic ?? false))
                     Text("Teaches most: " + CapDomain.allCases.sorted { rel[$0.index] > rel[$1.index] }.prefix(3).map(\.label).joined(separator: ", "))
                         .font(.caption).foregroundStyle(.secondary)
                     Text(Self.signalLine(it.quality))
@@ -163,7 +163,7 @@ struct DataView: View {
 
     @ViewBuilder private func market(_ s: GameState) -> some View {
         Text("Standard sources").font(.headline)
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], spacing: 12) {
+        EqualColumns(minWidth: 320, spacing: 12, maxColumns: 4) {
             ForEach(DataCatalog.all) { src in
                 let on = s.dataSources.contains(src.id)
                 let available = s.year >= src.available
@@ -221,7 +221,7 @@ struct DataView: View {
                 Text("Verifiable code & test traces, formal Lean 4 proofs, AST repo diffs, closed-loop wet-lab archives, RL trajectories, sovereign corpora, and 3D world captures — priced for both boutique and frontier labs.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], spacing: 12) {
+            EqualColumns(minWidth: 320, spacing: 12, maxColumns: 4) {
                 ForEach(modernItems) { def in
                     DatasetMarketCard(def: def, state: s, held: activeHoldingSources.contains(def.id), modern: true)
                 }
@@ -231,7 +231,7 @@ struct DataView: View {
         if classicItems.isEmpty {
             Text("No classic datasets available right now.").font(.callout).foregroundStyle(.secondary)
         } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], spacing: 12) {
+            EqualColumns(minWidth: 320, spacing: 12, maxColumns: 4) {
                 ForEach(classicItems) { def in
                     DatasetMarketCard(def: def, state: s, held: activeHoldingSources.contains(def.id), modern: false)
                 }
@@ -278,7 +278,7 @@ struct DataView: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
-        LazyVStack(spacing: Theme.gap) {
+        VStack(spacing: Theme.gap) {
             ForEach(targets, id: \.id) { t in
                 let appliedSet = s.dataEco.applied[t.id, default: []]
                 let running = runningTargets.contains(t.id)
@@ -340,7 +340,7 @@ struct DataView: View {
         }
         let contractsByID = Dictionary(s.dataEco.annotation.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let holdingTokensByID = Dictionary(s.dataEco.holdings.map { ($0.id, $0.tokensT) }, uniquingKeysWith: { first, _ in first })
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], spacing: 12) {
+        EqualColumns(minWidth: 320, spacing: 12, maxColumns: 4) {
             ForEach(DataMarketCatalog.vendors) { v in
                 let contract = contractsByID[v.id]
                 let produced = holdingTokensByID["an:" + v.id] ?? 0
@@ -410,24 +410,25 @@ struct DataView: View {
     // MARK: Detection & rivals
 
     @ViewBuilder private func rivals(_ s: GameState) -> some View {
+        let detLevel = clamp(s.dataEco.detection, 0, max(0, DataEconomy.detectionLevels.count - 1))
         Card {
             CardHeader("Benchmark-contamination detection", symbol: "magnifyingglass.circle.fill", subtitle: "Fewer contamination incidents in your runs. Risky datasets raise them; decontaminated ones lower them.")
             ForEach(Array(DataEconomy.detectionLevels.enumerated()), id: \.offset) { i, lvl in
                 let needsResearch = i == 3 && !s.researched.contains("decontamination")
-                let upgradeCost = i > s.dataEco.detection ? max(0, lvl.setup - DataEconomy.detectionLevels[s.dataEco.detection].setup) : 0
+                let upgradeCost = i > detLevel ? max(0, lvl.setup - DataEconomy.detectionLevels[detLevel].setup) : 0
                 let cantAfford = upgradeCost > s.cash
                 HStack {
-                    Image(systemName: s.dataEco.detection == i ? "largecircle.fill.circle" : "circle").foregroundStyle(Color.accentColor)
+                    Image(systemName: detLevel == i ? "largecircle.fill.circle" : "circle").foregroundStyle(Color.accentColor)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(lvl.name).font(.callout.weight(.semibold))
                         Text(lvl.detail).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Text(i == 0 ? "Free" : "\(Fmt.money(lvl.setup)) + \(Fmt.money(lvl.monthly))/mo").font(.caption.monospacedDigit())
-                    Button(s.dataEco.detection == i ? "Active" : "Use") { store.act("Detection: \(lvl.name)") { DataEconomy.setDetection(&$0, i) } }
+                    Button(detLevel == i ? "Active" : "Use") { store.act("Detection: \(lvl.name)") { DataEconomy.setDetection(&$0, i) } }
                         .buttonStyle(.bordered).controlSize(.small)
-                        .disabled(s.dataEco.detection == i || needsResearch || cantAfford)
-                        .help(s.dataEco.detection == i ? "Currently active detection level." : (needsResearch ? "Research Benchmark Decontamination first." : (cantAfford ? "Upgrade costs \(Fmt.money(upgradeCost)); you have \(Fmt.money(max(0, s.cash)))." : (upgradeCost > 0 ? "Pay \(Fmt.money(upgradeCost)) setup difference plus \(Fmt.money(lvl.monthly))/mo." : "Switch to this detection level."))))
+                        .disabled(detLevel == i || needsResearch || cantAfford)
+                        .help(detLevel == i ? "Currently active detection level." : (needsResearch ? "Research Benchmark Decontamination first." : (cantAfford ? "Upgrade costs \(Fmt.money(upgradeCost)); you have \(Fmt.money(max(0, s.cash)))." : (upgradeCost > 0 ? "Pay \(Fmt.money(upgradeCost)) setup difference plus \(Fmt.money(lvl.monthly))/mo." : "Switch to this detection level."))))
                 }
             }
         }
@@ -473,9 +474,10 @@ private struct SyntheticCard: View {
             } else if models.isEmpty {
                 Text("Train a model first.").font(.callout).foregroundStyle(.secondary)
             } else {
-                let m = models.first { $0.id == modelID } ?? models[0]
+                let shownModels = Array(models.prefix(12))
+                let m = shownModels.first { $0.id == modelID } ?? shownModels[0]
                 Picker("Model", selection: Binding(get: { m.id }, set: { modelID = $0 })) {
-                    ForEach(models.prefix(12)) { Text($0.name).tag($0.id) }
+                    ForEach(shownModels) { Text($0.name).tag($0.id) }
                 }
                 Picker("Domain", selection: $focus) {
                     ForEach(DataEconomy.synthDomains) { Text($0.label).tag($0) }
@@ -591,14 +593,17 @@ private struct DatasetMarketCard: View {
             Text("From \(def.seller)\(moving > 0 && !held && holder == nil && s.year >= def.available ? " · transfer \(Fmt.money(moving))" : "").")
                 .font(.caption2).foregroundStyle(.tertiary)
             if !held && holder == nil && s.year >= def.available {
-                ForEach(def.terms) { term in
-                    let p = DataEconomy.price(def, term)
-                    let upfrontTotal = p.upfront + moving
+                let termRows = def.terms.map { term in
+                    (term: term, price: DataEconomy.price(def, term), detail: DataEconomy.termDetail(def, term))
+                }
+                ForEach(termRows, id: \.term) { row in
+                    let term = row.term
+                    let upfrontTotal = row.price.upfront + moving
                     let cantAfford = upfrontTotal > s.cash
                     HStack {
                         VStack(alignment: .leading, spacing: 0) {
                             Text(term.label).font(.caption.weight(.semibold))
-                            Text(DataEconomy.termDetail(def, term)).font(.caption2).foregroundStyle(.secondary)
+                            Text(row.detail).font(.caption2).foregroundStyle(.secondary)
                         }
                         Spacer()
                         Button(term == .buy || term == .exclusive ? "Buy" : (term == .partnership ? "Partner" : "License")) {
@@ -608,7 +613,7 @@ private struct DatasetMarketCard: View {
                         .disabled(cantAfford)
                         .help(cantAfford
                               ? "Needs \(Fmt.money(upfrontTotal)) upfront\(moving > 0 ? " (incl. \(Fmt.money(moving)) transfer)" : ""); you have \(Fmt.money(max(0, s.cash)))."
-                              : "\(DataEconomy.termDetail(def, term))\(moving > 0 ? " Transfer: \(Fmt.money(moving)) one-time." : "")")
+                              : "\(row.detail)\(moving > 0 ? " Transfer: \(Fmt.money(moving)) one-time." : "")")
                     }
                 }
             }

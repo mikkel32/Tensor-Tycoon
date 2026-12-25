@@ -20,9 +20,10 @@ struct GovMarketView: View {
         let g = s.govMarket
         let open = g.opps.filter { $0.status == .open || $0.status == .notice }
         let pipeline = g.pipeline
-        let weighted = pipeline.reduce(0.0) { $0 + GovMarket.currentOdds($1, s).p * $1.sol.ceiling }
+        let snap = GovMarket.snapshot(s)
+        let weighted = pipeline.reduce(0.0) { $0 + GovMarket.currentOdds($1, s, snapshot: snap).p * $1.sol.ceiling }
         let next = pipeline.filter { $0.status == .submitted }.map(\.decisionDue).min()
-        let rec = GovMarket.record(s)
+        let rec = snap.record
         let home = GovMarket.fiscal(s, GovMarket.relevantCalendars(s).first ?? "us", at: s.date)
         Page(title: "Government Contracts",
              subtitle: "Small, unclassified public money a young lab can win: small-business awards, prototype agreements, task orders, compute allocations, EU calls and national grants. Proposals take people and time; budget calendars decide when the money moves. Won work runs on the Advanced Projects page and builds the record bigger bids are judged on.",
@@ -48,8 +49,8 @@ struct GovMarketView: View {
             }
             SectionTabs(selection: $tab, options: GovTab.allCases)
             switch tab {
-            case .opportunities: GovOpportunitiesSection(state: s)
-            case .pipeline: GovPipelineSection(state: s)
+            case .opportunities: GovOpportunitiesSection(state: s, snapshot: snap)
+            case .pipeline: GovPipelineSection(state: s, snapshot: snap)
             case .anchor: GovAnchorSection(state: s)
             case .calendars: GovCalendarsSection(state: s)
             case .record: GovRecordSection(state: s)
@@ -98,8 +99,52 @@ enum GovStyle {
 
 // MARK: - Opportunities
 
+private struct GovPillFlow: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rawW = proposal.width ?? .infinity
+        let maxW = rawW.isFinite ? max(0, rawW) : .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowH: CGFloat = 0
+        var widest: CGFloat = 0
+        for sub in subviews {
+            let s = sub.sizeThatFits(.unspecified)
+            if x > 0 && x + s.width > maxW {
+                widest = max(widest, x - spacing)
+                x = 0
+                y += rowH + spacing
+                rowH = 0
+            }
+            x += s.width + spacing
+            rowH = max(rowH, s.height)
+        }
+        widest = max(widest, max(0, x - spacing))
+        return CGSize(width: maxW.isFinite ? maxW : widest, height: y + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowH: CGFloat = 0
+        for sub in subviews {
+            let s = sub.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + s.width > bounds.maxX {
+                x = bounds.minX
+                y += rowH + spacing
+                rowH = 0
+            }
+            sub.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(s))
+            x += s.width + spacing
+            rowH = max(rowH, s.height)
+        }
+    }
+}
+
 private struct GovOpportunitiesSection: View {
     let state: GameState
+    let snapshot: GovMarket.OpportunitySnapshot
     @State private var proposal: GovOpp? = nil
     @State private var smallOnlyFilter = false
 
@@ -109,6 +154,12 @@ private struct GovOpportunitiesSection: View {
             .sorted { ($0.invited ? 0 : 1, $0.sol.closes, $0.id) < ($1.invited ? 0 : 1, $1.sol.closes, $1.id) }
         let smallCount = all.filter { ($0.def?.smallOnly ?? 0) > 0 }.count
         let list = smallOnlyFilter ? all.filter { ($0.def?.smallOnly ?? 0) > 0 } : all
+        let cards = list.map { o -> (opp: GovOpp, odds: GovMarket.Odds, shortfall: Int, fiscal: GovMarket.Fiscal?) in
+            let short = GovMarket.staffShortfall(o, snapshot: snapshot)
+            let od = GovMarket.currentOdds(o, s, snapshot: snapshot, shortfallOverride: short)
+            let f = o.agencyDef.map { GovMarket.fiscal(s, agency: $0) }
+            return (o, od, short, f)
+        }
         VStack(alignment: .leading, spacing: 14) {
             Card {
                 Text("Agencies post on the 1st and the 15th — more in a year-end rush, fewer while a budget waits. Only work you may bid on is listed: some programmes are for companies at home, some for small companies only, task orders for seat holders. Odds below assume a standard proposal led by your best free researcher; open a card to choose.")
@@ -126,7 +177,7 @@ private struct GovOpportunitiesSection: View {
                     }
                 }
             }
-            if list.isEmpty {
+            if cards.isEmpty {
                 Card {
                     if smallOnlyFilter && !all.isEmpty {
                         EmptyStateView(symbol: "person.2", title: "No small-lab friendly RFPs open",
@@ -137,8 +188,12 @@ private struct GovOpportunitiesSection: View {
                     }
                 }
             }
-            LazyVGrid(columns: Theme.columns(min: 420), alignment: .leading, spacing: Theme.gap) {
-                ForEach(list) { o in GovOppCard(opp: o, state: s, onPropose: { proposal = o }) }
+            CardGrid(minWidth: 420, maxColumns: 3) {
+                ForEach(cards, id: \.opp.id) { item in
+                    GovOppCard(opp: item.opp, odds: item.odds, staffShortfall: item.shortfall, fiscal: item.fiscal,
+                               today: s.date, year: s.year, employeeCount: s.employees.count,
+                               onPropose: { proposal = item.opp })
+                }
             }
             UpcomingCalls(state: s)
         }
@@ -149,23 +204,27 @@ private struct GovOpportunitiesSection: View {
 private struct GovOppCard: View {
     @Environment(GameStore.self) private var store
     let opp: GovOpp
-    let state: GameState
+    let odds: GovMarket.Odds
+    let staffShortfall: Int
+    let fiscal: GovMarket.Fiscal?
+    let today: Date
+    let year: Double
+    let employeeCount: Int
     let onPropose: () -> Void
 
     var body: some View {
-        let s = state
         let o = opp
         let k = o.def
         let a = o.agencyDef
-        let od = GovMarket.currentOdds(o, s)
-        let f = a.map { GovMarket.fiscal(s, agency: $0) }
-        let left = GameCalendar.daysBetween(s.date, o.sol.closes)
+        let od = odds
+        let f = fiscal
+        let left = GameCalendar.daysBetween(today, o.sol.closes)
         Card {
             HStack(alignment: .top) {
                 Image(systemName: a?.symbol ?? "building.columns").font(.title3).foregroundStyle(Color.accentColor).frame(width: 28).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(o.sol.title).font(.headline)
-                    Text("\(k?.title(s.year) ?? o.kind) · \(a?.name ?? o.sol.agency)").font(.caption).foregroundStyle(.secondary)
+                    Text("\(k?.title(year) ?? o.kind) · \(a?.name ?? o.sol.agency)").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 3) {
@@ -173,27 +232,25 @@ private struct GovOppCard: View {
                     Text(k?.payout == .programme ? Fmt.plural(o.sol.months, "month") : (k.map { GovStyle.payout($0) } ?? "")).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    Pill(o.status.title, tone: GovStyle.statusTone(o.status))
-                    if let small = k?.smallOnly, small > 0 {
-                        Pill(text: "Small-lab friendly", color: .teal, symbol: "person.2.fill")
-                            .help("Unclassified work open to labs under \(Fmt.int(small)) staff (you have \(Fmt.int(s.employees.count))).")
-                    }
-                    if o.invited {
-                        Pill("Invitation only", tone: .good)
-                            .help("Direct follow-on invitation reserved for your lab.")
-                    }
-                    if k?.payout == .programme { Pill(text: o.sol.type.short, color: AdvStyle.color(o.sol.type), symbol: o.sol.type.symbol) }
-                    Pill(text: o.sol.ip.short, color: .secondary)
-                    if let f, f.holdsNewStarts, k?.newStart ?? false, !o.invited {
-                        Pill(text: "\(f.phase == .enacted ? "Full-year CR" : f.phase.title): award may slip", color: .orange, symbol: "hourglass")
-                            .help(f.note)
-                    }
-                    if let f, f.cycle > 1.2 {
-                        Pill(text: f.cycleLabel.components(separatedBy: ":").first ?? "", color: .yellow, symbol: "calendar.badge.clock")
-                            .help(f.cycleLabel)
-                    }
+            GovPillFlow(spacing: 6) {
+                Pill(o.status.title, tone: GovStyle.statusTone(o.status))
+                if let small = k?.smallOnly, small > 0 {
+                    Pill(text: "Small-lab friendly", color: .teal, symbol: "person.2.fill")
+                        .help("Unclassified work open to labs under \(Fmt.int(small)) staff (you have \(Fmt.int(employeeCount))).")
+                }
+                if o.invited {
+                    Pill("Invitation only", tone: .good)
+                        .help("Direct follow-on invitation reserved for your lab.")
+                }
+                if k?.payout == .programme { Pill(text: o.sol.type.short, color: AdvStyle.color(o.sol.type), symbol: o.sol.type.symbol) }
+                Pill(text: o.sol.ip.short, color: .secondary)
+                if let f, f.holdsNewStarts, k?.newStart ?? false, !o.invited {
+                    Pill(text: "\(f.phase == .enacted ? "Full-year CR" : f.phase.title): award may slip", color: .orange, symbol: "hourglass")
+                        .help(f.note)
+                }
+                if let f, f.cycle > 1.2 {
+                    Pill(text: f.cycleLabel.components(separatedBy: ":").first ?? "", color: .yellow, symbol: "calendar.badge.clock")
+                        .help(f.cycleLabel)
                 }
             }
             Text(k?.blurb ?? "").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -204,9 +261,8 @@ private struct GovOppCard: View {
                 Label("Closes \(o.sol.closes.gameShort) (\(left > 0 ? "in \(Fmt.plural(left, "day"))" : (left == 0 ? "today" : "closed"))) · decision expected about \(o.decisionDue.gameShort)", systemImage: "calendar").font(.caption)
                 Label("Typically \(Fmt.pct(o.baseRate, decimals: 0)) funded · about \(Fmt.plural(o.field, "other proposal"))", systemImage: "person.3").font(.caption)
                 if !o.sol.staff.isEmpty {
-                    let short = GovMarket.staffShortfall(o, s)
-                    Label("If won: \(GovMarket.staffText(o.sol.staff)) for \(Fmt.plural(o.sol.months, "month")) (they leave your research while on it)\(short > 0 ? " — \(short) more than you can free today" : "")", systemImage: "person.badge.clock")
-                        .font(.caption).foregroundStyle(short > 0 ? Theme.warning : Color.secondary)
+                    Label("If won: \(GovMarket.staffText(o.sol.staff)) for \(Fmt.plural(o.sol.months, "month")) (they leave your research while on it)\(staffShortfall > 0 ? " — \(staffShortfall) more than you can free today" : "")", systemImage: "person.badge.clock")
+                        .font(.caption).foregroundStyle(staffShortfall > 0 ? Theme.warning : Color.secondary)
                 }
                 if o.answeredNotice { Label("You answered the sources-sought notice", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Theme.good) }
             }
@@ -308,7 +364,14 @@ private struct GovProposalSheet: View {
     @ViewBuilder
     private func content(_ o: GovOpp, _ k: GovKindDef, _ s: GameState) -> some View {
         let leads = GovMarket.leads(s)
-        let chosen = picked ? lead : leads.first?.id
+        let leadChoices = Array(leads.prefix(25))
+        let chosen: UUID? = {
+            if picked {
+                if let id = lead, leadChoices.contains(where: { $0.id == id }) { return id }
+                return nil
+            }
+            return leadChoices.first?.id
+        }()
         let p = price < 0 ? o.price : price
         let od = GovMarket.odds(o, s, effort: effort, lead: effort == .light ? nil : chosen, price: p)
         let days = k.days[effort.rawValue - 1]
@@ -337,7 +400,7 @@ private struct GovProposalSheet: View {
                         if effort != .light {
                             Picker("Technical lead", selection: Binding(get: { chosen }, set: { lead = $0; picked = true })) {
                                 Text("Nobody (founder writes it)").tag(UUID?.none)
-                                ForEach(leads.prefix(25)) { e in Text("\(e.name) — \(e.role.title), skill \(Int(e.skill))\(e.star ? " ★" : "")").tag(UUID?.some(e.id)) }
+                                ForEach(leadChoices) { e in Text("\(e.name) — \(e.role.title), skill \(Int(e.skill))\(e.star ? " ★" : "")").tag(UUID?.some(e.id)) }
                             }
                             Text("The lead writes full-time until it's in: they stop doing research meanwhile.").font(.caption2).foregroundStyle(.secondary)
                         }
@@ -400,6 +463,8 @@ private struct GovProposalSheet: View {
             }
             .padding(22)
         }
+        .scrollContentBackground(.visible)
+        .background(Color(nsColor: .windowBackgroundColor))
         .frame(width: 880, height: 720)
     }
 }
@@ -409,6 +474,7 @@ private struct GovProposalSheet: View {
 private struct GovPipelineSection: View {
     @Environment(GameStore.self) private var store
     let state: GameState
+    let snapshot: GovMarket.OpportunitySnapshot
 
     var body: some View {
         let s = state
@@ -436,7 +502,7 @@ private struct GovPipelineSection: View {
                             }
                             ProgressView(value: done).accessibilityLabel("Written").accessibilityValue(Fmt.pct(done, decimals: 0))
                             HStack {
-                                Text("Ready \(o.writeDone?.gameShort ?? "?") · closes \(o.sol.closes.gameShort) · odds now \(Fmt.pct(GovMarket.currentOdds(o, s).p, decimals: 0))").font(.caption).foregroundStyle(.secondary)
+                                Text("Ready \(o.writeDone?.gameShort ?? "?") · closes \(o.sol.closes.gameShort) · odds now \(Fmt.pct(GovMarket.currentOdds(o, s, snapshot: snapshot).p, decimals: 0))").font(.caption).foregroundStyle(.secondary)
                                 Spacer()
                                 Button("Submit now") { store.act("Submitted early") { $0.submitGovProposalNow(o.id) } }
                                     .buttonStyle(.link).font(.caption)
@@ -657,7 +723,7 @@ private struct GovCalendarsSection: View {
                 Text("Public money moves on budget calendars. The US fiscal year starts on 1 October; Congress rarely passes it on time, so most years start under a continuing resolution (last year's rate, no new starts) and some under a shutdown, when contractors stop billing. Unspent money expires on 30 September, so August and September bring a rush of awards. European budgets run with the calendar year: the EU's calls come with its work programmes, and national ministries rush to commit money before December ends.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            LazyVGrid(columns: Theme.columns(min: 460), alignment: .leading, spacing: Theme.gap) {
+            CardGrid(minWidth: 460, maxColumns: 3) {
                 ForEach(cals, id: \.self) { cal in CalendarCard(cal: cal, state: s) }
             }
         }
@@ -686,19 +752,21 @@ private struct CalendarCard: View {
             else if !f.note.isEmpty { Text(f.note + ".").font(.caption).foregroundStyle(.secondary) }
             HStack(spacing: 3) {
                 ForEach(Array(months.enumerated()), id: \.offset) { _, m in
-                    let mid = GameCalendar.addDays(m, 14)
-                    let past = mid <= s.date
-                    // The future shows only the regular cycle: nobody knows yet whether Congress will be late.
-                    let mf = GovMarket.fiscal(s, cal, at: past ? mid : m, agency: cal == "eu" ? "ereo" : "")
-                    let color: Color = past && mf.phase == .lapse ? .red : (past && mf.phase != .enacted ? .orange : (mf.cycle > 1.2 ? .yellow : (mf.cycle < 0.9 ? .gray : .green)))
                     let current = m.ym == s.date.ym
+                    let mid = GameCalendar.addDays(m, 14)
+                    let observed = current || mid <= s.date
+                    // The future shows only the regular cycle: nobody knows yet whether Congress will be late.
+                    let mf = GovMarket.fiscal(s, cal, at: current ? s.date : (observed ? mid : m), agency: cal == "eu" ? "ereo" : "")
+                    let isHeld = observed && (mf.phase != .enacted || mf.fullYearCR)
+                    let color: Color = observed && mf.phase == .lapse ? .red : (isHeld ? .orange : (mf.cycle > 1.2 ? .yellow : (mf.cycle < 0.9 ? .gray : .green)))
+                    let phaseLabel = mf.phase == .enacted && mf.fullYearCR ? "Full-year CR" : mf.phase.title
                     VStack(spacing: 2) {
-                        RoundedRectangle(cornerRadius: 3).fill(color.opacity(past ? 0.75 : 0.35)).frame(height: 16)
+                        RoundedRectangle(cornerRadius: 3).fill(color.opacity(observed ? 0.75 : 0.35)).frame(height: 16)
                             .overlay(RoundedRectangle(cornerRadius: 3).stroke(current ? Color.primary : .clear, lineWidth: 1.5))
                         Text(String(m.gameMonth.prefix(3))).font(.system(size: 9)).foregroundStyle(.secondary)
                     }
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(m.gameMonth): \(past ? mf.phase.title : "regular cycle")\(mf.cycleLabel.isEmpty ? "" : ", \(mf.cycleLabel)")")
+                    .accessibilityLabel("\(m.gameMonth): \(observed ? phaseLabel : "regular cycle")\(mf.cycleLabel.isEmpty ? "" : ", \(mf.cycleLabel)")")
                 }
             }
             HStack(spacing: 10) {
@@ -724,7 +792,12 @@ private struct GovRecordSection: View {
         let rec = GovMarket.record(s)
         let decided = (g.opps + g.history).filter { $0.status == .won || $0.status == .lost || $0.status == .missed }
             .sorted { ($0.decided ?? .distantPast, $0.id) > ($1.decided ?? .distantPast, $1.id) }
-        let known = (AgencyCatalog.all + GovMarketCatalog.agencies).filter { s.advanced.ratings[$0.id] != nil }.sorted { AdvancedProjects.rating(s, $0.id) > AdvancedProjects.rating(s, $1.id) }
+        let known = (AgencyCatalog.all + GovMarketCatalog.agencies)
+            .compactMap { a -> (agency: AgencyDef, rating: Double)? in
+                guard s.advanced.ratings[a.id] != nil else { return nil }
+                return (a, AdvancedProjects.rating(s, a.id))
+            }
+            .sorted { ($0.rating, $0.agency.id) > ($1.rating, $1.agency.id) }
         VStack(alignment: .leading, spacing: 14) {
             CardGrid(minWidth: 340, maxColumns: 2) {
                 Card {
@@ -740,8 +813,8 @@ private struct GovRecordSection: View {
                 Card {
                     CardHeader("Agencies that know you", symbol: "building.columns")
                     if known.isEmpty { Text("No record with any agency yet.").font(.caption).foregroundStyle(.secondary) }
-                    ForEach(known.prefix(10)) { a in
-                        SpecRow(label: a.name, value: (AdvancedProjects.rating(s, a.id) >= 0 ? "+" : "") + Fmt.trim(AdvancedProjects.rating(s, a.id), 1), tone: AdvancedProjects.rating(s, a.id) >= 0 ? nil : .warning)
+                    ForEach(known.prefix(10), id: \.agency.id) { item in
+                        SpecRow(label: item.agency.name, value: (item.rating >= 0 ? "+" : "") + Fmt.trim(item.rating, 1), tone: item.rating >= 0 ? nil : .warning)
                     }
                     ForEach(g.seats) { seat in
                         SpecRow(label: "Seat: \(seat.name)", value: "to \(seat.ends.gameShort)")

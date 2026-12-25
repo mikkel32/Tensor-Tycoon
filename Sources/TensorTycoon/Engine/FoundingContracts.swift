@@ -463,10 +463,19 @@ enum FoundingContracts {
         enforce(&s)
         offerExtension(&s)
         guard let now = s.founding.contracts.first, now.status.live else { return }
+        let allWorkMet = now.milestones.filter { $0.kind != .final }.allSatisfy { $0.met != nil }
         if now.milestones.contains(where: { $0.kind == .final && $0.met != nil }) {
             closeOut(&s)
         } else if s.date >= now.end {
-            lapse(&s)
+            if allWorkMet && now.status == .active {
+                if let fj = s.founding.contracts[0].milestones.firstIndex(where: { $0.kind == .final && $0.met == nil }) {
+                    s.founding.contracts[0].milestones[fj].met = s.date
+                    log(&s, 0, "\(s.founding.contracts[0].milestones[fj].title): filed at period closeout.", 1)
+                }
+                closeOut(&s)
+            } else {
+                lapse(&s)
+            }
         }
     }
 
@@ -485,7 +494,7 @@ enum FoundingContracts {
             let others = c.milestones.filter { $0.kind != .final }
             guard others.allSatisfy({ $0.met != nil }) else { return false }
             let last = others.compactMap(\.met).max() ?? c.start
-            return GameCalendar.daysBetween(last, today) >= 21
+            return GameCalendar.daysBetween(last, today) >= 21 || (today >= c.end && c.status == .active)
         }
     }
 
@@ -524,9 +533,13 @@ enum FoundingContracts {
         let ratio = due.isEmpty ? 1 : Double(onTime) / Double(due.count)
         let early = c.milestones.filter { m in m.kind != .final && m.due > today && m.met != nil }.count
         var p = 1.0
-        if let m = c.milestones.first(where: { $0.kind == .model }), m.met == nil {
-            let best = newModels(s, c).map(\.c).max() ?? c.cAtStart
+        if let m = c.milestones.first(where: { ($0.kind == .model || $0.kind == .release) && $0.target > 0 && $0.met == nil }) {
+            let models = newModels(s, c)
+            let best = (m.kind == .release ? models.filter(\.released) : models).map(\.c).max() ?? c.cAtStart
             p = clamp((best - c.cAtStart) / max(0.1, m.target - c.cAtStart), 0, 1)
+            if m.kind == .release, let trained = models.map(\.c).max(), trained >= m.target {
+                p = max(p, 0.8)
+            }
             for r in s.runs where (r.status == .running || r.status == .postTraining) {
                 if let f = r.forecast { p = max(p, f.c >= m.target ? 0.75 : 0.6 * clamp((f.c - c.cAtStart) / max(0.1, m.target - c.cAtStart), 0, 1)) }
             }
@@ -734,6 +747,11 @@ enum FoundingContracts {
     static func lapse(_ s: inout GameState) {
         let i = 0
         let c = s.founding.contracts[i]
+        let left = c.milestones.filter { $0.met == nil && $0.kind != .final }.map { $0.title.lowercased() }
+        if left.isEmpty {
+            closeOut(&s)
+            return
+        }
         let modelMet = c.milestones.first { $0.kind == .model }?.met != nil
         let r = modelMet ? 1 : 0
         var due: Double = 0
@@ -748,7 +766,6 @@ enum FoundingContracts {
         s.founding.contracts[i].ended = s.date
         s.founding.contracts[i].finalRating = r
         record(&s, i, r)
-        let left = c.milestones.filter { $0.met == nil && $0.kind != .final }.map { $0.title.lowercased() }
         log(&s, i, "Period of performance ended with \(left.joined(separator: ", ")) undelivered. Closed out incomplete; rated \(FCRating.title(r)).", -1)
         Sim.news(&s, "\(c.agencyShort) award closed out incomplete", "\"\(c.title)\" ran out of time with \(left.joined(separator: ", ")) undelivered\(due < 0 ? "; \(Fmt.money(-due)) of unspent advance goes back" : ""). Rated \(FCRating.title(r)); no follow-on.",
                  .company, important: true, good: false)

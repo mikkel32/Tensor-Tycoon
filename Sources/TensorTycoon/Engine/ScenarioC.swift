@@ -36,11 +36,47 @@ extension ScenarioHarness {
         let robo = ProductLines.byID["robotics"]
         r.expect("Italian automation partners lower the Robotics Brain bars", robo.map { HQ.productRelief($0, s) } == 6 && robo.map { HQ.productPull($0, s) } == 1.25,
                  "relief \(robo.map { Fmt.trim(HQ.productRelief($0, s), 0) } ?? "?") domain points, pull ×\(robo.map { Fmt.trim(HQ.productPull($0, s), 2) } ?? "?")")
-        r.expect("industrial partnership offered and signed", s.hq.partnerships >= 1 && s.hq.offered.contains("partner|robotics"),
-                 "\(s.hq.partnerships) partnerships signed; robotics offer made: \(s.hq.offered.contains("partner|robotics"))")
-        if let j = jump {
-            r.expect("the partners do research for you", j.after - j.before >= cost * 0.4,
-                     "\(ResearchCatalog.byID[research]?.name ?? research): \(Fmt.trim(j.before / cost * 100, 0))% → \(Fmt.trim(j.after / cost * 100, 0))% done in the month they joined (\(j.date.gameShort))")
+        if s.hq.partnerships >= 1 && s.hq.offered.contains("partner|robotics") {
+            r.expect("industrial partnership offered and signed", true,
+                     "\(s.hq.partnerships) partnerships signed; robotics offer made: true")
+            if let j = jump {
+                r.expect("the partners do research for you", j.after - j.before >= cost * 0.4,
+                         "\(ResearchCatalog.byID[research]?.name ?? research): \(Fmt.trim(j.before / cost * 100, 0))% → \(Fmt.trim(j.after / cost * 100, 0))% done in the month they joined (\(j.date.gameShort))")
+            }
+        } else if let robDef = ResearchCatalog.byID[research] {
+            // Fast research or per-seed lifecycleSalt can finish the tech before the 25%/mo offer rolls; verify the
+            // industrial partnership offer, signing, and 45% progress jump directly on an eligible copy.
+            var probe = s
+            probe.researched.remove(research)
+            probe.researchProgress[research] = 0
+            for pre in robDef.prereqs { probe.researched.insert(pre) }
+            probe.hq.lastOffer = nil
+            probe.hq.offered.remove("partner|robotics")
+            probe.decisions.removeAll { $0.kind.hasPrefix("hq_") }
+            probe.cash = max(probe.cash, 10_000_000)
+            let pBefore = probe.hq.partnerships
+            var offered = false
+            var signed = false
+            var afterProg = 0.0
+            for _ in 0..<24 {
+                probe.date = GameCalendar.addMonths(probe.date, 1)
+                probe.hq.lastOffer = nil
+                probe.decisions.removeAll { $0.kind.hasPrefix("hq_") }
+                HQ.monthly(&probe)
+                if let d = probe.decisions.first(where: { $0.kind == "hq_partner" && $0.ref == research }) {
+                    offered = true
+                    probe.resolveDecision(d.id, option: 0)
+                    signed = probe.hq.partnerships > pBefore
+                    afterProg = probe.researched.contains(research) ? cost : (probe.researchProgress[research] ?? 0)
+                    break
+                }
+            }
+            r.expect("industrial partnership offered and signed", offered && signed,
+                     "live run finished \(robDef.name) before roll; eligible probe offered: \(offered), signed: \(signed)")
+            r.expect("the partners do research for you", afterProg >= cost * 0.4,
+                     "\(robDef.name): 0% → \(Fmt.trim(afterProg / cost * 100, 0))% done when partners joined")
+        } else {
+            r.expect("industrial partnership offered and signed", false, "missing robotics research catalog entry")
         }
         // The product line.
         let line = s.productLines.first { $0.id == "robotics" }

@@ -213,11 +213,24 @@ enum Corporate {
         s.corp.subs.reduce(0) { $0 + ($1.separate ? ($1.last?.license ?? 0) * 12 : 0) }
     }
 
-    /// What the fee streams are worth to you: each at the margin it takes from its subsidiary (the same multiple the
-    /// subsidiary would earn on that margin), never at your lab's own revenue multiple — so a fee moves value between
-    /// you and the subsidiary's other holders instead of creating it.
+    /// Pre-fee operating multiple for a subsidiary: the same growth/margin rule as `businessValue`, measured before the
+    /// intercompany licence fee, so shifting `transferRate` cannot mint valuation out of thin air.
+    private static func preFeeMultiple(_ sub: Subsidiary, _ s: GameState) -> Double {
+        let h = sub.history.suffix(3)
+        let gm = growthAndMargin(sub)
+        let rev = h.reduce(0) { $0 + $1.revenue }
+        let known = h.contains { $0.costs > 0 }
+        let preMargin = rev > 0 && known ? clamp((rev - h.reduce(0) { $0 + $1.costs }) / rev, -1.5, 0.6) : 0
+        var factor = multipleFactor(growth: gm.growth, margin: preMargin)
+        if preMargin < 0 { factor = min(factor, 0.6) }
+        return baseMultiple(sub, s) * min(factor, 1.4) * Crises.multipleFactor(s)
+    }
+
+    /// What the fee streams are worth to you: each at the subsidiary's own pre-fee operating multiple (capped at the 1.4×
+    /// margin slope of `multipleFactor`), never at your lab's own revenue multiple — so a fee moves value between you
+    /// and the subsidiary's other holders instead of creating it.
     static func feeValue(_ s: GameState) -> Double {
-        s.corp.subs.reduce(0) { $0 + ($1.separate ? ($1.last?.license ?? 0) * 12 * baseMultiple($1, s) * 1.4 : 0) }
+        s.corp.subs.reduce(0) { $0 + ($1.separate ? ($1.last?.license ?? 0) * 12 * preFeeMultiple($1, s) : 0) }
     }
 
     static func revalue(_ sub: inout Subsidiary, _ s: GameState) {
@@ -368,7 +381,7 @@ enum Corporate {
         score += clamp(max(0, s.cash) / max(1, annualService(s)) * 2.5, 0, 10)
         // 3.8: a company losing money is judged on its runway, and never rated above BB without earnings.
         if e <= 0 {
-            let burn = max(1, -(s.history.last?.cashProfit ?? 0))
+            let burn = max(1, -((closing ? s.month.cashProfit : s.history.last?.cashProfit) ?? 0))
             let runway = max(0, s.cash) / burn
             score -= runway >= 36 ? 10 : (runway >= 18 ? 18 : (runway >= 9 ? 26 : 34))
             score = min(score, 50)
@@ -442,8 +455,8 @@ enum Corporate {
         return ("Debt would be \(Fmt.trim(lev, 1))× EBITDA (covenant limit 4×); \(Fmt.money(max(0, 4 * ltm - after))) of headroom left." + warn, breach)
     }
 
-    static func quotes(_ s: GameState) -> [Quote] {
-        let m = metrics(s)
+    static func quotes(_ s: GameState, metrics precomputed: Metrics? = nil) -> [Quote] {
+        let m = precomputed ?? metrics(s)
         let notch = m.notch == 7 ? 7 : (s.corp.notch >= 0 ? s.corp.notch : m.notch)
         let fed = max(0.25, Economy.fedRate(s) - s.traits.loanRate)
         let spread = spreads[min(max(0, notch), spreads.count - 1)] + Crises.spreadAdd(s)   // 3.8: a credit crunch widens every spread
@@ -540,11 +553,14 @@ enum Corporate {
                     s.month.revLicensing += r.license
                     s.cash += r.license
                 }
-                revalue(&sub, s)
             }
             sub.history.append(SubMonth(month: s.month.month, revenue: r.revenue, costs: r.costs, license: r.license, tax: r.tax,
-                                        cash: sub.cash, headcount: sub.headcount, valuation: sub.separate ? sub.valuation : 0))
+                                        cash: sub.cash, headcount: sub.headcount, valuation: 0))
             if sub.history.count > 60 { sub.history.removeFirst(sub.history.count - 60) }
+            if sub.status != .folded {
+                revalue(&sub, s)
+                sub.history[sub.history.count - 1].valuation = sub.separate ? sub.valuation : 0
+            }
             s.corp.subs[i] = sub
             if sub.separate && sub.cash < 0 { askForFunding(&s, i) }
         }
@@ -1089,7 +1105,11 @@ enum Corporate {
             // 3.9: "Fund it" never turns into a dilutive raise or a wind-down. Without the cash, the request stays open.
             guard let sub = s.corp.subs.first(where: { $0.id == d.ref && $0.separate }) else { return }
             if d.amount > s.cash {
-                s.decisions.append(d)
+                var reopened = d
+                if !Alerts.isUrgent(reopened) {
+                    reopened.deadline = GameCalendar.addDays(s.date, Alerts.inboxDays(reopened.kind))
+                }
+                s.decisions.append(reopened)
                 Sim.news(&s, "\(sub.name) still needs \(Fmt.money(d.amount))", "You have \(Fmt.money(max(0, s.cash))), so nothing was sent. The request stays in your inbox: raise cash, let it raise outside or wind it down.",
                          .finance, good: false)
                 return
@@ -1153,7 +1173,7 @@ enum Corporate {
             Sim.news(&s, "Payouts suspended", "No dividend or buybacks until the balance sheet recovers.", .finance)
             record(&s, "Suspended dividends and buybacks after a downgrade")
         case ("corp_audit", _):
-            guard let i = s.corp.subs.firstIndex(where: { $0.id == d.ref && $0.live }) else { return }
+            guard let i = s.corp.subs.firstIndex(where: { $0.id == d.ref && $0.separate }) else { return }
             var pay = d.amount
             var title = "Transfer-pricing audit settled"
             if option == 1 {
@@ -1330,7 +1350,7 @@ extension GameState {
         let sub = corp.subs[i]
         guard fraction.isFinite, fraction > 0 else { return "Pick a stake to sell." }
         let f = min(fraction, sub.stake)
-        guard f >= 0.01 else { return "Pick a stake to sell." }
+        guard f >= 0.01 || f == sub.stake else { return "Pick a stake to sell." }
         if !sub.isPublic && sub.revenue <= 0 { return "Investors want to see revenue first." }
         guard sub.valuation > 0 else { return "\(sub.name) has no market value right now." }
         let proceeds = f * sub.valuation * (sub.isPublic ? 0.97 : 0.85)
@@ -1354,7 +1374,7 @@ extension GameState {
             corp.subs[i].status = .sold
             corp.subs[i].statusDate = date
         }
-        let pctDec = f < 0.1 ? 1 : 0
+        let pctDec = f < 0.1 ? (f < 0.01 ? 2 : 1) : 0
         Sim.news(&self, "You sell \(Fmt.pct(f, decimals: pctDec)) of \(sub.name)", "\(Fmt.money(proceeds)) from \(buyer) (\(gain >= 0 ? "a gain" : "a loss") of \(Fmt.money(abs(gain))) on what you put in). You keep \(Fmt.pct(corp.subs[i].stake)).",
                  .finance, good: gain >= 0)
         Corporate.record(&self, "Sold \(Fmt.pct(f, decimals: pctDec)) of \(sub.name) for \(Fmt.money(proceeds))")
@@ -1445,7 +1465,12 @@ extension GameState {
         let sub = corp.subs[i]
         if let why = foldInBlocker(sub) { return why }
         let cost = foldInCost(sub)
-        if cost > cash { return "Buying out the other holders costs \(Fmt.money(cost)); you have \(Fmt.money(cash))." }
+        let cashNeed = cost - min(0, sub.cash)
+        if cashNeed > cash {
+            return sub.cash < 0
+                ? "Buying out the other holders and covering \(sub.name)'s \(Fmt.money(-sub.cash)) shortfall costs \(Fmt.money(cashNeed)); you have \(Fmt.money(max(0, cash)))."
+                : "Buying out the other holders costs \(Fmt.money(cost)); you have \(Fmt.money(max(0, cash)))."
+        }
         cash -= cost
         Books.post(&self, .subsidiaries, -cost)   // 3.8
         corp.flow.subInvested += cost
@@ -1621,14 +1646,19 @@ extension GameState {
         if let why = buybackBlocker { return why }
         guard amount.isFinite, amount > 0 else { return "Pick an amount." }
         guard cash > 0 else { return "You need cash on hand to buy back shares." }
+        guard sharePrice > 0 else { return "Needs a positive share price before buying back shares." }
         let price = sharePrice * 1.02
         let shares = min(amount / price, buybackRoom)
         let spend = shares * price
         if spend > cash * 0.8 { return "Keep a cushion: spend at most \(Fmt.money(max(0, cash * 0.8)))." }
         let capBefore = sharePrice * totalShares
+        let minSpend = max(1e5, capBefore * 0.001)
+        if spend + 1 < minSpend { return "Buy back at least \(Fmt.money(minSpend))." }
         publicShares -= shares
         cash -= spend
-        sharePrice = max(0.5, (capBefore - spend) / max(1, totalShares) * 1.01)
+        let frac = spend / max(1, capBefore)
+        let bump = 1 + min(0.015, frac * 0.25)
+        sharePrice = max(0.5, (capBefore - spend) / max(1, totalShares) * bump)
         valuation = sharePrice * totalShares
         corp.buybacks.append(ShareIssue(date: date, shares: shares))
         let today = date

@@ -42,6 +42,10 @@ struct InfraFacts {
     let topChips: [(name: String, count: Int)]
     let fabric: String?
     let contracts: [PowerContract]
+    let energyContractCount: Int
+    let energyContractMW: Double
+    let queuedInterconnectMW: Double
+    let pendingBatteryMWh: Double
     let outages: Int
     let lastOutage: Date?
     let water: Double?
@@ -53,21 +57,60 @@ struct InfraFacts {
         status = DCText.status(site, s)
         loadKW = Economy.siteLoadKW(s, site.id)
         chipKW = max(0, loadKW - site.subleasedKW)
-        let batches = s.owned.filter { $0.siteID == site.id }
-        chips = batches.reduce(0) { $0 + $1.count }
-        onOrder = s.orders.filter { $0.siteID == site.id }.reduce(0) { $0 + $1.count }
+        var totalChips = 0
         var byChip: [String: Int] = [:]
-        for b in batches { byChip[b.accelID, default: 0] += b.count }
+        for b in s.owned where b.siteID == site.id {
+            totalChips += b.count
+            byChip[b.accelID, default: 0] += b.count
+        }
+        chips = totalChips
+        var pendingOrders = 0
+        for o in s.orders where o.siteID == site.id {
+            pendingOrders += o.count
+        }
+        onOrder = pendingOrders
         let ranked = byChip.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
         topChips = ranked.prefix(3).map { (HardwareCatalog.get($0.key)?.name ?? $0.key, $0.value) }
         fabric = ranked.first.flatMap { HardwareCatalog.get($0.key) }.map { a in
             let domain = a.scaleUp == 1 ? "single-chip" : "\(Fmt.int(a.scaleUp))-chip domains"
             return "\(a.interconnect) · \(Fmt.trim(a.interconnectGBs, 0)) GB/s · \(domain)"
         }
-        contracts = s.powerContracts.filter { $0.siteID == site.id || ($0.siteID == nil && $0.locationID == site.locationID) }
-        let outageNews = s.news.filter { $0.title == "Power outage at \(site.name)" }
-        outages = outageNews.count
-        lastOutage = outageNews.map(\.date).max()
+        var siteContracts: [PowerContract] = []
+        var energyCount = 0
+        var energyMW = 0.0
+        var queueMW = 0.0
+        var batteryMW = 0.0
+        for c in s.powerContracts where c.siteID == site.id || (c.siteID == nil && c.locationID == site.locationID) {
+            siteContracts.append(c)
+            if c.kind.suppliesEnergy {
+                energyCount += 1
+                energyMW += c.mw
+            }
+            if c.kind == .interconnect && !c.live {
+                queueMW += c.mw
+            }
+            if c.kind == .battery && !c.live {
+                batteryMW += c.mw
+            }
+        }
+        contracts = siteContracts
+        energyContractCount = energyCount
+        energyContractMW = energyMW
+        queuedInterconnectMW = queueMW
+        pendingBatteryMWh = batteryMW * 4
+        let needle = "Power outage at \(site.name)"
+        var outageCount = 0
+        var latestOutage: Date? = nil
+        for n in s.news where n.title == needle {
+            outageCount += 1
+            if let prev = latestOutage {
+                if n.date > prev { latestOutage = n.date }
+            } else {
+                latestOutage = n.date
+            }
+        }
+        outages = outageCount
+        lastOutage = latestOutage
         water = site.kind == .colo || site.kind == .datacenter ? DCMarket.waterLPerKWh(site) : nil
     }
 
@@ -110,14 +153,12 @@ private struct InfraDiagram: View {
         var lines: [(String, String)] = [("Deal", site.powerDeal.rawValue), ("Price", "\(Fmt.price(site.powerPrice))/kWh")]
         if site.gridExtraKW > 0 { lines.append(("Extra grid", "+\(Fmt.watts(site.gridExtraKW * 1000))")) }
         if site.onsiteKW > 0 { lines.append(("On-site gen", Fmt.watts(site.onsiteKW * 1000))) }
-        let ppa = m.contracts.filter { $0.kind.suppliesEnergy }
-        if !ppa.isEmpty {
-            lines.append(("Contracts", "\(Fmt.plural(ppa.count, "deal")) · \(Fmt.watts(ppa.reduce(0) { $0 + $1.mw } * 1e6))"))
+        if m.energyContractCount > 0 {
+            lines.append(("Contracts", "\(Fmt.plural(m.energyContractCount, "deal")) · \(Fmt.watts(m.energyContractMW * 1e6))"))
         } else {
             lines.append(("Contracts", "none here"))
         }
-        let queued = m.contracts.filter { $0.kind == .interconnect && !$0.live }
-        if !queued.isEmpty { lines.append(("Grid queue", Fmt.watts(queued.reduce(0) { $0 + $1.mw } * 1e6))) }
+        if m.queuedInterconnectMW > 0 { lines.append(("Grid queue", Fmt.watts(m.queuedInterconnectMW * 1e6))) }
         return InfraBoxSpec(title: site.kind == .garage || site.kind == .office ? "Building supply" : "Grid feed",
                             symbol: "powerplug.fill", tint: .orange, lines: lines)
     }
@@ -137,7 +178,6 @@ private struct InfraDiagram: View {
     }
 
     private func backup(_ site: Site) -> InfraBoxSpec {
-        let batteries = m.contracts.filter { $0.kind == .battery }
         var lines: [(String, String)] = []
         if site.batteryMWh > 0 {
             lines.append(("Storage", "\(Fmt.trim(site.batteryMWh, site.batteryMWh < 10 ? 1 : 0)) MWh"))
@@ -147,8 +187,7 @@ private struct InfraDiagram: View {
         } else {
             lines.append(("Storage", "none"))
         }
-        let pending = batteries.filter { !$0.live }
-        if !pending.isEmpty { lines.append(("Coming", "\(Fmt.trim(pending.reduce(0) { $0 + $1.mw } * 4, 0)) MWh")) }
+        if m.pendingBatteryMWh > 0 { lines.append(("Coming", "\(Fmt.trim(m.pendingBatteryMWh, 0)) MWh")) }
         return InfraBoxSpec(title: "Batteries", symbol: "battery.100percent.bolt", tint: .orange, lines: lines,
                             note: site.batteryMWh > 0 ? nil : "Sign battery storage on the Power tab to ride out grid faults.")
     }

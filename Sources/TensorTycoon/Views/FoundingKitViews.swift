@@ -276,7 +276,7 @@ struct RLLabCard: View {
                         Text("Build domain sandboxes (up to RL lab level \(min(level, RLGyms.maxLevel)))").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 10, alignment: .top)], spacing: 10) {
+                EqualColumns(minWidth: 270, spacing: 10, maxColumns: 6) {
                     ForEach(RLGymKind.allCases) { kind in
                         let lvl = s.rlGyms.level(kind)
                         let blocker = RLGyms.upgradeBlocker(kind, s)

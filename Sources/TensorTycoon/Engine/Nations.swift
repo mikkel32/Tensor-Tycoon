@@ -286,7 +286,7 @@ enum Nations {
         n.economies = Region.allCases.map { _ in NationEconomy() }
         s.nations = n
         let now = s.date.ym.year
-        for year in max(2017, now - 6)...now {
+        for year in min(max(2017, now - 6), now)...now {
             let d = GameCalendar.date(year, 1, 1)
             updateEconomies(&s, at: d, live: false)
             applyEvents(&s, upTo: d, live: false)   // 3.4 overhaul: dated policy events that had already happened
@@ -1095,7 +1095,7 @@ extension Nations {
                 pushes.append(Push(lever: l, delta: d, why: why))
             }
             if c.id == s.hqCountry, let mine = s.models.filter({ $0.released && ($0.releaseDate ?? $0.created) <= date }).map(\.c).max(), mine >= Macro.frontier(date.decimalYear) - 0.3 {
-                push(.subsidy, 5 * k, "\(s.companyName) is a national champion")
+                // Regional `target(...)` already accounts for the national-champion subsidy boost.
                 push(.sovereign, 3 * k, "\(s.companyName) is a national champion")
             }
             if recessionDepth(s, c.region, at: date) > 0 { push(.subsidy, -3, "national budgets squeezed by the recession") }

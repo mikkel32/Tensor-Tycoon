@@ -73,20 +73,24 @@ struct FamiliesView: View {
                 FamilyCard(family: f, state: s, sheet: $sheet)
             }
             if !loose.isEmpty {
+                let activeFounder = loose.first(where: { $0.id == founder })?.id ?? loose.first?.id
                 Card {
                     CardHeader("Start a family", symbol: "plus.square.on.square", subtitle: "Any model you own can be a flagship. Distilling from it starts the family automatically.")
                     HStack {
-                        Picker("Flagship", selection: Binding(get: { founder ?? loose.first?.id }, set: { founder = $0 })) {
+                        Picker("Flagship", selection: Binding(get: { activeFounder }, set: { founder = $0 })) {
                             ForEach(loose) { m in Text("\(m.name) · index \(Fmt.score(m.index))").tag(Optional(m.id)) }
                         }
                         .frame(maxWidth: 360)
                         Button("Start family") {
-                            guard let id = founder ?? loose.first?.id else { return }
+                            guard let id = activeFounder else { return }
                             store.act("Family started") { $0.startFamily(id) }
                         }
-                        Button("Distil a tier…") { if let id = founder ?? loose.first?.id { sheet = .distill(id) } }
-                        Button("Post-train…") { if let id = founder ?? loose.first?.id { sheet = .postTrain(id) } }
+                        Button("Distil a tier…") { if let id = activeFounder { sheet = .distill(id) } }
+                        Button("Post-train…") { if let id = activeFounder { sheet = .postTrain(id) } }
                     }
+                }
+                .onChange(of: loose.map(\.id)) { _, ids in
+                    if let f = founder, !ids.contains(f) { founder = ids.first }
                 }
             }
         }
@@ -175,9 +179,9 @@ struct FamilyCard: View {
         let f = family
         let rows = Families.members(f, s)
         let shares = Families.trafficShares(f, s)
-        let cannibal = Families.cannibalisation(s, f)
         let flagship = Families.flagship(f, s)
         let lift = flagship.map { Families.generationLift(s, $0) } ?? 1   // 3.8
+        let apiLiveCount = rows.map(\.model).filter { $0.released && $0.api && ($0.capacityTokensDay > 0 || Families.servesToday(s, $0)) }.count
         let routedAPI = store.derived.bonuses.has(.modelRouting) && rows.map(\.model).filter({ $0.released && $0.api }).count >= 2
         Card {
             CardHeader(title: f.name, symbol: "square.stack.3d.down.right.fill",
@@ -254,7 +258,14 @@ struct FamilyCard: View {
             routingRow(f, s, rows: rows)
             freeTierRow(f, s, rows: rows)
             contractsRow(f, s, rows: rows)
-            if !cannibal.isEmpty { cannibalisation(cannibal, rows: rows) }
+            if apiLiveCount >= 2 {
+                CalmDisclosure("API cannibalisation",
+                               symbol: "arrow.triangle.swap",
+                               summary: "Expand to simulate today's API market without each tier.",
+                               initiallyExpanded: false) {
+                    CannibalisationPanel(family: f, state: s, rows: rows, apiLiveCount: apiLiveCount)
+                }
+            }
         }
     }
 
@@ -296,12 +307,16 @@ struct FamilyCard: View {
     private func freeTierRow(_ f: ModelFamily, _ s: GameState, rows: [(member: FamilyMember, model: AIModel)]) -> some View {
         if let chat = s.chatModelID, f.has(chat) {
             let options = rows.map(\.model).filter { $0.released && $0.design.instruct && $0.id != chat }
+            let staleFree = f.freeTierID.flatMap { fid in (fid != chat && !options.contains(where: { $0.id == fid })) ? fid : nil }
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("Chat free tier").font(.callout.weight(.semibold))
-                    Picker("Served by", selection: Binding(get: { f.freeTierID }, set: { id in store.act(id == nil ? "Free users back on the chat model" : "Free tier rerouted") { $0.setFreeTier(f.id, id) } })) {
+                    Picker("Served by", selection: Binding(get: { f.freeTierID == chat ? nil : f.freeTierID }, set: { id in store.act(id == nil ? "Free users back on the chat model" : "Free tier rerouted") { $0.setFreeTier(f.id, id) } })) {
                         Text("The chat model (\(Families.model(chat, s)?.name ?? "—"))").tag(UUID?.none)
                         ForEach(options) { m in Text(m.name).tag(Optional(m.id)) }
+                        if let staleFree {
+                            Text("\(Families.model(staleFree, s)?.name ?? "Unavailable model") (unavailable)").tag(Optional(staleFree))
+                        }
                     }
                     .frame(maxWidth: 420)
                 }
@@ -329,24 +344,52 @@ struct FamilyCard: View {
         }
     }
 
-    private func cannibalisation(_ c: [UUID: Families.Cannibal], rows: [(member: FamilyMember, model: AIModel)]) -> some View {
+}
+
+/// On-demand cached cannibalisation breakdown so `FamilyCard.body` never reruns `Market.snapshot` unconditionally.
+private struct CannibalisationPanel: View {
+    let family: ModelFamily
+    let state: GameState
+    let rows: [(member: FamilyMember, model: AIModel)]
+    let apiLiveCount: Int
+    @State private var cacheKey = ""
+    @State private var cached: [UUID: Families.Cannibal] = [:]
+
+    private var currentKey: String {
+        let day = Int(state.date.timeIntervalSince1970 / 86_400)
+        return "\(day)|\(rows.count)|\(apiLiveCount)|\(family.id.uuidString)"
+    }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Cannibalisation (API)").font(.callout.weight(.semibold))
-            ForEach(rows.map(\.model).filter { c[$0.id] != nil }) { m in
-                if let x = c[m.id] {
-                    let share = x.tokens > 0 ? x.fromSiblings / x.tokens : 0
-                    HStack(spacing: 8) {
-                        Text(m.name).font(.caption.weight(.semibold)).frame(width: 150, alignment: .leading)
-                        Text("sells \(Fmt.count(x.tokens)) tokens/day (\(Fmt.money(x.revenue))/day): \(Fmt.pct(share, decimals: 0)) of it would otherwise have gone to its siblings, who'd earn \(Fmt.money(x.revenueFromSiblings))/day more without it. \(Fmt.count(x.newTokens)) tokens/day are new to the family.")
-                            .font(.caption)
-                            .foregroundStyle(share > 0.5 ? Color.orange : Color.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+            if cached.isEmpty {
+                Text("Calculating today's API cannibalisation…").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(rows.map(\.model).filter { cached[$0.id] != nil }) { m in
+                    if let x = cached[m.id] {
+                        let share = x.tokens > 0 ? x.fromSiblings / x.tokens : 0
+                        HStack(spacing: 8) {
+                            Text(m.name).font(.caption.weight(.semibold)).frame(width: 150, alignment: .leading)
+                            Text("sells \(Fmt.count(x.tokens)) tokens/day (\(Fmt.money(x.revenue))/day): \(Fmt.pct(share, decimals: 0)) of it would otherwise have gone to its siblings, who'd earn \(Fmt.money(x.revenueFromSiblings))/day more without it. \(Fmt.count(x.newTokens)) tokens/day are new to the family.")
+                                .font(.caption)
+                                .foregroundStyle(share > 0.5 ? Color.orange : Color.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
+                Text("Measured by re-running today's API market without each tier. Cheap tiers win price-sensitive buyers from rivals but also from your own flagship.")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
-            Text("Measured by re-running today's API market without each tier. Cheap tiers win price-sensitive buyers from rivals but also from your own flagship.")
-                .font(.caption2).foregroundStyle(.secondary)
         }
+        .onAppear { refresh() }
+        .onChange(of: currentKey) { _, _ in refresh() }
+    }
+
+    private func refresh() {
+        let key = currentKey
+        guard key != cacheKey else { return }
+        cacheKey = key
+        cached = Families.cannibalisation(state, family)
     }
 }
 
@@ -432,12 +475,20 @@ struct DistillSheet: View {
 
     var body: some View {
         let s = store.game
-        VStack(alignment: .leading, spacing: 14) {
-            if let t = s.models.first(where: { $0.id == teacherID }) {
-                content(t, s)
-            } else {
-                Text("That model no longer exists.")
+        let teacher = s.models.first(where: { $0.id == teacherID })
+        let plan = teacher.map { Families.distillPlan(s, teacher: $0, tier: tier, data: data, accelID: accelID, chips: chips) }
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let t = teacher, let p = plan {
+                        content(t, s, plan: p)
+                    } else {
+                        Text("That model no longer exists.")
+                    }
+                }
+                .padding(22)
             }
+            Divider()
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -447,27 +498,24 @@ struct DistillSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(plan(s)?.blocker != nil)
+                .disabled(plan?.blocker != nil)
             }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 14)
         }
-        .padding(22)
         .frame(width: 820)
+        .frame(minHeight: 420, idealHeight: 680, maxHeight: 760)
+        .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
-            if let t = s.models.first(where: { $0.id == teacherID }), let c = Families.defaultCompute(s, for: t) {
+            if let t = teacher, let c = Families.defaultCompute(s, for: t) {
                 accelID = c.accelID
                 chips = c.chips
             }
         }
     }
 
-    private func plan(_ s: GameState) -> Families.DistillPlan? {
-        guard let t = s.models.first(where: { $0.id == teacherID }) else { return nil }
-        return Families.distillPlan(s, teacher: t, tier: tier, data: data, accelID: accelID, chips: chips)
-    }
-
     @ViewBuilder
-    private func content(_ t: AIModel, _ s: GameState) -> some View {
-        let p = Families.distillPlan(s, teacher: t, tier: tier, data: data, accelID: accelID, chips: chips)
+    private func content(_ t: AIModel, _ s: GameState, plan p: Families.DistillPlan) -> some View {
         let fam = Families.family(of: t.id, s)?.name ?? Families.suggestedName(t)
         let student = Families.student(s, teacher: t, plan: p, name: Families.tierName(s, family: fam, tier: tier), accelID: accelID, chips: chips)
         // 3.8: the teacher as it is scored today; the student on the teacher's know-how (not research done since).
@@ -559,12 +607,20 @@ struct PostTrainSheet: View {
 
     var body: some View {
         let s = store.game
-        VStack(alignment: .leading, spacing: 14) {
-            if let m = s.models.first(where: { $0.id == modelID }) {
-                content(m, s)
-            } else {
-                Text("That model no longer exists.")
+        let model = s.models.first(where: { $0.id == modelID })
+        let plan = model.map { Families.passPlan(s, model: $0, pass: pass, accelID: accelID, chips: chips) }
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let m = model, let p = plan {
+                        content(m, s, plan: p)
+                    } else {
+                        Text("That model no longer exists.")
+                    }
+                }
+                .padding(22)
             }
+            Divider()
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -574,13 +630,16 @@ struct PostTrainSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(s.models.first(where: { $0.id == modelID }).map { Families.passPlan(s, model: $0, pass: pass, accelID: accelID, chips: chips).blocker != nil } ?? true)
+                .disabled(plan?.blocker != nil)
             }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 14)
         }
-        .padding(22)
         .frame(width: 820)
+        .frame(minHeight: 420, idealHeight: 680, maxHeight: 760)
+        .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
-            if let m = s.models.first(where: { $0.id == modelID }) {
+            if let m = model {
                 if let c = Families.defaultCompute(s, for: m) {
                     accelID = c.accelID
                     chips = c.chips
@@ -591,8 +650,7 @@ struct PostTrainSheet: View {
     }
 
     @ViewBuilder
-    private func content(_ m: AIModel, _ s: GameState) -> some View {
-        let p = Families.passPlan(s, model: m, pass: pass, accelID: accelID, chips: chips)
+    private func content(_ m: AIModel, _ s: GameState, plan p: Families.PassPlan) -> some View {
         let set = store.derived.indexSet
         let before = s.domainScores[m.id.uuidString] ?? Capabilities.playerScores(m, research: Capabilities.knowHow(m, s))
         let after = Capabilities.playerScores(p.after, research: p.after.knowHow)
@@ -603,7 +661,7 @@ struct PostTrainSheet: View {
         Text(Self.title(pass, m)).font(.title2.weight(.bold))
         Text(Self.explainer(pass, m)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         Text(Self.knowHowNote(pass)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+        EqualColumns(minWidth: 320, spacing: 8, maxColumns: 2) {
             ForEach(PostTrainPass.allCases) { x in
                 let blocked = Families.passBlocker(s, m, x)
                 let done = m.passes.filter { $0 == x.rawValue }.count
@@ -660,18 +718,32 @@ struct PostTrainSheet: View {
         }
         if let b = p.blocker { Label(b, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.orange) }
         if Families.canMerge(m) {
+            let mergeBlocker: String? = {
+                if m.retired { return "\(m.name) is retired." }
+                if m.preview { return "Preview checkpoints can't be merged: finish the run first." }
+                if s.families.jobs.contains(where: { $0.modelID == m.id && ($0.kind == .postTrain || $0.kind == .merge) }) {
+                    return "\(m.name) is already being post-trained."
+                }
+                let runs = Families.perDay(s, accelID: accelID, chips: max(1, chips), bonuses: store.derived.bonuses) > 0
+                return Families.chipBlocker(s, accelID: accelID, chips: chips, days: runs ? 1 : .infinity)
+            }()
             Divider()
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Merge into a point release").font(.headline)
                     Text("\(Fmt.plural(m.passesSinceMerge, "pass", "passes")) since the last release. Weight-merging their checkpoints wins back half of the trade-offs and ships \(Families.versionLabel(m.version % 10 < 5 ? m.version / 10 * 10 + 5 : (m.version / 10 + 1) * 10)).")
                         .font(.caption).foregroundStyle(.secondary)
+                    if let mergeBlocker {
+                        Text(mergeBlocker).font(.caption).foregroundStyle(.orange)
+                    }
                 }
                 Spacer()
                 Button("Merge (\(Fmt.flops(Families.mergeFlops(m))) FLOPs)") {
                     let (a, n) = (accelID, chips)
                     if store.act("Merge started", { $0.startMerge(modelID, accelID: a, chips: n) }) { dismiss() }
                 }
+                .disabled(mergeBlocker != nil)
+                .help(mergeBlocker ?? "Weight-merge pass checkpoints into a point release.")
             }
         }
     }

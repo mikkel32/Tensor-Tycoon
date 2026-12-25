@@ -248,36 +248,37 @@ enum Conferences {
     }
 
     static func reviews(_ s: inout GameState, _ v: VenueDef, _ year: Int) {
-        guard let i = s.fun.papers.firstIndex(where: { $0.venue == v.id && $0.year == year && $0.outcome == .submitted }) else { return }
-        let p = s.fun.papers[i]
-        let key = "\(v.id)|\(year)|\(p.source)"
-        if Fun.roll(s, "accept|\(key)") >= acceptOdds(p.quality) {
-            s.fun.papers[i].outcome = .rejected
-            Fun.lift(&s, morale: -2, researchersOnly: true)
-            Sim.news(&s, "\(v.short) rejects \"\(p.title)\"", "Reviewer 2 was unconvinced. The team grumbles, fixes the experiments and aims for the next deadline.", .research, good: false)
-            if Fun.roll(s, "rejectpost|\(key)") < 0.5 {
-                Fun.post(&s, "fun.rejected", labs: ["player"], vars: ["venue": v.short], key: "rej|\(key)", importance: 0.2, count: 1)
+        for i in s.fun.papers.indices where s.fun.papers[i].venue == v.id && s.fun.papers[i].year == year && s.fun.papers[i].outcome == .submitted {
+            let p = s.fun.papers[i]
+            let key = "\(v.id)|\(year)|\(p.source)"
+            if Fun.roll(s, "accept|\(key)") >= acceptOdds(p.quality) {
+                s.fun.papers[i].outcome = .rejected
+                Fun.lift(&s, morale: -2, researchersOnly: true)
+                Sim.news(&s, "\(v.short) rejects \"\(p.title)\"", "Reviewer 2 was unconvinced. The team grumbles, fixes the experiments and aims for the next deadline.", .research, good: false)
+                if Fun.roll(s, "rejectpost|\(key)") < 0.5 {
+                    Fun.post(&s, "fun.rejected", labs: ["player"], vars: ["venue": v.short], key: "rej|\(key)", importance: 0.2, count: 1)
+                }
+                continue
             }
-            return
-        }
-        let oral = p.quality + 0.12 * (Fun.roll(s, "oral|\(key)") - 0.5) > 0.8
-        s.fun.papers[i].outcome = oral ? .oral : .poster
-        Achievements.unlock(&s, "paper_accepted")
-        Hype.circuit(&s, prestige: oral ? 4 : 1.5, hype: oral ? 2 : 1, "\(v.short) accepted \"\(p.title)\"")   // 3.9: hype and prestige
-        var creditNote = ""
-        if Progression.isSmallLab(s) && s.boutiqueCreditsClaimed < 8 {
-            let amt: Double = oral ? 300_000 : 150_000
-            People.awardStartupCredits(&s, amount: amt, reason: "\(v.short) accepted-paper grant.")
-            s.boutiqueCreditsClaimed += 1
-            let rpBurst = max(10, s.rpToday * (oral ? 6 : 3))
-            if let head = s.researchQueue.first {
-                s.researchProgress[head, default: 0] += rpBurst
+            let oral = p.quality + 0.12 * (Fun.roll(s, "oral|\(key)") - 0.5) > 0.8
+            s.fun.papers[i].outcome = oral ? .oral : .poster
+            Achievements.unlock(&s, "paper_accepted")
+            Hype.circuit(&s, prestige: oral ? 4 : 1.5, hype: oral ? 2 : 1, "\(v.short) accepted \"\(p.title)\"")   // 3.9: hype and prestige
+            var creditNote = ""
+            if Progression.isSmallLab(s) && s.boutiqueCreditsClaimed < 8 {
+                let amt: Double = oral ? 300_000 : 150_000
+                People.awardStartupCredits(&s, amount: amt, reason: "\(v.short) accepted-paper grant.")
+                s.boutiqueCreditsClaimed += 1
+                let rpBurst = max(10, s.rpToday * (oral ? 6 : 3))
+                if let head = s.researchQueue.first {
+                    s.researchProgress[head, default: 0] += rpBurst
+                }
+                creditNote = " Small-lab bonus: +\(Fmt.money(amt)) cloud credits & +\(Int(rpBurst.rounded())) RP."
             }
-            creditNote = " Small-lab bonus: +\(Fmt.money(amt)) cloud credits & +\(Int(rpBurst.rounded())) RP."
+            Sim.news(&s, "\(v.short) accepts \"\(p.title)\"\(oral ? " as an oral" : "")",
+                     (oral ? "One of the few papers presented to the whole conference. Your researcher gets twenty minutes on the main stage." : "A poster slot. Expect a crowd and a lot of photos of your figures.") + creditNote,
+                     .research, good: true)
         }
-        Sim.news(&s, "\(v.short) accepts \"\(p.title)\"\(oral ? " as an oral" : "")",
-                 (oral ? "One of the few papers presented to the whole conference. Your researcher gets twenty minutes on the main stage." : "A poster slot. Expect a crowd and a lot of photos of your figures.") + creditNote,
-                 .research, good: true)
     }
 
     /// The conference itself: talks, awards and the keynote.
@@ -291,18 +292,21 @@ enum Conferences {
             let n = Int((Double(10 - rank) * 0.8 + 6 * Fun.roll(s, "papers|\(key)|\(c.id)")).rounded())
             if n > 0 { edition.accepted[c.id] = n }
         }
-        // Your paper.
-        var mine: PaperRecord? = nil
-        if let i = s.fun.papers.firstIndex(where: { $0.venue == v.id && $0.year == year && ($0.outcome == .poster || $0.outcome == .oral) }) {
+        // Your papers.
+        var minePapers: [PaperRecord] = []
+        var bestAwarded = false
+        for i in s.fun.papers.indices where s.fun.papers[i].venue == v.id && s.fun.papers[i].year == year && (s.fun.papers[i].outcome == .poster || s.fun.papers[i].outcome == .oral) {
             let p = s.fun.papers[i]
-            edition.accepted["player"] = 1
-            let rivalBest = 0.74 + 0.2 * Fun.roll(s, "best|\(key)")
-            if p.outcome == .oral && p.quality + 0.1 * (Fun.roll(s, "bestme|\(key)") - 0.5) > rivalBest {
+            let seedSuffix = minePapers.isEmpty ? "" : "|\(p.source)"
+            let rivalBest = 0.74 + 0.2 * Fun.roll(s, "best|\(key)\(seedSuffix)")
+            if !bestAwarded && p.outcome == .oral && p.quality + 0.1 * (Fun.roll(s, "bestme|\(key)\(seedSuffix)") - 0.5) > rivalBest {
                 s.fun.papers[i].outcome = .best
+                bestAwarded = true
             }
-            mine = s.fun.papers[i]
+            minePapers.append(s.fun.papers[i])
         }
-        if let p = mine {
+        if !minePapers.isEmpty { edition.accepted["player"] = minePapers.count }
+        for p in minePapers {
             switch p.outcome {
             case .best:
                 Fun.brand(&s, 3)
@@ -335,7 +339,8 @@ enum Conferences {
             let topic = FunCatalog.rivalTopics[Int(Fun.roll(s, "topic|\(key)") * Double(FunCatalog.rivalTopics.count)) % FunCatalog.rivalTopics.count]
             edition.bestLab = lab
             edition.bestTitle = title(s, topic: topic, key: "rival|\(key)")
-            Sim.news(&s, "\(v.short) \(year): best paper to \(Fun.labName(s, lab))", "\"\(edition.bestTitle)\". \(edition.accepted.values.reduce(0, +)) papers from the big labs this year; \(mine == nil ? "none from you" : "one from you").",
+            let mineLabel = minePapers.isEmpty ? "none from you" : (minePapers.count == 1 ? "one from you" : "\(minePapers.count) from you")
+            Sim.news(&s, "\(v.short) \(year): best paper to \(Fun.labName(s, lab))", "\"\(edition.bestTitle)\". \(edition.accepted.values.reduce(0, +)) papers from the big labs this year; \(mineLabel).",
                      .competitor, image: v.image)
             if Voices.cooled(&s, "fun.best.lab", days: 100) {
                 var vars = Voices.labVars(s, lab)
@@ -599,6 +604,8 @@ enum Hackathons {
         if let last = s.fun.hackathons.first, GameCalendar.daysBetween(last.started, s.date) < cooldown {
             return "The team needs a break: next one from \(GameCalendar.addDays(last.started, cooldown).gameShort)."
         }
+        let cash = cashCost(s)
+        if cash > s.cash { return "Needs \(Fmt.money(cash)) for pizza and prizes (you have \(Fmt.money(max(0, s.cash))))." }
         return nil
     }
 
@@ -609,7 +616,15 @@ enum Hackathons {
     static func start(_ s: inout GameState, _ theme: HackTheme) -> String? {
         if let b = blocker(s) { return b }
         let rp = cost(s)
-        if let head = s.researchQueue.first { s.researchProgress[head] = max(0, (s.researchProgress[head] ?? 0) - rp) }
+        if let head = s.researchQueue.first {
+            let cur = s.researchProgress[head] ?? 0
+            let fromHead = min(cur, rp)
+            s.researchProgress[head] = cur - fromHead
+            let rest = rp - fromHead
+            if rest > 0 { s.researchBanked = max(0, s.researchBanked - rest) }
+        } else {
+            s.researchBanked = max(0, s.researchBanked - rp)
+        }
         let cash = cashCost(s)
         s.cash -= cash
         s.month.costOther += cash

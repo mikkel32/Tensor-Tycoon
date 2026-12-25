@@ -146,7 +146,7 @@ struct IndieTrackBannerCard: View {
                 HelpButton(term: .indieEfficiencyTrack)
                 Pill(text: "Small-lab bracket active", color: .teal, symbol: "bolt.shield.fill")
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 12)], alignment: .leading, spacing: 8) {
+            EqualColumns(minWidth: 210, spacing: 12, maxColumns: 3) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Next Indie contest").font(.caption2).foregroundStyle(.secondary)
                     if let indie {
@@ -349,10 +349,10 @@ struct ContestsCard: View {
                     HStack(spacing: 8) {
                         Text(c.name).font(.caption).frame(width: 170, alignment: .leading).lineLimit(1)
                         Meter(value: bar > 0 ? me / bar : 0, tint: me >= bar ? Color.orange : Color.accentColor, height: 6)
-                        Text("\(Fmt.int(Int(me))) / \(Fmt.int(Int(bar)))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(width: 72, alignment: .trailing)
+                        Text("\(Fmt.int(safeChipInt(me))) / \(Fmt.int(safeChipInt(bar)))").font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(width: 72, alignment: .trailing)
                     }
                     .help("\(c.task) Grand prize (\(Fmt.money(c.grandPrize))): \(Cast.lowerFirst(c.grandGoal)).\(indieSuffix)")
-                    .accessibilityLabel("\(c.name): \(Int(me)) of \(Int(bar)) toward grand prize")
+                    .accessibilityLabel("\(c.name): \(safeChipInt(me)) of \(safeChipInt(bar)) toward grand prize")
                 }
             }
         }
@@ -373,7 +373,7 @@ struct ConferenceHistoryCard: View {
                                message: "The next conference is \(Conferences.upcoming(state, count: 1).first.map { "\($0.0.short), \($0.1.gameShort)" } ?? "coming up soon").",
                                compact: true)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 10)], spacing: 10) {
+            EqualColumns(minWidth: 300, spacing: 10) {
                 ForEach(Array(state.fun.editions.prefix(10))) { e in
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
@@ -467,7 +467,7 @@ struct RecordsCard: View {
                     HStack {
                         Label(d.title, systemImage: d.symbol).font(.callout)
                         Spacer()
-                        Text("\(Int(r.value)) · \(r.detail) · \(r.company)").font(.caption).foregroundStyle(.secondary)
+                        Text("\(safeChipInt(r.value)) · \(r.detail) · \(r.company)").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -564,6 +564,7 @@ struct ScenarioPickerSheet: View {
                     }
                 }
                 .frame(width: 330)
+                .background(Color(nsColor: .windowBackgroundColor))
                 VStack(alignment: .leading, spacing: 10) {
                     Photo(key: d.image, thumb: false, size: .banner, illustrative: true).frame(height: 130).clipShape(.rect(cornerRadius: 12))
                     Text(d.title).font(.title2.weight(.bold))
@@ -573,7 +574,7 @@ struct ScenarioPickerSheet: View {
                     Text("Starts \(Era.all.first { $0.id == d.era }?.subtitle ?? d.era) · \(d.doctrine.title) · \(d.background.title) · deadline \(d.deadline.gameShort)")
                         .font(.caption).foregroundStyle(.secondary)
                     if let best = hall.scenarios[d.id] {
-                        Label("Your best: \(Int(best.value)) (\(best.detail), \(best.company))", systemImage: "crown.fill").font(.caption).foregroundStyle(.orange)
+                        Label("Your best: \(safeChipInt(best.value)) (\(best.detail), \(best.company))", systemImage: "crown.fill").font(.caption).foregroundStyle(.orange)
                     }
                     HStack {
                         TextField("Company", text: $settings.companyName).textFieldStyle(.roundedBorder)

@@ -1057,6 +1057,8 @@ struct CompetitorState: Codable, Identifiable, Hashable {
     /// Who bought it: a lab ID, "player", or empty for an outside buyer.
     @D var acquiredBy: String = ""
     @D var exitDate: Date? = nil
+    /// Persistent rival compute commitments (H100-equivalents).
+    @D var committedH100e: Double = 0
 
     var def: CompetitorDef { CompetitorCatalog.def(id) }
     /// Set for labs founded during the game.
@@ -1537,6 +1539,8 @@ struct GameState: Codable {
     // 3.4: people of AI
     /// The industry's notable people — lab leaders, researchers, analysts, reporters, officials, critics — and yours (Cast).
     @D var cast: [CastMember] = []
+    /// Monotonic counter for collision-free cast member IDs.
+    @D var castCounter: Int = 0
     /// Industry chatter, newest first, capped (Pulse).
     @D var pulse: [PulsePost] = []
     /// Lab ID (or "player") → attention and tone over the last ~60 days, from the Pulse's weekly pass.
@@ -1606,6 +1610,8 @@ struct GameState: Codable {
     @D var orgLevels: [String: Double] = [:]
     /// Techniques published by architecture research departments (each +0.3 points of training MFU).
     @D var orgTechniques: Int = 0
+    /// Accumulated progress toward the next research-org technique.
+    @D var orgTechProgress: Double = 0
     // 3.5: semiconductors
     /// Your chip business: design teams, designs, wafer bookings, fabs, packaging and HBM, shocks, orders (Semis).
     @D var semi: SemiState = SemiState()

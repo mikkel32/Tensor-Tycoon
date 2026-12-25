@@ -1,5 +1,56 @@
 import SwiftUI
 
+private struct SwarmModelRow: Identifiable {
+    let model: AIModel
+    let agenticX: Double
+    let quality: Double
+    var id: UUID { model.id }
+}
+
+private struct AutonomyButtonStrip: View {
+    let names: [String]
+    @Binding var autonomy: Int
+    let autonomousOK: Bool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<min(3, names.count), id: \.self) { i in
+                let locked = i == 2 && !autonomousOK
+                let selected = autonomy == i
+                Button {
+                    guard !locked else { return }
+                    autonomy = i
+                } label: {
+                    HStack(spacing: 4) {
+                        if locked { Image(systemName: "lock.fill").font(.caption2) }
+                        Text(names[i]).lineLimit(1)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .foregroundStyle(selected ? Color.white : (locked ? Color.secondary : Color.primary))
+                    .background(selected ? Color.accentColor : Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.chip))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.chip).strokeBorder(selected ? Color.accentColor : Theme.hairline, lineWidth: 0.7))
+                }
+                .buttonStyle(.plain)
+                .disabled(locked)
+                .opacity(locked ? 0.5 : 1)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .help(locked ? "Full autonomy opens with an engineer-level model or Automated AI Research." : names[i])
+            }
+        }
+        .onAppear {
+            if !autonomousOK && autonomy == 2 { autonomy = 1 }
+        }
+        .onChange(of: autonomy) { _, newValue in
+            if !autonomousOK && newValue == 2 { autonomy = 1 }
+        }
+        .onChange(of: autonomousOK) { _, ok in
+            if !ok && autonomy == 2 { autonomy = 1 }
+        }
+    }
+}
+
 /// 3.6: AI Organisations (the old Agent Swarms screen). Organisations of agent teams, plus any stand-alone swarms.
 struct SwarmView: View {
     @Environment(GameStore.self) private var store
@@ -12,7 +63,12 @@ struct SwarmView: View {
         let workforce = running.reduce(0) { $0 + $1.workforce }
         let solo = s.swarms.filter { $0.orgID == nil }
         let spend = s.orgs.reduce(0) { $0 + $1.spendToday }
-        let best = s.models.filter { !$0.retired }.max { Swarms.quality($0, s) < Swarms.quality($1, s) }
+        let allModelRows = s.models
+            .map { SwarmModelRow(model: $0, agenticX: Swarms.agenticX($0), quality: Swarms.quality($0, s, b)) }
+            .sorted { $0.agenticX > $1.agenticX }
+        let liveModelRows = allModelRows.filter { !$0.model.retired }
+        let bestRow = liveModelRows.max { $0.quality < $1.quality }
+        let bestQuality = bestRow?.quality ?? 0
         Page(title: "AI Organisations", subtitle: "Build organisations out of agent teams: specialists running your models, supervisors to coordinate them, a compute and money budget, verification and human oversight. What they produce depends on the models' skills in the domains the work needs — and a billion agents never do a billion agents' work.", screen: .swarms) {
             HeroBanner(image: "dc_rows", height: 160) {
                 HStack(alignment: .bottom) {
@@ -23,11 +79,11 @@ struct SwarmView: View {
                             .font(.callout).opacity(0.9)
                     }
                     Spacer()
-                    if let best {
+                    if let bestRow {
                         VStack(alignment: .trailing, spacing: 2) {
-                            Text("Best agent: \(best.name)").font(.caption).opacity(0.8)
-                            Text(Swarms.tier(Swarms.quality(best, s))).font(TypeRamp.bannerMetric)
-                            Text("works \(Swarms.horizon(best)) on its own").font(.caption).opacity(0.8)
+                            Text("Best agent: \(bestRow.model.name)").font(.caption).opacity(0.8)
+                            Text(Swarms.tier(bestRow.quality)).font(TypeRamp.bannerMetric)
+                            Text("works \(Swarms.horizon(bestRow.model)) on its own").font(.caption).opacity(0.8)
                         }
                     }
                 }
@@ -37,7 +93,7 @@ struct SwarmView: View {
                 StatTile(title: "Researcher-equivalents", value: Fmt.count(workforce), detail: "After scaling, overhead and verification", symbol: "brain.head.profile", tint: .purple)
                 StatTile(title: "Agent research", value: "\(Fmt.count(s.swarmRPToday)) RP/day", detail: s.orgTechniques > 0 ? "\(Fmt.plural(s.orgTechniques, "technique")) published" : "Added to your research queue", symbol: "lightbulb.max.fill", tint: .pink)
                 StatTile(title: "Digital workforce", value: "\(Fmt.money(s.laborToday * 365))/yr", detail: "Cap \(Fmt.money(Swarms.laborCap(s) * 365))/yr at your brand", symbol: "briefcase.fill", tint: .green)
-                StatTile(title: "Mission levels", value: "\(Int(s.swarmOps * 100))% · \(Int(s.swarmSilicon * 100))% · \(Int(s.swarmSafety * 100))%",
+                StatTile(title: "Mission levels", value: "\(Int((s.swarmOps * 100).rounded()))% · \(Int((s.swarmSilicon * 100).rounded()))% · \(Int((s.swarmSafety * 100).rounded()))%",
                          detail: "Training ops · chip design · alignment", symbol: "dial.medium.fill", tint: .teal)
                 StatTile(title: "Tools & equipment", value: "\(Fmt.money(spend * 30.4))/mo", detail: "Organisation budgets being spent", symbol: "wrench.and.screwdriver.fill", tint: .orange)
             }
@@ -50,14 +106,14 @@ struct SwarmView: View {
             if s.orgs.contains(where: { $0.kind == .xeno }) || s.swarms.contains(where: { $0.mission == .xeno }) || s.xenoInsight > 0 {
                 XenoProgressCard(state: s)
             }
-            FoundOrgCard(state: s)
-            ForEach(s.orgs) { o in OrgCard(org: o, state: s) }
+            FoundOrgCard(state: s, bonuses: b, liveModelRows: liveModelRows, bestQuality: bestQuality)
+            ForEach(s.orgs) { o in OrgCard(org: o, state: s, bonuses: b, allModelRows: allModelRows, liveModelRows: liveModelRows) }
             if !solo.isEmpty {
                 Card {
                     CardHeader(title: "Stand-alone swarms", symbol: "person.3.sequence",
                                subtitle: "Swarms from before organisations. They keep working exactly as they did; turn one into an organisation to add supervisors, verification and a budget.") { HelpButton(term: .swarms) }
                 }
-                ForEach(solo) { sw in SwarmCard(swarm: sw, state: s) }
+                ForEach(solo) { sw in SwarmCard(swarm: sw, state: s, bonuses: b, allModelRows: allModelRows) }
             }
         }
     }
@@ -144,9 +200,10 @@ struct AgentOrgsDashboardCard: View {
                 }
             }
             if s.xenoInsightToday > 0 || s.xenoInsight > 0 {
+                let needed = max(1, Xeno.insightNeeded(s))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Alien architecture #\(s.alienArchs.count + 1): \(Fmt.pct(s.xenoInsight / Xeno.insightNeeded(s), decimals: 0))").font(.caption.weight(.semibold))
-                    Meter(value: s.xenoInsight / Xeno.insightNeeded(s), tint: .purple, height: 6)
+                    Text("Alien architecture #\(s.alienArchs.count + 1): \(Fmt.pct(s.xenoInsight / needed, decimals: 0))").font(.caption.weight(.semibold))
+                    Meter(value: s.xenoInsight / needed, tint: .purple, height: 6)
                         .accessibilityLabel("Alien architecture discovery progress")
                 }
             }
@@ -185,6 +242,7 @@ enum AgentOrgViews {
 /// What one agent of a model is like in an organisation of a kind: tier, horizon, domain fit and value.
 private struct AgentProfile: View {
     let model: AIModel
+    let quality: Double
     let state: GameState
     let kind: SwarmMission
 
@@ -192,10 +250,10 @@ private struct AgentProfile: View {
         let s = state
         let fit = AgentOrgs.fit(model, kind, s)
         let edge = AgentOrgs.domainEdge(model, kind, s)
-        let q = Swarms.quality(model, s) * fit
+        let q = quality * fit
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(Swarms.tier(Swarms.quality(model, s))).font(.headline)
+                Text(Swarms.tier(quality)).font(.headline)
                 Text("Works \(Swarms.horizon(model)) on its own · \(Fmt.pct(AgentOrgs.errorRate(model), decimals: 0)) error rate").font(.caption).foregroundStyle(.secondary)
             }
             Divider().frame(height: 30)
@@ -251,6 +309,9 @@ struct XenoProgressCard: View {
 private struct FoundOrgCard: View {
     @Environment(GameStore.self) private var store
     let state: GameState
+    let bonuses: ResearchBonuses
+    let liveModelRows: [SwarmModelRow]
+    let bestQuality: Double
     @State private var name = ""
     @State private var objective = ""
     @State private var kind: SwarmMission = .software
@@ -267,10 +328,13 @@ private struct FoundOrgCard: View {
 
     var body: some View {
         let s = state
-        let models = s.models.filter { !$0.retired }.sorted { Swarms.agenticX($0) > Swarms.agenticX($1) }
+        let modelIDs = liveModelRows.map(\.id)
+        let poolIDs = store.derived.pools.map(\.accel.id)
+        let selectedRow = liveModelRows.first { $0.id == modelID }
+        let available = store.derived.available(accelID)
         Card {
             CardHeader(title: "Found an organisation", symbol: "plus.circle.fill", subtitle: "Pick the work, the model its first team runs and the chips behind it. Add supervisors and more teams afterwards.") { HelpButton(term: .swarms) }
-            if models.isEmpty {
+            if liveModelRows.isEmpty {
                 NextStep("Train a model first. Agents are copies of one of your models — the better its agentic skill, the more each agent is worth.", action: "Open Model Lab", screen: .lab)
             } else if s.orgs.count >= AgentOrgs.maxOrgs {
                 Text("You're running the maximum of \(AgentOrgs.maxOrgs) organisations. Grow an existing one.").foregroundStyle(.secondary)
@@ -279,38 +343,73 @@ private struct FoundOrgCard: View {
             } else {
                 HStack(alignment: .top, spacing: 18) {
                     VStack(alignment: .leading, spacing: 12) {
-                        KindGrid(state: s, model: models.first { $0.id == modelID }, kind: $kind)
+                        KindGrid(state: s, selectedRow: selectedRow, bestQuality: bestQuality, kind: $kind)
                         HStack {
                             TextField(kind.orgTitle, text: $name).textFieldStyle(.roundedBorder).frame(width: 260)
                             TextField(kind.defaultObjective, text: $objective).textFieldStyle(.roundedBorder)
                         }
                         Picker("Model", selection: $modelID) {
                             Text("Choose…").tag(UUID?.none)
-                            ForEach(models) { m in
-                                Text("\(m.name) · \(Swarms.tier(Swarms.quality(m, s))) · \(Fmt.trim(AgentOrgs.perAgent(m, kind, s), 2)) researcher/agent here").tag(UUID?.some(m.id))
+                            ForEach(liveModelRows) { row in
+                                let perAgent = row.quality * AgentOrgs.fit(row.model, kind, s)
+                                Text("\(row.model.name) · \(Swarms.tier(row.quality)) · \(Fmt.trim(perAgent, 2)) researcher/agent here").tag(UUID?.some(row.id))
                             }
                         }
-                        if let m = models.first(where: { $0.id == modelID }) {
-                            AgentProfile(model: m, state: s, kind: kind)
+                        if let row = selectedRow {
+                            AgentProfile(model: row.model, quality: row.quality, state: s, kind: kind)
                         }
-                        TeamSizeControls(state: s, model: models.first { $0.id == modelID }, agentsLog: $agentsLog, accelID: $accelID, chips: $chips)
-                        OversightControls(state: s, models: models.filter { $0.id == modelID }, autonomy: $autonomy, oversight: $oversight, verification: $verification)
+                        TeamSizeControls(state: s, bonuses: bonuses, model: selectedRow?.model, agentsLog: $agentsLog, accelID: $accelID, chips: $chips)
+                        OversightControls(state: s, bonuses: bonuses, models: selectedRow.map { [$0.model] } ?? [], autonomy: $autonomy, oversight: $oversight, verification: $verification)
                         Toggle("Fund tools and equipment fully", isOn: $funded)
                             .help("Each organisation needs money for tools, data, lab time and equipment. Without it, output falls (up to 30% for labs and fabs).")
                     }
                     .frame(maxWidth: .infinity)
-                    forecastPanel(s, models)
+                    forecastPanel(s, selectedRow: selectedRow, available: available)
                         .frame(width: 330)
                 }
             }
         }
         .onAppear {
-            if modelID == nil { modelID = models.first?.id }
-            let d = store.derived
-            if accelID.isEmpty, let p = d.pools.max(by: { Double($0.free) * $0.accel.best < Double($1.free) * $1.accel.best }) {
-                accelID = p.accel.id
-                chips = TeamSizeControls.fit(models.first { $0.id == modelID }, accelID: p.accel.id, agents: agents, s, d)
+            syncSelections(s)
+        }
+        .onChange(of: modelIDs) { _, ids in
+            if modelID == nil || !ids.contains(modelID!) { modelID = ids.first }
+            if bestQuality < kind.minQuality, let open = SwarmMission.allCases.first(where: { $0.minQuality <= 0 || bestQuality >= $0.minQuality }) {
+                kind = open
             }
+        }
+        .onChange(of: poolIDs) { _, ids in
+            if accelID.isEmpty || !ids.contains(accelID) { pickDefaultPool(s) }
+        }
+        .onChange(of: modelID) { _, _ in
+            if !accelID.isEmpty {
+                let m = liveModelRows.first { $0.id == modelID }?.model
+                chips = TeamSizeControls.fit(m, accelID: accelID, agents: agents, s, store.derived, bonuses: bonuses)
+            }
+        }
+        .onChange(of: available) { _, avail in
+            if avail >= 1 && chips > avail { chips = avail }
+        }
+    }
+
+    private func syncSelections(_ s: GameState) {
+        if bestQuality < kind.minQuality, let open = SwarmMission.allCases.first(where: { $0.minQuality <= 0 || bestQuality >= $0.minQuality }) {
+            kind = open
+        }
+        if modelID == nil || !liveModelRows.contains(where: { $0.id == modelID }) { modelID = liveModelRows.first?.id }
+        if accelID.isEmpty || !store.derived.pools.contains(where: { $0.accel.id == accelID }) {
+            pickDefaultPool(s)
+        }
+    }
+
+    private func pickDefaultPool(_ s: GameState) {
+        let d = store.derived
+        if let p = d.pools.max(by: { Double($0.free) * $0.accel.best < Double($1.free) * $1.accel.best }) {
+            accelID = p.accel.id
+            chips = TeamSizeControls.fit(liveModelRows.first { $0.id == modelID }?.model, accelID: p.accel.id, agents: agents, s, d, bonuses: bonuses)
+        } else {
+            accelID = ""
+            chips = 1
         }
     }
 
@@ -324,32 +423,38 @@ private struct FoundOrgCard: View {
     }
 
     @ViewBuilder
-    private func forecastPanel(_ s: GameState, _ models: [AIModel]) -> some View {
-        let b = store.derived.bonuses
+    private func forecastPanel(_ s: GameState, selectedRow: SwarmModelRow?, available: Int) -> some View {
+        let b = bonuses
         VStack(alignment: .leading, spacing: 8) {
             Text("Forecast").font(.headline)
-            if let m = models.first(where: { $0.id == modelID }), !accelID.isEmpty {
+            if let row = selectedRow, !accelID.isEmpty {
+                let m = row.model
                 let (o, sw) = probe(s, m)
                 let e = AgentOrgs.evaluate(o, members: [sw], s, b)
                 let cost = HardwareCatalog.get(accelID).map { Economy.chipDailyCost($0, count: chips, state: s) } ?? 0
                 let need = Swarms.chipsNeeded(m, accelID: accelID, agents: agents, s, b)
                 let free = store.derived.free(accelID)
+                let blocked = row.quality < kind.minQuality || available < 1
                 SpecRow(label: "Chips for \(Fmt.int(agents)) agents", value: Fmt.int(need))
                 SpecRow(label: "Agents these chips run", value: Fmt.count(e.specialists))
                 SpecRow(label: "Researcher-equivalents", value: Fmt.count(e.workforce))
-                if kind == .xeno { XenoForecast(model: m, workforce: e.workforce * (e.shares.first ?? 1), gate: e.gate, state: s) }
+                if kind == .xeno { XenoForecast(model: m, workforce: e.workforce * (e.shares.first ?? 1), gate: e.gate, state: s, bonuses: b) }
                 SpecRow(label: "Work right first time", value: Fmt.pct(e.accuracy, decimals: 1))
                 SpecRow(label: "Compute cost", value: "\(Fmt.money(cost * 30.4))/mo")
                 SpecRow(label: "Tools budget", value: funded ? "\(Fmt.money(e.needDaily * 30.4))/mo" : "None (−\(Fmt.pct(kind.toolCost.weight, decimals: 0)))")
                 if let goal = AgentOrgs.goalOptions(kind, s).first {
                     SpecRow(label: "First objective (12 months)", value: goal.title)
                 }
-                if need != chips {
+                if need != chips && free > 0 {
                     Button(need <= free ? "Use \(Fmt.int(need)) chips" : "Use all \(Fmt.int(free)) free chips") { chips = max(1, min(free, need)) }
                         .buttonStyle(.link)
                 }
-                if Swarms.quality(m, s) < kind.minQuality {
+                if row.quality < kind.minQuality {
                     Label("Needs \(Swarms.tier(kind.minQuality).lowercased())-level agents.", systemImage: "lock.fill").font(.caption).foregroundStyle(.orange)
+                }
+                if available < 1 {
+                    Label("No free or leased \(HardwareCatalog.get(accelID)?.name ?? "chips") available.", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.orange)
                 }
                 if autonomy == 2 && oversight < 0.1 {
                     Label("Unwatched full-autonomy fleets risk containment failures.", systemImage: "exclamationmark.triangle.fill")
@@ -373,6 +478,7 @@ private struct FoundOrgCard: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
+                .disabled(blocked)
             } else {
                 Text("Pick a model and hardware.").font(.callout).foregroundStyle(.secondary)
             }
@@ -385,15 +491,15 @@ private struct FoundOrgCard: View {
 /// 3.9: what an alien architecture lab would actually find: researcher-equivalents only count through the model's
 /// "sees alien designs" gate, which is near zero a step below the frontier, while the tools budget is spent regardless.
 private struct XenoForecast: View {
-    @Environment(GameStore.self) private var store
     let model: AIModel
     let workforce: Double
     let gate: Double
     let state: GameState
+    let bonuses: ResearchBonuses
 
     var body: some View {
         let s = state
-        let i = Swarms.xenoInsightDay(gated: workforce * gate, s, store.derived.bonuses)
+        let i = Swarms.xenoInsightDay(gated: workforce * gate, s, bonuses)
         let left = max(0, Xeno.insightNeeded(s) - s.xenoInsight)
         SpecRow(label: "Alien insight", value: i > 0.01 ? "+\(Fmt.trim(i, 1))/day · ~\(Fmt.days(left / max(0.01, i + s.xenoInsightToday))) to the next find" : "None")
         if gate < 0.2 {
@@ -407,15 +513,16 @@ private struct XenoForecast: View {
 /// The fourteen kinds of organisation, locked ones greyed out with the tier they need.
 private struct KindGrid: View {
     let state: GameState
-    let model: AIModel?
+    let selectedRow: SwarmModelRow?
+    let bestQuality: Double
     @Binding var kind: SwarmMission
 
     var body: some View {
         let s = state
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+        EqualColumns(minWidth: 160, spacing: 8, maxColumns: 4) {
             ForEach(SwarmMission.allCases) { k in
-                let open = AgentOrgs.canFound(k, s)
-                let value = model.map { AgentOrgs.perAgent($0, k, s) }
+                let open = k.minQuality <= 0 || bestQuality >= k.minQuality
+                let value = selectedRow.map { $0.quality * AgentOrgs.fit($0.model, k, s) }
                 Button { kind = k } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -447,6 +554,7 @@ private struct KindGrid: View {
 private struct TeamSizeControls: View {
     @Environment(GameStore.self) private var store
     let state: GameState
+    let bonuses: ResearchBonuses
     /// 3.9: the model the team will run, to size the chips when the hardware changes.
     var model: AIModel? = nil
     @Binding var agentsLog: Double
@@ -478,66 +586,31 @@ private struct TeamSizeControls: View {
             }
         }
         // 3.9: a new chip type keeps no stale count: enough chips for the agents, at most what's free.
-        .onChange(of: accelID) { _, id in chips = Self.fit(model, accelID: id, agents: Int(pow(10, min(agentsLog, top)).rounded()), state, store.derived) }
+        .onChange(of: accelID) { _, id in chips = Self.fit(model, accelID: id, agents: Int(pow(10, min(agentsLog, top)).rounded()), state, store.derived, bonuses: bonuses) }
     }
 
     /// Chips for `agents` on this hardware, at most what's free (at least one).
-    static func fit(_ m: AIModel?, accelID: String, agents: Int, _ s: GameState, _ d: Derived) -> Int {
+    static func fit(_ m: AIModel?, accelID: String, agents: Int, _ s: GameState, _ d: Derived, bonuses: ResearchBonuses) -> Int {
         let free = d.free(accelID)
         guard let m else { return max(1, free) }
-        return max(1, min(free, Swarms.chipsNeeded(m, accelID: accelID, agents: agents, s, d.bonuses)))
+        return max(1, min(free, Swarms.chipsNeeded(m, accelID: accelID, agents: agents, s, bonuses)))
     }
 }
 
 /// Human oversight, alignment monitors and verification.
 private struct OversightControls: View {
-    @Environment(GameStore.self) private var store
     let state: GameState
+    let bonuses: ResearchBonuses
     let models: [AIModel]
     @Binding var autonomy: Int
     @Binding var oversight: Double
     @Binding var verification: Double
 
     var body: some View {
-        let b = store.derived.bonuses
-        let autonomousOK = !models.isEmpty && models.allSatisfy { Swarms.canRunAutonomous($0, state, b) }
+        let autonomousOK = !models.isEmpty && models.allSatisfy { Swarms.canRunAutonomous($0, state, bonuses) }
         VStack(alignment: .leading, spacing: 8) {
             LabeledContent("Human oversight") {
-                HStack(spacing: 4) {
-                    ForEach(0..<3) { i in
-                        let locked = i == 2 && !autonomousOK
-                        let selected = autonomy == i
-                        Button {
-                            guard !locked else { return }
-                            autonomy = i
-                        } label: {
-                            HStack(spacing: 4) {
-                                if locked { Image(systemName: "lock.fill").font(.caption2) }
-                                Text(AgentOrgs.oversightNames[i]).lineLimit(1)
-                            }
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .foregroundStyle(selected ? Color.white : (locked ? Color.secondary : Color.primary))
-                            .background(selected ? Color.accentColor : Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.chip))
-                            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.chip).strokeBorder(selected ? Color.accentColor : Theme.hairline, lineWidth: 0.7))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(locked)
-                        .opacity(locked ? 0.5 : 1)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .help(locked ? "Full autonomy opens with an engineer-level model or Automated AI Research." : AgentOrgs.oversightNames[i])
-                    }
-                }
-            }
-            .onAppear {
-                if !autonomousOK && autonomy == 2 { autonomy = 1 }
-            }
-            .onChange(of: autonomy) { _, newValue in
-                if !autonomousOK && newValue == 2 { autonomy = 1 }
-            }
-            .onChange(of: autonomousOK) { _, ok in
-                if !ok && autonomy == 2 { autonomy = 1 }
+                AutonomyButtonStrip(names: AgentOrgs.oversightNames, autonomy: $autonomy, autonomousOK: autonomousOK)
             }
             Text("More autonomy works faster (\(Fmt.trim(Swarms.autonomyOutput[clamp(autonomy, 0, Swarms.autonomyOutput.count - 1)], 2))× output) but drifts out of alignment faster (\(Fmt.trim(Swarms.autonomyDrift[clamp(autonomy, 0, Swarms.autonomyDrift.count - 1)], 1))× drift)."
                  + (abs(state.traits.drift) > 0.005 ? " Lab traits scale drift ×\(Fmt.trim(state.traits.driftKeep, 2))." : "")
@@ -546,12 +619,12 @@ private struct OversightControls: View {
             HStack {
                 Text("Monitors")
                 Slider(value: $oversight, in: 0...0.5, step: 0.05)
-                Text("\(Int(oversight * 100))% watch for misalignment").font(.callout.monospacedDigit()).frame(width: 210, alignment: .trailing)
+                Text("\(Int((oversight * 100).rounded()))% watch for misalignment").font(.callout.monospacedDigit()).frame(width: 210, alignment: .trailing)
             }
             HStack {
                 Text("Verification")
                 Slider(value: $verification, in: 0...0.5, step: 0.05)
-                Text("\(Int(verification * 100))% of time re-checking work").font(.callout.monospacedDigit()).frame(width: 210, alignment: .trailing)
+                Text("\(Int((verification * 100).rounded()))% of time re-checking work").font(.callout.monospacedDigit()).frame(width: 210, alignment: .trailing)
             }
         }
     }
@@ -563,6 +636,9 @@ private struct OrgCard: View {
     @Environment(GameStore.self) private var store
     let org: AgentOrg
     let state: GameState
+    let bonuses: ResearchBonuses
+    let allModelRows: [SwarmModelRow]
+    let liveModelRows: [SwarmModelRow]
     @State private var panel: Panel? = nil
     @State private var confirmDissolve = false
     @State private var showWhy = false
@@ -572,9 +648,9 @@ private struct OrgCard: View {
     var body: some View {
         let o = org
         let s = state
-        let e = AgentOrgs.evaluate(o, s, store.derived.bonuses)
+        let e = AgentOrgs.evaluate(o, s, bonuses)
         let teams = AgentOrgs.members(o, s)
-        let paused = !teams.isEmpty && teams.allSatisfy(\.paused)
+        let paused = o.paused || (!teams.isEmpty && teams.allSatisfy(\.paused))
         Card {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -615,9 +691,9 @@ private struct OrgCard: View {
                 OrgStat(label: "Right first time", value: e.effective > 0 ? Fmt.pct(e.accuracy, decimals: 1) : "—", symbol: "checkmark.seal.fill", tint: .green)
                 OrgStat(label: "Compute", value: "\(Fmt.count(Double(e.chips))) chips", symbol: "cpu", tint: .blue)
                 OrgStat(label: "Compute cost", value: "\(Fmt.money(e.computeDaily * 30.4))/mo", symbol: "bolt.fill", tint: .orange)
-                OrgStat(label: "Budget", value: o.budgetMonthly > 0 ? "\(Fmt.money(e.spendDaily * 30.4)) of \(Fmt.money(o.budgetMonthly))" : "Unfunded", symbol: "banknote.fill", tint: e.tools < 0.999 ? Color.orange : Color.mint)
+                OrgStat(label: "Budget", value: o.budgetMonthly > 0 ? "\(Fmt.money(e.spendDaily * 30.4)) of \(Fmt.money(o.budgetMonthly))/mo" : "Unfunded", symbol: "banknote.fill", tint: e.tools < 0.999 ? Color.orange : Color.mint)
             }
-            OrgChart(org: o, eval: e, teams: teams, state: s)
+            OrgChart(org: o, eval: e, teams: teams, state: s, bonuses: bonuses, allModelRows: allModelRows)
             ActivitiesView(org: o, eval: e, state: s)
             DisclosureGroup(isExpanded: $showWhy) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -637,9 +713,9 @@ private struct OrgCard: View {
             if panel != nil { Divider() }
             switch panel {
             case .settings:
-                OrgSettings(org: o, state: s, eval: e) { panel = nil }
+                OrgSettings(org: o, state: s, bonuses: bonuses, eval: e) { panel = nil }
             case .addTeam:
-                AddTeamPanel(org: o, state: s) { panel = nil }
+                AddTeamPanel(org: o, state: s, bonuses: bonuses, liveModelRows: liveModelRows) { panel = nil }
             case .history:
                 OrgHistory(org: o, limit: 30)
             case nil:
@@ -678,6 +754,8 @@ private struct OrgChart: View {
     let eval: AgentOrgs.Eval
     let teams: [AgentSwarm]
     let state: GameState
+    let bonuses: ResearchBonuses
+    let allModelRows: [SwarmModelRow]
 
     var body: some View {
         let sups = teams.filter { $0.role == .supervisors }
@@ -694,12 +772,14 @@ private struct OrgChart: View {
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 HStack(spacing: 8) {
-                    ForEach(sups) { sw in TeamBox(team: sw, eval: eval.teams.first { $0.id == sw.id }, state: state) }
+                    ForEach(sups) { sw in TeamBox(team: sw, eval: eval.teams.first { $0.id == sw.id }, state: state, bonuses: bonuses, allModelRows: allModelRows) }
                 }
                 Image(systemName: "arrow.down").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 8)], spacing: 8) {
-                ForEach(specs) { sw in TeamBox(team: sw, eval: eval.teams.first { $0.id == sw.id }, state: state) }
+            if !specs.isEmpty {
+                EqualColumns(minWidth: 250, spacing: 8, maxColumns: 8) {
+                    ForEach(specs) { sw in TeamBox(team: sw, eval: eval.teams.first { $0.id == sw.id }, state: state, bonuses: bonuses, allModelRows: allModelRows) }
+                }
             }
         }
     }
@@ -710,6 +790,8 @@ private struct TeamBox: View {
     let team: AgentSwarm
     let eval: AgentOrgs.TeamEval?
     let state: GameState
+    let bonuses: ResearchBonuses
+    let allModelRows: [SwarmModelRow]
     @State private var editing = false
     @State private var agentsLog = 3.0
     @State private var chips = 1
@@ -771,17 +853,19 @@ private struct TeamBox: View {
                     Text(Fmt.int(agents)).font(.caption.monospacedDigit()).frame(width: 60)
                 }
                 Picker("Model", selection: $modelChoice) {
-                    ForEach(s.models.filter { !$0.retired || $0.id == sw.modelID }.sorted { Swarms.agenticX($0) > Swarms.agenticX($1) }) { m in
-                        Text("\(m.name)\(m.retired ? " (retired)" : "") · \(Swarms.tier(Swarms.quality(m, s)))").tag(UUID?.some(m.id))
+                    ForEach(allModelRows.filter { !$0.model.retired || $0.id == sw.modelID }) { row in
+                        Text("\(row.model.name)\(row.model.retired ? " (retired)" : "") · \(Swarms.tier(row.quality))").tag(UUID?.some(row.id))
                     }
                 }
                 Picker("Hardware", selection: Binding(get: { accelID }, set: { id in
                     accelChoice = id
                     let m = s.models.first { $0.id == (modelChoice ?? sw.modelID) }
                     let free = store.derived.free(id) + (sw.paused || id != sw.accelID ? 0 : sw.chips)
-                    chips = max(1, min(free, m.map { Swarms.chipsNeeded($0, accelID: id, agents: agents, s, store.derived.bonuses) } ?? free))
+                    chips = max(1, min(free, m.map { Swarms.chipsNeeded($0, accelID: id, agents: agents, s, bonuses) } ?? free))
                 })) {
-                    if store.derived.pools.allSatisfy({ $0.accel.id != sw.accelID }) { Text("\(accel?.name ?? sw.accelID) — none left").tag(sw.accelID) }
+                    if store.derived.pools.allSatisfy({ $0.accel.id != accelID }) {
+                        Text("\(HardwareCatalog.get(accelID)?.name ?? accelID) — none left").tag(accelID)
+                    }
                     ForEach(store.derived.pools) { p in Text("\(p.accel.name) — \(Fmt.int(p.free + (p.accel.id == sw.accelID && !sw.paused ? sw.chips : 0))) for this team").tag(p.accel.id) }
                 }
                 HStack {
@@ -795,7 +879,7 @@ private struct TeamBox: View {
                 }
                 .controlSize(.small)
                 if let m = s.models.first(where: { $0.id == (modelChoice ?? sw.modelID) }) {
-                    let need = Swarms.chipsNeeded(m, accelID: accelID, agents: agents, s, store.derived.bonuses)
+                    let need = Swarms.chipsNeeded(m, accelID: accelID, agents: agents, s, bonuses)
                     Text("\(Fmt.int(need)) chips run that many agents.").font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -869,7 +953,8 @@ private struct ActivitiesView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Work").font(.headline)
             if org.kind == .research && state.orgTechniques < AgentOrgs.techniqueCap(state) && eval.shares.count > 1 && eval.shares[1] > 0 {
-                Text("Next technique: \(Fmt.pct(org.techProgress / AgentOrgs.techniqueCost(state.orgTechniques), decimals: 0)) of the way (\(state.orgTechniques) of \(AgentOrgs.techniqueCap(state)) published)")
+                let cost = max(1, AgentOrgs.techniqueCost(state.orgTechniques))
+                Text("Next technique: \(Fmt.pct(state.orgTechProgress / cost, decimals: 0)) of the way (\(state.orgTechniques) of \(AgentOrgs.techniqueCap(state)) published)")
                     .font(.caption).foregroundStyle(.secondary)
             }
             ForEach(Array(acts.enumerated()), id: \.offset) { i, a in
@@ -905,6 +990,7 @@ private struct OrgSettings: View {
     @Environment(GameStore.self) private var store
     let org: AgentOrg
     let state: GameState
+    let bonuses: ResearchBonuses
     let eval: AgentOrgs.Eval
     let done: () -> Void
     @State private var name = ""
@@ -915,10 +1001,22 @@ private struct OrgSettings: View {
     @State private var budgetLog = 6.0
     @State private var noBudget = false
     @State private var focus = 0
-    @State private var loaded = false
     @State private var goalKey = ""
     @State private var goalTarget = 0.0
+    @State private var goalTargetText = ""
     @State private var goalMonths = 12
+
+    private static func parseGoal(_ text: String) -> Double? {
+        let clean = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "")
+        guard !clean.isEmpty, let v = Double(clean), v.isFinite else { return nil }
+        return v
+    }
+
+    private static func formatGoalInput(_ v: Double) -> String {
+        guard v.isFinite else { return "" }
+        if v == v.rounded() && abs(v) < 1e12 { return String(format: "%.0f", v) }
+        return String(format: "%g", v)
+    }
 
     var body: some View {
         let o = org
@@ -927,12 +1025,13 @@ private struct OrgSettings: View {
         let goals = AgentOrgs.goalOptions(o.kind, s)
         let goal = goals.first { $0.key == goalKey } ?? goals.first
         let open = o.kind.activities.indices.filter { eval.bestQuality >= o.kind.activities[$0].minQuality }
+        let activeFocus = open.contains(focus) ? focus : (open.first ?? 0)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 TextField("Name", text: $name).textFieldStyle(.roundedBorder).frame(width: 260)
                 TextField("Objective", text: $objective).textFieldStyle(.roundedBorder)
             }
-            OversightControls(state: s, models: models, autonomy: $autonomy, oversight: $oversight, verification: $verification)
+            OversightControls(state: s, bonuses: bonuses, models: models, autonomy: $autonomy, oversight: $oversight, verification: $verification)
             HStack {
                 Text("Money budget")
                 Slider(value: $budgetLog, in: 4...11).disabled(noBudget)
@@ -945,24 +1044,41 @@ private struct OrgSettings: View {
                 .help("What it could use at today's output: \(Fmt.money(eval.needDaily * 30.4))/mo")
             }
             if let goal {
+                let parsedGoal = Self.parseGoal(goalTargetText)
+                let nowGoal = goal.value(s)
+                let goalValid = (parsedGoal ?? 0) > 0 && (parsedGoal ?? 0) > nowGoal + 1e-9
+                let shownGoal = parsedGoal ?? goalTarget
                 HStack {
                     Picker("Objective", selection: Binding(get: { goal.key }, set: { k in
                         goalKey = k
-                        if let m = AgentOrgs.metric(k) { goalTarget = m.step(m.value(s)) }
+                        if let m = AgentOrgs.metric(k) {
+                            let next = m.step(m.value(s))
+                            goalTarget = next
+                            goalTargetText = Self.formatGoalInput(next)
+                        }
                     })) {
                         ForEach(goals, id: \.key) { m in Text(m.title).tag(m.key) }
                     }
                     .frame(width: 300)
-                    Text("now \(goal.format(goal.value(s))) →").font(.caption).foregroundStyle(.secondary)
-                    TextField("Target", value: $goalTarget, format: .number).textFieldStyle(.roundedBorder).frame(width: 90)
+                    Text("now \(goal.format(nowGoal)) →").font(.caption).foregroundStyle(.secondary)
+                    TextField("Target", text: $goalTargetText)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 90)
+                        .onChange(of: goalTargetText) { _, txt in
+                            if let v = Self.parseGoal(txt) { goalTarget = v }
+                        }
                     Stepper("by \(GameCalendar.addMonths(s.date, goalMonths).gameShort)", value: $goalMonths, in: 1...60)
-                    Button("Set objective") { store.act("Objective set") { $0.setOrgGoal(o.id, key: goal.key, target: goalTarget, months: goalMonths) } }
+                    Button("Set objective") {
+                        guard let v = parsedGoal else { return }
+                        store.act("Objective set") { $0.setOrgGoal(o.id, key: goal.key, target: v, months: goalMonths) }
+                    }
+                    .disabled(!goalValid)
                 }
-                Text("A target the game measures: \(goal.title.lowercased()), \(goal.format(goalTarget)) as entered (percentages as fractions: 0.8 is 80%). The organisation reports progress monthly and you hear when it's met or missed.")
+                Text("A target the game measures: \(goal.title.lowercased()), \(goal.format(shownGoal)) as entered (percentages as fractions: 0.8 is 80%). The organisation reports progress monthly and you hear when it's met or missed.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             if open.count > 1 {
-                Picker("Focus", selection: $focus) {
+                Picker("Focus", selection: Binding(get: { activeFocus }, set: { focus = $0 })) {
                     ForEach(open, id: \.self) { i in Text(o.kind.activities[i].name).tag(i) }
                 }
                 .pickerStyle(.segmented)
@@ -973,29 +1089,50 @@ private struct OrgSettings: View {
                 Button("Cancel") { done() }
                 Button("Apply") {
                     let budget = noBudget ? 0 : (pow(10, budgetLog) / 1e4).rounded() * 1e4
+                    let chosenFocus = open.contains(focus) ? focus : (open.first ?? 0)
                     store.act("Organisation updated") {
                         $0.tuneOrg(o.id, name: name, objective: objective, autonomy: autonomy, oversight: oversight, verification: verification,
-                                   budgetMonthly: budget, focus: focus)
+                                   budgetMonthly: budget, focus: chosenFocus)
                     }
                     done()
                 }
                 .buttonStyle(.borderedProminent)
             }
         }
-        .onAppear {
-            guard !loaded else { return }
-            loaded = true
-            name = o.name
-            objective = o.objective
-            autonomy = o.autonomy
-            oversight = o.oversight
-            verification = o.verification
-            noBudget = o.budgetMonthly <= 0
-            budgetLog = o.budgetMonthly > 0 ? clamp(log10(o.budgetMonthly), 4, 11) : 6
-            focus = o.focus
-            goalKey = o.goalKey.isEmpty ? (AgentOrgs.goalOptions(o.kind, s).first?.key ?? "") : o.goalKey
-            if let m = AgentOrgs.metric(goalKey) { goalTarget = o.goalStatus == 0 && !o.goalKey.isEmpty ? o.goalTarget : m.step(m.value(s)) }
+        .onAppear { loadFromOrg(open) }
+        .onChange(of: org.id) { _, _ in loadFromOrg(open) }
+        .onChange(of: open) { _, newOpen in
+            if !newOpen.isEmpty && !newOpen.contains(focus) { focus = newOpen[0] }
         }
+        .onChange(of: org.goalStatus) { _, status in
+            if status != 0 && goalKey == org.goalKey, let m = AgentOrgs.metric(goalKey) {
+                let next = m.step(m.value(s))
+                goalTarget = next
+                goalTargetText = Self.formatGoalInput(next)
+            }
+        }
+    }
+
+    private func loadFromOrg(_ open: [Int]) {
+        let o = org
+        let s = state
+        name = o.name
+        objective = o.objective
+        autonomy = clamp(o.autonomy, 0, 2)
+        oversight = o.oversight
+        verification = o.verification
+        noBudget = o.budgetMonthly <= 0
+        budgetLog = o.budgetMonthly > 0 ? clamp(log10(o.budgetMonthly), 4, 11) : 6
+        focus = open.contains(o.focus) ? o.focus : (open.first ?? 0)
+        goalKey = o.goalKey.isEmpty ? (AgentOrgs.goalOptions(o.kind, s).first?.key ?? "") : o.goalKey
+        if let m = AgentOrgs.metric(goalKey) {
+            goalTarget = o.goalStatus == 0 && !o.goalKey.isEmpty ? o.goalTarget : m.step(m.value(s))
+            goalTargetText = Self.formatGoalInput(goalTarget)
+        } else {
+            goalTarget = 0
+            goalTargetText = ""
+        }
+        goalMonths = 12
     }
 }
 
@@ -1003,6 +1140,8 @@ private struct AddTeamPanel: View {
     @Environment(GameStore.self) private var store
     let org: AgentOrg
     let state: GameState
+    let bonuses: ResearchBonuses
+    let liveModelRows: [SwarmModelRow]
     let done: () -> Void
     @State private var role: TeamRole = .specialists
     @State private var name = ""
@@ -1014,14 +1153,22 @@ private struct AddTeamPanel: View {
     var body: some View {
         let o = org
         let s = state
-        let b = store.derived.bonuses
-        let models = s.models.filter { !$0.retired }.sorted { Swarms.agenticX($0) > Swarms.agenticX($1) }
+        let b = bonuses
+        let modelIDs = liveModelRows.map(\.id)
+        let poolIDs = store.derived.pools.map(\.accel.id)
+        let selectedRow = liveModelRows.first { $0.id == modelID }
         let agents = max(1, Int(pow(10, agentsLog).rounded()))
+        let available = store.derived.available(accelID)
+        let teamCount = s.swarms.filter { $0.orgID == o.id }.count
+        let blockedReason: String? = s.swarms.count >= Swarms.maxSwarms ? "At the maximum of \(Swarms.maxSwarms) teams across all organisations."
+            : (teamCount >= AgentOrgs.maxTeams ? "This organisation has the maximum of \(AgentOrgs.maxTeams) teams."
+            : (available < 1 ? "No free or leased chips on this hardware."
+            : (chips > available ? "Only \(Fmt.int(available)) chips available on this hardware." : nil)))
         HStack(alignment: .top, spacing: 18) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Picker("Role", selection: $role) {
-                        ForEach(TeamRole.allCases) { r in Label(r.title, systemImage: r.symbol).tag(r) }
+                        ForEach(TeamRole.allCases) { r in Text(r.title).tag(r) }
                     }
                     .pickerStyle(.segmented)
                     .frame(width: 260)
@@ -1032,24 +1179,30 @@ private struct AddTeamPanel: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Picker("Model", selection: $modelID) {
                     Text("Choose…").tag(UUID?.none)
-                    ForEach(models) { m in
-                        Text("\(m.name) · \(Swarms.tier(Swarms.quality(m, s))) · \(Fmt.trim(AgentOrgs.perAgent(m, o.kind, s), 2)) here").tag(UUID?.some(m.id))
+                    ForEach(liveModelRows) { row in
+                        let perAgent = row.quality * AgentOrgs.fit(row.model, o.kind, s)
+                        Text("\(row.model.name) · \(Swarms.tier(row.quality)) · \(Fmt.trim(perAgent, 2)) here").tag(UUID?.some(row.id))
                     }
                 }
-                if let m = models.first(where: { $0.id == modelID }) { AgentProfile(model: m, state: s, kind: o.kind) }
-                TeamSizeControls(state: s, model: models.first { $0.id == modelID }, agentsLog: $agentsLog, accelID: $accelID, chips: $chips)
+                if let row = selectedRow { AgentProfile(model: row.model, quality: row.quality, state: s, kind: o.kind) }
+                TeamSizeControls(state: s, bonuses: b, model: selectedRow?.model, agentsLog: $agentsLog, accelID: $accelID, chips: $chips)
             }
             .frame(maxWidth: .infinity)
             VStack(alignment: .leading, spacing: 8) {
                 Text("With this team").font(.headline)
-                if let m = models.first(where: { $0.id == modelID }), !accelID.isEmpty {
+                if let row = selectedRow, !accelID.isEmpty {
+                    let m = row.model
                     let probe = probeTeam(o, m, agents, s)
                     let f = AgentOrgs.forecast(o, adding: probe, s, b)
                     SpecRow(label: "Output", value: "\(Fmt.count(f.before.workforce)) → \(Fmt.count(f.after.workforce)) r-eq")
                     SpecRow(label: "Right first time", value: "\(Fmt.pct(f.before.accuracy, decimals: 1)) → \(Fmt.pct(f.after.accuracy, decimals: 1))")
                     SpecRow(label: "Supervision", value: "\(Fmt.pct(f.before.supervision, decimals: 0)) → \(Fmt.pct(f.after.supervision, decimals: 0))")
-                    if o.kind == .xeno { XenoForecast(model: m, workforce: f.after.workforce * (f.after.shares.first ?? 1), gate: f.after.gate, state: s) }
+                    if o.kind == .xeno { XenoForecast(model: m, workforce: f.after.workforce * (f.after.shares.first ?? 1), gate: f.after.gate, state: s, bonuses: b) }
                     SpecRow(label: "Chips for \(Fmt.int(agents)) agents", value: Fmt.int(Swarms.chipsNeeded(m, accelID: accelID, agents: agents, s, b)))
+                    if let blockedReason {
+                        Label(blockedReason, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
                     Button {
                         store.act("Team added") { $0.addOrgTeam(o.id, role: role, name: name, modelID: m.id, accelID: accelID, chips: chips, agents: agents) }
                         done()
@@ -1057,6 +1210,7 @@ private struct AddTeamPanel: View {
                         Label("Add \(Fmt.int(agents)) \(role.title.lowercased())", systemImage: "person.badge.plus").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(blockedReason != nil)
                 } else {
                     Text("Pick a model and hardware.").font(.callout).foregroundStyle(.secondary)
                 }
@@ -1066,12 +1220,34 @@ private struct AddTeamPanel: View {
             .background(Theme.insetFill, in: .rect(cornerRadius: Theme.Radius.inset))
         }
         .onAppear {
-            if modelID == nil { modelID = models.first?.id }
-            let d = store.derived
-            if accelID.isEmpty, let p = d.pools.max(by: { Double($0.free) * $0.accel.best < Double($1.free) * $1.accel.best }) {
-                accelID = p.accel.id
-                chips = TeamSizeControls.fit(models.first { $0.id == modelID }, accelID: p.accel.id, agents: Int(pow(10, agentsLog).rounded()), s, d)
+            if modelID == nil || !liveModelRows.contains(where: { $0.id == modelID }) { modelID = liveModelRows.first?.id }
+            if accelID.isEmpty || !store.derived.pools.contains(where: { $0.accel.id == accelID }) { pickDefaultPool(s) }
+        }
+        .onChange(of: modelIDs) { _, ids in
+            if modelID == nil || !ids.contains(modelID!) { modelID = ids.first }
+        }
+        .onChange(of: poolIDs) { _, ids in
+            if accelID.isEmpty || !ids.contains(accelID) { pickDefaultPool(s) }
+        }
+        .onChange(of: modelID) { _, _ in
+            if !accelID.isEmpty {
+                let m = liveModelRows.first { $0.id == modelID }?.model
+                chips = TeamSizeControls.fit(m, accelID: accelID, agents: agents, s, store.derived, bonuses: b)
             }
+        }
+        .onChange(of: available) { _, avail in
+            if avail >= 1 && chips > avail { chips = avail }
+        }
+    }
+
+    private func pickDefaultPool(_ s: GameState) {
+        let d = store.derived
+        if let p = d.pools.max(by: { Double($0.free) * $0.accel.best < Double($1.free) * $1.accel.best }) {
+            accelID = p.accel.id
+            chips = TeamSizeControls.fit(liveModelRows.first { $0.id == modelID }?.model, accelID: p.accel.id, agents: max(1, Int(pow(10, agentsLog).rounded())), s, d, bonuses: bonuses)
+        } else {
+            accelID = ""
+            chips = 1
         }
     }
 
@@ -1111,6 +1287,8 @@ private struct SwarmCard: View {
     @Environment(GameStore.self) private var store
     let swarm: AgentSwarm
     let state: GameState
+    let bonuses: ResearchBonuses
+    let allModelRows: [SwarmModelRow]
     @State private var editing = false
     @State private var agentsLog = 3.0
     @State private var chips = 1
@@ -1130,6 +1308,8 @@ private struct SwarmCard: View {
         // 3.9: the swarm can move to other hardware; chips are counted on the chosen pool.
         let accelID = accelChoice.isEmpty ? sw.accelID : accelChoice
         let maxChips = store.derived.free(accelID) + (sw.paused || accelID != sw.accelID ? 0 : sw.chips)
+        let selectedModel = allModelRows.first { $0.id == (modelChoice ?? sw.modelID) }?.model
+        let autonomousOK = selectedModel.map { Swarms.canRunAutonomous($0, s, bonuses) } ?? false
         Card {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -1139,7 +1319,7 @@ private struct SwarmCard: View {
                         Pill(text: sw.paused ? "Paused" : "Running", color: sw.paused ? .orange : .green)
                         Pill(text: sw.mission.rawValue, color: .purple)
                         Pill(text: AgentSwarm.autonomyNames[clamp(sw.autonomy, 0, AgentSwarm.autonomyNames.count - 1)], color: sw.autonomy == 2 ? Color.red : Color.secondary)
-                        if sw.experience > 1.01 { Pill(text: "Experience +\(Int((sw.experience - 1) * 100))%", color: .teal, symbol: "graduationcap.fill") }
+                        if sw.experience > 1.01 { Pill(text: "Experience +\(Int(((sw.experience - 1) * 100).rounded()))%", color: .teal, symbol: "graduationcap.fill") }
                         if sw.mission == .trainingOps {
                             let target = sw.targetRunID.flatMap { t in s.runs.first { $0.id == t && Training.isLive($0) } }
                             Pill(text: target.map { "Watching \($0.design.name)" } ?? "Watching every run", color: .indigo, symbol: "eye.fill")
@@ -1158,7 +1338,7 @@ private struct SwarmCard: View {
                             .font(.caption)
                             .foregroundStyle(align < 45 ? Color.red : Color.orange)
                     }
-                    Text("\(model?.name ?? "?") · \(Fmt.int(sw.chips))× \(accel?.name ?? "?") · oversight \(Int(sw.oversight * 100))% · since \(sw.started.gameShort)")
+                    Text("\(model?.name ?? "?") · \(Fmt.int(sw.chips))× \(accel?.name ?? "?") · oversight \(Int((sw.oversight * 100).rounded()))% · since \(sw.started.gameShort)")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -1175,9 +1355,9 @@ private struct SwarmCard: View {
                     Button(editing ? "Done" : "Retune", systemImage: "slider.horizontal.3") {
                         if !editing {
                             agentsLog = log10(Double(max(1, sw.agents)))
-                            chips = sw.chips
                             mission = sw.mission
-                            autonomy = sw.autonomy
+                            let okAuto = model.map { Swarms.canRunAutonomous($0, s, bonuses) } ?? false
+                            autonomy = (!okAuto && sw.autonomy == 2) ? 1 : clamp(sw.autonomy, 0, 2)
                             oversight = sw.oversight
                             modelChoice = sw.modelID
                             accelChoice = sw.accelID
@@ -1208,9 +1388,11 @@ private struct SwarmCard: View {
                             accelChoice = id
                             let m = s.models.first { $0.id == (modelChoice ?? sw.modelID) }
                             let free = store.derived.free(id) + (sw.paused || id != sw.accelID ? 0 : sw.chips)
-                            chips = max(1, min(free, m.map { Swarms.chipsNeeded($0, accelID: id, agents: Int(pow(10, agentsLog).rounded()), s, store.derived.bonuses) } ?? free))
+                            chips = max(1, min(free, m.map { Swarms.chipsNeeded($0, accelID: id, agents: Int(pow(10, agentsLog).rounded()), s, bonuses) } ?? free))
                         })) {
-                            if store.derived.pools.allSatisfy({ $0.accel.id != sw.accelID }) { Text("\(accel?.name ?? sw.accelID) — none left").tag(sw.accelID) }
+                            if store.derived.pools.allSatisfy({ $0.accel.id != accelID }) {
+                                Text("\(HardwareCatalog.get(accelID)?.name ?? accelID) — none left").tag(accelID)
+                            }
                             ForEach(store.derived.pools) { p in Text("\(p.accel.name) — \(Fmt.int(p.free + (p.accel.id == sw.accelID && !sw.paused ? sw.chips : 0))) for this swarm").tag(p.accel.id) }
                         }
                         .frame(width: 280)
@@ -1220,14 +1402,10 @@ private struct SwarmCard: View {
                             ForEach(SwarmMission.swarmCases) { m in Text(m.rawValue).tag(m) }
                         }
                         .frame(width: 280)
-                        Picker("Autonomy", selection: $autonomy) {
-                            ForEach(0..<3) { i in Text(AgentSwarm.autonomyNames[i]).tag(i) }
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(width: 330)
+                        AutonomyButtonStrip(names: AgentSwarm.autonomyNames, autonomy: $autonomy, autonomousOK: autonomousOK)
                         Text("Oversight")
                         Slider(value: $oversight, in: 0...0.5, step: 0.05).frame(width: 140)
-                        Text("\(Int(oversight * 100))%").font(.callout.monospacedDigit())
+                        Text("\(Int((oversight * 100).rounded()))%").font(.callout.monospacedDigit())
                         Spacer()
                         Button("Apply") {
                             store.act("Swarm retuned") {
@@ -1239,8 +1417,8 @@ private struct SwarmCard: View {
                         .buttonStyle(.borderedProminent)
                     }
                     Picker("Model", selection: $modelChoice) {
-                        ForEach(s.models.filter { !$0.retired && ($0.released || $0.id == sw.modelID) }.sorted { Swarms.agenticX($0) > Swarms.agenticX($1) }) { m in
-                            Text("\(m.name) · \(Swarms.tier(Swarms.quality(m, s)))").tag(UUID?.some(m.id))
+                        ForEach(allModelRows.filter { (!$0.model.retired && $0.model.released) || $0.id == sw.modelID }) { row in
+                            Text("\(row.model.name)\(row.model.retired ? " (retired)" : "") · \(Swarms.tier(row.quality))").tag(UUID?.some(row.id))
                         }
                     }
                     .frame(width: 420)
@@ -1274,7 +1452,7 @@ private struct SwarmCard: View {
         o.budgetMonthly = 1e15
         var team = sw
         team.orgID = o.id
-        let e = AgentOrgs.evaluate(o, members: [team], s, store.derived.bonuses)
+        let e = AgentOrgs.evaluate(o, members: [team], s, bonuses)
         return "about \(Fmt.count(e.workforce)) researcher-equivalents before supervisors, against \(Fmt.count(sw.workforce)) now"
     }
 
@@ -1287,12 +1465,12 @@ private struct SwarmCard: View {
             if let t = sw.targetRunID, let r = s.runs.first(where: { $0.id == t && Training.isLive($0) }) {
                 return "\(Fmt.pct(r.opsCoverage, decimals: 0)) of \(r.design.name)"
             }
-            return "Ops level \(Int(s.swarmOps * 100))%"
-        case .silicon: return "Design level \(Int(s.swarmSilicon * 100))%"
-        case .alignment: return "Safety level \(Int(s.swarmSafety * 100))%"
+            return "Ops level \(Int((s.swarmOps * 100).rounded()))%"
+        case .silicon: return "Design level \(Int((s.swarmSilicon * 100).rounded()))%"
+        case .alignment: return "Safety level \(Int((s.swarmSafety * 100).rounded()))%"
         case .workforce: return Fmt.money(sw.output)
-        case .security: return "Security level \(Int(s.swarmSecurity * 100))%"
-        case .intel: return "Intel level \(Int(s.swarmIntel * 100))%"
+        case .security: return "Security level \(Int((s.swarmSecurity * 100).rounded()))%"
+        case .intel: return "Intel level \(Int((s.swarmIntel * 100).rounded()))%"
         default: return "\(Fmt.count(sw.workforce)) r-eq"
         }
     }

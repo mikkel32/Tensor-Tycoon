@@ -16,7 +16,7 @@ struct RivalWatchTab: View {
         let q = RivalIntel.quality(s)
         let pretrainingCount = rows.reduce(0) { $0 + ($1.outlook.phase == .pretraining ? 1 : 0) }
         let threatCount = rows.reduce(0) { $0 + ($1.threat == .passYou ? 1 : 0) }
-        LazyVStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 18) {
             WatchHero(rows: rows, mine: mine)
             KPIRow {
                 StatTile(title: "In pre-training", value: "\(Fmt.int(pretrainingCount)) of \(Fmt.plural(rows.count, "lab"))",
@@ -43,7 +43,7 @@ struct RivalWatchTab: View {
                                    message: "Once the labs are founded and training, their next models show up here.")
                 }
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 430), spacing: 14)], spacing: 14) {
+                EqualColumns(minWidth: 430, spacing: 14, maxColumns: 4) {
                     ForEach(rows) { r in RivalRunCard(row: r, state: s, open: open) }
                 }
             }
@@ -456,7 +456,7 @@ private struct StrategyBoardCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, 17)
                     if expanded == c.id {
-                        LazyVStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 2) {
                             ForEach(Array(c.playLog.enumerated()), id: \.offset) { _, line in
                                 Text(line).font(.caption2).foregroundStyle(.secondary)
                             }
@@ -653,13 +653,17 @@ private struct RivalRunCard: View {
                 }
                 Meter(value: known ? pre : 0, tint: color)
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .topLeading), count: 3), alignment: .leading, spacing: 10) {
-                WatchMini(label: "Cluster", value: known ? "\(Fmt.count(p.chips)) H100e" : "unknown")
-                WatchMini(label: "Pre-training compute", value: known ? "\(Fmt.flops(p.flops)) FLOP" : "unknown")
-                WatchMini(label: "Rumoured launch", value: RivalIntel.windowText(o))
-                WatchMini(label: "Site", value: known ? p.site : "unknown")
-                WatchMini(label: "Training since", value: known ? p.started.gameMonth : "—")
-                WatchMini(label: "vs your largest run", value: known && s.maxRunCompute > 0 ? "\(Fmt.trim(p.flops / s.maxRunCompute, p.flops > 10 * s.maxRunCompute ? 0 : 1))×" : "—")
+            Grid(alignment: .topLeading, horizontalSpacing: 10, verticalSpacing: 10) {
+                GridRow {
+                    WatchMini(label: "Cluster", value: known ? "\(Fmt.count(p.chips)) H100e" : "unknown")
+                    WatchMini(label: "Pre-training compute", value: known ? "\(Fmt.flops(p.flops)) FLOP" : "unknown")
+                    WatchMini(label: "Rumoured launch", value: RivalIntel.windowText(o))
+                }
+                GridRow {
+                    WatchMini(label: "Site", value: known ? p.site : "unknown")
+                    WatchMini(label: "Training since", value: known ? p.started.gameMonth : "—")
+                    WatchMini(label: "vs your largest run", value: known && s.maxRunCompute > 0 ? "\(Fmt.trim(p.flops / s.maxRunCompute, p.flops > 10 * s.maxRunCompute ? 0 : 1))×" : "—")
+                }
             }
             if let play = row.play {
                 VStack(alignment: .leading, spacing: 3) {
@@ -696,6 +700,7 @@ private struct WatchMini: View {
             Text(value).font(.callout.weight(.semibold).monospacedDigit()).lineLimit(2).minimumScaleFactor(0.7)
             Text(label).font(.caption2).foregroundStyle(.secondary)
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }
 
@@ -747,7 +752,7 @@ private struct RumorFeedCard: View {
                                message: lab == "all" ? "Leaks, supply-chain notes and analyst calls start once a lab begins its next run." : "Try another lab or switch back to All labs.",
                                compact: true)
             }
-            LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
                 ForEach(items) { r in
                     RumorRow(rumor: r, comp: compsByID[r.labID], today: s.date, showLab: lab == "all")
                     if r.id != lastID { Divider() }

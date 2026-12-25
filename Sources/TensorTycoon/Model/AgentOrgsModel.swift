@@ -87,7 +87,7 @@ struct AgentOrg: Codable, Identifiable, Hashable {
     @D var monthOutput: Double = 0
     @D var monthSpend: Double = 0
     @D var monthDays: Double = 0
-    /// Architecture research: progress towards the next technique.
+    /// Legacy (pre-4.4): folded into `GameState.orgTechProgress` in `AgentOrgs.daily`.
     @D var techProgress: Double = 0
     @D var incidents: Int = 0
     /// 3.9: a measurable objective — a metric (`AgentOrgs.metrics`), the target, where it stood when set, and the

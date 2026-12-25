@@ -335,7 +335,7 @@ enum AlienFab {
             guard cut > 0 else { continue }
             var d = s.runs[ri].design
             d.chips -= cut
-            guard Physics.trainingMemory(d, accel: a, bonuses: b).ok else { continue }
+            guard (Physics.trainingMemoryAll(d, bonuses: b) ?? Physics.trainingMemory(d, accel: a, bonuses: b)).ok else { continue }
             s.runs[ri].design.chips = d.chips
             s.runs[ri].note = "Lost \(Fmt.int(cut)) \(a.name) chips; carrying on with \(Fmt.int(d.chips))."
             excess -= cut
@@ -346,7 +346,7 @@ enum AlienFab {
     /// most of the cluster is back). 3.8: any vendor, not just your own silicon; a run you paused by hand stays paused.
     static func resumeRuns(_ s: inout GameState) {
         let stalled = s.runs.indices.filter {
-            s.runs[$0].status == .paused && (s.runs[$0].note.hasPrefix("Paused: not enough") || (HardwareCatalog.get(s.runs[$0].design.accelID)?.vendor == .custom && !s.runs[$0].note.hasPrefix("Paused by you")))
+            s.runs[$0].status == .paused && s.runs[$0].note.hasPrefix("Paused: not enough")
         }
         guard !stalled.isEmpty else { return }
         let b = s.bonuses
@@ -698,19 +698,35 @@ extension GameState {
         }
     }
 
-    /// Stop the part of an own-chip order the line hasn't made yet: what's made ships now, the rest is refunded.
+    /// Stop the part of an own-chip order the line hasn't made yet: what's made ships now (or once the 14-day shipping
+    /// delay has passed), the rest is refunded.
     mutating func cancelOwnChipOrder(_ id: UUID) -> String? {
         guard let i = orders.firstIndex(where: { $0.id == id }), AlienFab.isAlienChip(orders[i].accelID) else { return "Not found." }
         let o = orders[i]
         let made = max(0, min(o.count, Int(o.made ?? 0)))
-        let refund = Double(max(0, o.count - made)) * o.unitCost
+        let unmade = max(0, o.count - made)
+        let ready = GameCalendar.daysBetween(o.ordered, date) >= AlienFab.shipDays
+        let shipDate = GameCalendar.addDays(o.ordered, AlienFab.shipDays)
+        if made > 0 && unmade == 0 && !ready {
+            return "Nothing left to cancel: the \(Fmt.int(made)) finished chips ship on \(shipDate.gameShort)."
+        }
+        let refund = Double(unmade) * o.unitCost
+        let name = HardwareCatalog.get(o.accelID)?.name ?? o.accelID
+        if made > 0 && !ready {
+            orders[i].count = made
+            orders[i].made = Double(made)
+            orders[i].arrives = shipDate
+            cash += refund
+            month.capex -= refund
+            Sim.news(&self, "Cancelled the rest of \(name) order", "\(Fmt.int(made)) already made will ship on \(shipDate.gameShort); \(Fmt.money(refund)) refunded for the \(Fmt.int(unmade)) not yet made.", .company)
+            return nil
+        }
         if made > 0 { owned.append(OwnedBatch(accelID: o.accelID, count: made, siteID: o.siteID, purchased: date, unitCost: o.unitCost)) }
         orders.remove(at: i)
         cash += refund
         month.capex -= refund
         Sim.mergeOwned(&self)
-        let name = HardwareCatalog.get(o.accelID)?.name ?? o.accelID
-        Sim.news(&self, "Cancelled the rest of \(name) order", "\(Fmt.int(made)) already made are shipped; \(Fmt.money(refund)) refunded for the \(Fmt.int(o.count - made)) not yet made.", .company)
+        Sim.news(&self, "Cancelled the rest of \(name) order", "\(Fmt.int(made)) already made are shipped; \(Fmt.money(refund)) refunded for the \(Fmt.int(unmade)) not yet made.", .company)
         return nil
     }
 

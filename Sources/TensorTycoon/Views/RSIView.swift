@@ -406,7 +406,7 @@ private struct RSIRunCard: View {
                     Text("The first checkpoint saves after \(Fmt.plural(run.checkpointEvery, "generation")).").font(.callout).foregroundStyle(.secondary)
                 } else {
                     ScrollView(.horizontal) {
-                        LazyHStack(spacing: 10) {
+                        HStack(spacing: 10) {
                             ForEach(run.checkpoints.reversed()) { cp in
                                 RSICheckpointCard(cp: cp, run: run, index: BenchmarkCatalog.index(profile(c: cp.cMeasured), set: indexSet))
                             }
@@ -438,7 +438,7 @@ private struct RSIRunCard: View {
                 }
             }
             DisclosureGroup("Run log", isExpanded: $showLog) {
-                LazyVStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 3) {
                     ForEach(Array(run.log.prefix(12).enumerated()), id: \.offset) { _, line in
                         Text(line).font(.caption.monospaced())
                             .foregroundStyle(line.localizedCaseInsensitiveContains("incident") || line.localizedCaseInsensitiveContains("hacking") ? Color.orange : Color.secondary)

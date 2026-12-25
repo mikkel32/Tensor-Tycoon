@@ -120,7 +120,6 @@ extension GovMarket {
             s.govMarket.opps[i].protestCost = cost
             let review = o.def?.challenge == "review"
             s.govMarket.opps[i].protestDue = GameCalendar.addDays(s.date, review ? 60 : (o.def?.challenge == "complaint" ? 75 : 100))
-            s.govMarket.losses = max(0, s.govMarket.losses - 1)
             Sim.news(&s, review ? "Evaluation review requested: \(o.sol.title)" : "Protest filed: \(o.sol.title)",
                      review ? "The review committee will report within about two months." : "\(Fmt.money(cost)) in legal fees. A decision is due by \(s.govMarket.opps[i].protestDue!.gameShort).", .company)
         default:

@@ -134,7 +134,8 @@ enum Moonshots {
             guard let end = s.moonshots[i].ends, end <= s.date, let d = s.moonshots[i].def else { continue }
             let m = s.moonshots[i]
             // Falling short of the planned research hurts the odds; putting in more helps a little.
-            let effort = clamp(m.rpTarget > 0 ? m.rpInvested / m.rpTarget : 1, 0.25, 1.5)
+            let rawEffort = m.rpTarget > 0 ? m.rpInvested / m.rpTarget : 1
+            let effort = rawEffort.isFinite ? clamp(rawEffort, 0.25, 1.5) : 1
             let odds = clamp(chance(d, s, partnered: m.partnered) * pow(effort, 0.5), 0.03, 0.97)
             if s.rng.chance(odds) {
                 let perMonth = royalty(d, s, partnered: m.partnered)

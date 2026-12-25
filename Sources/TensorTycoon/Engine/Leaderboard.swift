@@ -92,21 +92,25 @@ enum Leaderboard {
 
     // MARK: Entries
 
-    static func entries(_ s: GameState, set: [Benchmark]? = nil, includeUnreleased: Bool = true) -> [Entry] {
+    static func entries(_ s: GameState, set: [Benchmark]? = nil, includeUnreleased: Bool = true, sortedPublished: [(key: String, value: Date)]? = nil) -> [Entry] {
         let set = set ?? indexSet(s)
         let live = Arena.liveRatings(s)   // 3.9: the live arena's rating where a model has played
+        let published = sortedPublished ?? (s.publishedTech.isEmpty ? [] : s.publishedTech.sorted(by: { $0.key < $1.key }))
         var out: [Entry] = []
         let expected = s.competitors.reduce(s.models.count) { $0 + $1.models.count + $1.openModels.count }
         out.reserveCapacity(expected)
         for comp in s.competitors {
             let def = comp.def
-            for m in comp.models + comp.openModels {
-                let p = profile(m, def: def, boost: Competitors.boost(s, comp.id, at: m.date.decimalYear))
+            let priceScale = 1 - comp.priceCut
+            func append(_ m: CompetitorModel) {
+                let p = profile(m, def: def, boost: Competitors.boost(s, comp.id, at: m.date.decimalYear, sortedPublished: published))
                 out.append(Entry(id: m.id.uuidString, lab: def.name, labID: comp.id, model: m.name, date: m.date, c: m.c, profile: p,
                                  index: BenchmarkCatalog.index(p, set: set), arena: live[m.id.uuidString] ?? competitorArena(m),
-                                 horizon: BenchmarkCatalog.taskHorizonMinutes(p), price: m.price * (1 - comp.priceCut), tps: m.tps,
+                                 horizon: BenchmarkCatalog.taskHorizonMinutes(p), price: m.price * priceScale, tps: m.tps,
                                  open: m.open, isPlayer: false, reasoning: m.reasoning, released: true, paramsB: m.paramsB))
             }
+            for m in comp.models { append(m) }
+            for m in comp.openModels { append(m) }
         }
         for m in s.models where m.released || (includeUnreleased && !m.preview) {
             let p = profile(m)
@@ -165,8 +169,8 @@ enum Leaderboard {
     }
 
     /// The board grouped into labs: one pass over entries the caller already has (no re-scoring), so views can call it per frame.
-    static func labs(_ board: [Entry], state s: GameState) -> [LabRow] {
-        let gone = goneLabs(s)
+    static func labs(_ board: [Entry], state s: GameState, gone precomputedGone: Set<String>? = nil) -> [LabRow] {
+        let gone = precomputedGone ?? goneLabs(s)
         let quarterAgo = GameCalendar.addDays(s.date, -91)
         var byLab: [String: [Entry]] = [:]
         var order: [String] = []
@@ -178,21 +182,34 @@ enum Leaderboard {
         rows.reserveCapacity(order.count)
         var then: [Double?] = []
         then.reserveCapacity(order.count)
+        let byIndex: ((entry: Entry, capability: Double), (entry: Entry, capability: Double)) -> Bool = {
+            if $0.entry.index != $1.entry.index { return $0.entry.index < $1.entry.index }
+            if $0.capability != $1.capability { return $0.capability < $1.capability }
+            if $0.entry.date != $1.entry.date { return $0.entry.date < $1.entry.date }
+            return $0.entry.id > $1.entry.id
+        }
         for id in order {
-            let models = (byLab[id] ?? []).sorted { $0.date != $1.date ? $0.date > $1.date : $0.id < $1.id }
-            let released = models.filter(\.released)
-            let byIndex: (Entry, Entry) -> Bool = {
-                if $0.index != $1.index { return $0.index < $1.index }
-                if $0.capability != $1.capability { return $0.capability < $1.capability }
-                if $0.date != $1.date { return $0.date < $1.date }
-                return $0.id > $1.id
+            let paired = (byLab[id] ?? [])
+                .map { (entry: $0, capability: $0.capability) }
+                .sorted { $0.entry.date != $1.entry.date ? $0.entry.date > $1.entry.date : $0.entry.id < $1.entry.id }
+            let models = paired.map(\.entry)
+            let released = paired.filter(\.entry.released)
+            guard let flagship = (released.max(by: byIndex) ?? paired.max(by: byIndex))?.entry else { continue }
+            var capQuarterAgo: Double? = nil
+            var idxQuarterAgo: Double? = nil
+            var lastRelease: Date? = nil
+            for item in released {
+                let d = item.entry.date
+                if lastRelease == nil || d > lastRelease! { lastRelease = d }
+                if d <= quarterAgo {
+                    if capQuarterAgo == nil || item.capability > capQuarterAgo! { capQuarterAgo = item.capability }
+                    if idxQuarterAgo == nil || item.entry.index > idxQuarterAgo! { idxQuarterAgo = item.entry.index }
+                }
             }
-            guard let flagship = released.max(by: byIndex) ?? models.max(by: byIndex) else { continue }
-            let old = released.filter { $0.date <= quarterAgo }
             rows.append(LabRow(labID: id, lab: flagship.lab, isPlayer: flagship.isPlayer, flagship: flagship, models: models, rank: 0,
-                               rankQuarterAgo: nil, capabilityQuarterAgo: old.map(\.capability).max(),
-                               lastRelease: released.map(\.date).max(), gone: gone.contains(id)))
-            then.append(old.map(\.index).max())
+                               rankQuarterAgo: nil, capabilityQuarterAgo: capQuarterAgo,
+                               lastRelease: lastRelease, gone: gone.contains(id)))
+            then.append(idxQuarterAgo)
         }
         let racing = rows.indices.filter { !rows[$0].gone && rows[$0].flagship.released }
         for i in racing {
@@ -430,11 +447,17 @@ enum BenchLife {
     }
 
     static func contenders(_ s: GameState, until date: Date? = nil) -> [Contender] {
+        let published = s.publishedTech.isEmpty ? [] : s.publishedTech.sorted(by: { $0.key < $1.key })
         var out: [Contender] = []
         for comp in s.competitors {
-            for m in comp.models + comp.openModels where date == nil || m.date <= date! {
-                out.append(Contender(name: m.name, lab: comp.def.name, isPlayer: false, date: m.date,
-                                     profile: Leaderboard.profile(m, def: comp.def, boost: Competitors.boost(s, comp.id, at: m.date.decimalYear))))
+            let def = comp.def
+            for m in comp.models where date == nil || m.date <= date! {
+                out.append(Contender(name: m.name, lab: def.name, isPlayer: false, date: m.date,
+                                     profile: Leaderboard.profile(m, def: def, boost: Competitors.boost(s, comp.id, at: m.date.decimalYear, sortedPublished: published))))
+            }
+            for m in comp.openModels where date == nil || m.date <= date! {
+                out.append(Contender(name: m.name, lab: def.name, isPlayer: false, date: m.date,
+                                     profile: Leaderboard.profile(m, def: def, boost: Competitors.boost(s, comp.id, at: m.date.decimalYear, sortedPublished: published))))
             }
         }
         for m in s.models where m.released {
@@ -450,6 +473,7 @@ enum BenchLife {
     /// (like Artificial Analysis re-scoring old models when the index changes).
     static func refreshIndexes(_ s: inout GameState) {
         let set = Leaderboard.indexSet(s)
+        let published = s.publishedTech.isEmpty ? [] : s.publishedTech.sorted(by: { $0.key < $1.key })
         for i in s.models.indices {
             s.models[i].index = BenchmarkCatalog.index(Leaderboard.profile(s.models[i]), set: set)
         }
@@ -458,11 +482,11 @@ enum BenchLife {
             let id = s.competitors[ci].id
             for mi in s.competitors[ci].models.indices {
                 let m = s.competitors[ci].models[mi]
-                s.competitors[ci].models[mi].index = BenchmarkCatalog.index(Leaderboard.profile(m, def: def, boost: Competitors.boost(s, id, at: m.date.decimalYear)), set: set)
+                s.competitors[ci].models[mi].index = BenchmarkCatalog.index(Leaderboard.profile(m, def: def, boost: Competitors.boost(s, id, at: m.date.decimalYear, sortedPublished: published)), set: set)
             }
             for mi in s.competitors[ci].openModels.indices {
                 let m = s.competitors[ci].openModels[mi]
-                s.competitors[ci].openModels[mi].index = BenchmarkCatalog.index(Leaderboard.profile(m, def: def, boost: Competitors.boost(s, id, at: m.date.decimalYear)), set: set)
+                s.competitors[ci].openModels[mi].index = BenchmarkCatalog.index(Leaderboard.profile(m, def: def, boost: Competitors.boost(s, id, at: m.date.decimalYear, sortedPublished: published)), set: set)
             }
         }
     }

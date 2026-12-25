@@ -77,7 +77,7 @@ private struct HypeHistoryChart: View, Equatable {
     }
 }
 
-private struct HypeGauge: View {
+private struct HypeGauge: View, Equatable {
     let value: Double
 
     var body: some View {
@@ -115,7 +115,7 @@ private struct HypeMeterCard: View {
         Card {
             CardHeader("Hype meter", symbol: "flame.fill", subtitle: "Rests near \(Int(Hype.rest(s))) for a lab with your brand; a show on the calendar pulls it up")
             HStack(alignment: .center, spacing: 18) {
-                HypeGauge(value: s.hype.meter)
+                HypeGauge(value: s.hype.meter).equatable()
                 VStack(alignment: .leading, spacing: 6) {
                     if s.hype.history.count >= 3 {
                         HypeHistoryChart(history: s.hype.history)
@@ -151,7 +151,7 @@ private struct HypeMeterCard: View {
                     .font(.caption).foregroundStyle(.orange)
             }
             if !s.hype.drivers.isEmpty {
-                LazyVStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text("What moved it").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     ForEach(Array(s.hype.drivers.prefix(7).enumerated()), id: \.offset) { _, d in
                         HStack(spacing: 8) {
@@ -250,7 +250,7 @@ private struct StageCard: View {
         }
         if e.kind == .launch {
             if let found = Stage.showModel(s, e) {
-                let rank = Leaderboard.rank(of: found.model.id, in: s)
+                let rank = store.derived.rank(found.model.id)
                 Label(found.release ? "On stage: \(found.model.name), going live on the day (would rank #\(rank))" : "On stage: \(found.model.name) (#\(rank)), released already — the show is its big moment",
                       systemImage: "cube.box.fill")
                     .font(.callout).foregroundStyle(.green)
@@ -380,7 +380,7 @@ private struct LastShowCard: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                LazyVStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(show.beats.enumerated()), id: \.offset) { i, b in
                         HStack(alignment: .top, spacing: 10) {
                             Text(b.clock).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
@@ -416,7 +416,7 @@ private struct ViralCard: View {
         let trending = Array(Set(s.hype.viral.filter { GameCalendar.daysBetween($0.date, s.date) <= 30 }.map(\.hashtag))).sorted()
         // Moments the older systems wrote up (viral demos, jailbreaks, viral papers).
         let elsewhere = s.news.filter { n in
-            n.title.lowercased().contains("viral") && !n.title.hasPrefix("Viral:") && !n.title.hasPrefix("Backlash:") && !n.title.hasPrefix("Going viral")
+            n.title.range(of: "viral", options: .caseInsensitive) != nil && !n.title.hasPrefix("Viral:") && !n.title.hasPrefix("Backlash:") && !n.title.hasPrefix("Going viral")
                 && GameCalendar.daysBetween(n.date, s.date) <= 180
         }.prefix(3)
         Card {
@@ -434,7 +434,7 @@ private struct ViralCard: View {
             if s.hype.viral.isEmpty && elsewhere.isEmpty {
                 EmptyStateView(symbol: "bolt.heart", title: "Nothing has caught fire", message: "Release a model people can use. Hype and a big user base make moments likelier.", compact: true)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.s) {
+                VStack(alignment: .leading, spacing: Theme.Space.s) {
                     ForEach(s.hype.viral.prefix(6)) { v in
                         let accent: Color = v.positive ? .orange : .red
                         HStack(alignment: .top, spacing: 10) {
@@ -507,7 +507,7 @@ private struct SocialFeedCard: View {
         let posts = s.pulse.filter { $0.labs.contains("player") }.prefix(8)
         Card {
             CardHeader(title: "What they're saying about you", symbol: "bubble.left.and.bubble.right.fill",
-                       subtitle: s.buzz["player"].map { "Attention \(Int($0.attention)) · tone \($0.tone >= 0 ? "+" : "")\(Fmt.trim($0.tone, 2)) over \(Pulse.window) days" } ?? "The Pulse, filtered to you") {
+                       subtitle: s.buzz["player"].map { "Attention \(Int($0.attention)) · tone \(Fmt.signed($0.tone, 2)) over \(Pulse.window) days" } ?? "The Pulse, filtered to you") {
                 Button("The Pulse") { store.open(.pulse) }
                     .buttonStyle(.link)
                     .help("Open The Pulse feed and people directory")
@@ -515,7 +515,7 @@ private struct SocialFeedCard: View {
             if posts.isEmpty {
                 EmptyStateView(symbol: "bubble.left", title: "Nobody's talking yet", message: "Tease something, ship something, or win something.", compact: true)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.s) {
+                VStack(alignment: .leading, spacing: Theme.Space.s) {
                     ForEach(Array(posts)) { p in PulsePostRow(post: p, state: s, showLabs: false) }
                 }
             }
@@ -585,7 +585,7 @@ private struct HypeLaunchesCard: View {
             let recentLaunches = Array(s.hype.launches.prefix(6))
             Card {
                 CardHeader("Launches and the hype they spent", symbol: "chart.bar.doc.horizontal", subtitle: "Hype at launch against what the model delivered (rank and progress, on the same scale)")
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(Array(recentLaunches.enumerated()), id: \.offset) { _, l in
                         HStack(spacing: 12) {
                             Text(l.model).font(.callout.weight(.semibold)).frame(width: 140, alignment: .leading).lineLimit(1)

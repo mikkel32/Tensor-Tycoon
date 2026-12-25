@@ -327,7 +327,7 @@ enum Stakeholders {
         case ("rsi_exfil", _):
             if s.gameOver == nil { World.shock(&s, concern: 3, "Leaks about a self-improving model at \(me)") }
         case ("policy_bill", 0), ("policy_bill", 1):
-            tookSide(&s, d.ref, stance: option == 0 ? 1 : -1, was: 0)
+            tookSide(&s, d.ref, stance: option == 0 ? 1 : -1, was: s.world.stances[d.ref] ?? 0)
         case ("sovereign_deal", 0):
             let r = region(of: d, s)
             if let r { s.world.ties[r.rawValue] = GameCalendar.addMonths(s.date, 36) }
@@ -446,7 +446,6 @@ enum Stakeholders {
         s.world.reliabilitySum = 0
         s.world.reliabilityDays = 0
         s.world.breachMax = 0
-        s.world.lastChatPrice = s.chatPrice
         let today = s.date
         s.world.ties = s.world.ties.filter { $0.value > today }
     }
@@ -533,7 +532,7 @@ enum Stakeholders {
             s.world.lastBreachNote = s.date
         }
         // Taking the top spot.
-        if s.history.count >= 2, s.history[s.history.count - 1].rank == 1, s.history[s.history.count - 2].rank > 1 {
+        if s.history.count >= 2, s.history[s.history.count - 1].rank == 1, s.history[s.history.count - 2].rank != 1 {
             move(&s, ["public": 1, "researchers": 2], "Took the #1 spot on the leaderboard")
         }
         // Starting the consumer AI boom yourself.
@@ -551,7 +550,17 @@ enum Stakeholders {
         }
     }
 
-    /// The monthly feedback from researchers' respect, and the robot tax if it passed.
+    /// The Automation Dividend Act: 4% of what agents earn you. Run before `HQ.settleTaxes` so it is deductible in the month incurred.
+    static func settleRobotTax(_ s: inout GameState) {
+        guard s.gameOver == nil, s.world.ready, s.lawsPassed.contains("robot_tax") else { return }
+        let levy = 0.04 * (s.month.revAgents + s.month.revLabor)
+        if levy > 0 {
+            s.cash -= levy
+            s.month.costOther += levy
+        }
+    }
+
+    /// The monthly feedback from researchers' respect.
     static func effects(_ s: inout GameState) {
         // New candidates are a little stronger (or weaker) when researchers rate the lab (or don't).
         let pull = hiringPull(s)
@@ -570,14 +579,6 @@ enum Stakeholders {
         if abs(nudge) >= 0.05 {
             for i in s.employees.indices where s.employees[i].role == .researcher || s.employees[i].role == .safety {
                 s.employees[i].morale = clamp(s.employees[i].morale + nudge, 0, 100)
-            }
-        }
-        // The Automation Dividend Act: 4% of what agents earn you.
-        if s.lawsPassed.contains("robot_tax") {
-            let levy = 0.04 * (s.month.revAgents + s.month.revLabor)
-            if levy > 0 {
-                s.cash -= levy
-                s.month.costOther += levy
             }
         }
     }

@@ -119,7 +119,7 @@ enum Arena {
             out.append(Candidate(id: m.id.uuidString, name: m.name, labID: "player", lab: s.companyName, open: m.openWeights, source: .player(mi)))
         }
         let testing = Set(s.arena.entries.filter { $0.active && $0.anonymous }.map(\.id))
-        for mi in s.models.indices where !s.models[mi].released && testing.contains(s.models[mi].id.uuidString) {
+        for mi in s.models.indices where !s.models[mi].released && !s.models[mi].retired && testing.contains(s.models[mi].id.uuidString) {
             let m = s.models[mi]
             out.append(Candidate(id: m.id.uuidString, name: m.name, labID: "player", lab: s.companyName, open: false, source: .player(mi)))
         }
@@ -196,8 +196,8 @@ enum Arena {
         // New models get a preliminary rating from their first few hundred votes; settled ones were rated long ago.
         let spread = settled ? 8.0 : 35.0
         var e = ArenaEntry(id: c.id, name: c.name, lab: c.lab, labID: c.labID, joined: s.date, open: c.open,
-                           overall: st.overall + rng.gaussian() * spread,
-                           ratings: st.cats.map { $0 > 0 ? $0 + rng.gaussian() * spread : 0 }, truth: st.cats, truthOverall: st.overall)
+                           overall: max(1, st.overall + rng.gaussian() * spread),
+                           ratings: st.cats.map { $0 > 0 ? max(1, $0 + rng.gaussian() * spread) : 0 }, truth: st.cats, truthOverall: st.overall)
         e.seeded = settled
         e.codename = codename
         if settled {
@@ -385,12 +385,12 @@ enum Arena {
         let act = s.arena.entries.indices.filter { s.arena.entries[$0].active }
         guard act.count >= 2 else { return }
         let d = act.reduce(0.0) { $0 + s.arena.entries[$1].truthOverall - s.arena.entries[$1].overall } / Double(act.count)
-        for i in act { s.arena.entries[i].overall += d }
+        for i in act { s.arena.entries[i].overall = max(1, s.arena.entries[i].overall + d) }
         for c in ArenaCategory.allCases {
             let pl = act.filter { s.arena.entries[$0].plays(c) }
             guard pl.count >= 2 else { continue }
             let dc = pl.reduce(0.0) { $0 + s.arena.entries[$1].truth[c.index] - s.arena.entries[$1].ratings[c.index] } / Double(pl.count)
-            for i in pl { s.arena.entries[i].ratings[c.index] += dc }
+            for i in pl { s.arena.entries[i].ratings[c.index] = max(1, s.arena.entries[i].ratings[c.index] + dc) }
         }
     }
 
@@ -415,10 +415,10 @@ enum Arena {
                      .market, good: true)
         }
         let margin = second.map { Int((leader.overall - $0.overall).rounded()) } ?? 0
-        if let r = myRank {
+        if let r = myRank, let m = mine {
             if !quiet && r <= 10 && (s.arena.bestRank == 0 || s.arena.bestRank > 10) && !leaderIsMe {
-                Sim.news(&s, "\(mine!.name) breaks into the \(arena) top 10",
-                         "It sits #\(r) overall at \(Int(mine!.overall.rounded())). A top-10 spot puts it in front of every developer who checks the board before choosing a model.",
+                Sim.news(&s, "\(m.name) breaks into the \(arena) top 10",
+                         "It sits #\(r) overall at \(Int(m.overall.rounded())). A top-10 spot puts it in front of every developer who checks the board before choosing a model.",
                          .company, good: true)
             }
             s.arena.bestRank = s.arena.bestRank == 0 ? r : min(s.arena.bestRank, r)
@@ -451,7 +451,8 @@ enum Arena {
         if !quiet && s.arena.leaderLab != leaderKey && !leaderIsMe && !recent(s.arena.lastLeaderNews, s) {
             if s.arena.leaderLab != "" { s.arena.lastLeaderNews = s.date }
             if s.arena.leaderLab == "player" {
-                let yours = (mine != nil && myRank != nil) ? "; your \(mine!.name) is #\(myRank!)." : "."
+                let yours: String
+                if let m = mine, let r = myRank { yours = "; your \(m.name) is #\(r)." } else { yours = "." }
                 Sim.news(&s, "You lose #1 on \(arena)",
                          "\(Leaderboard.possessive(leader.lab)) \(leader.name) now leads at \(Int(leader.overall.rounded()))\(yours) "
                              + "A stronger release, or more preference tuning, is how labs win it back.",
@@ -676,6 +677,7 @@ extension GameState {
         guard let mi = models.firstIndex(where: { $0.id == id }) else { return "Model not found." }
         let m = models[mi]
         if m.released { return "\(m.name) is already public: it plays under its own name." }
+        if m.retired { return "\(m.name) is retired and cannot enter the arena." }
         if arena.entries.contains(where: { $0.id == id.uuidString && $0.active }) { return "\(m.name) is already on the arena." }
         if arena.entries.filter({ $0.active && $0.anonymous }).count >= Arena.maxAnonymous {
             return "The arena tests at most \(Arena.maxAnonymous) unreleased models per lab at a time. Withdraw one first."
@@ -685,7 +687,6 @@ extension GameState {
             arena.entries[i].active = true
             arena.entries[i].left = nil
             arena.entries[i].codename = code
-            arena.entries[i].leaked = false
         } else {
             var r = GameRNG(seed: rng.next())
             Arena.join(&self, Arena.Candidate(id: id.uuidString, name: m.name, labID: "player", lab: companyName, open: false, source: .player(mi)),

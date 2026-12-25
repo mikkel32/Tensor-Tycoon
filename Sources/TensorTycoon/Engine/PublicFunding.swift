@@ -7,12 +7,19 @@ import Foundation
 /// ask (no dice), so the page shows exactly what a request will cost you in work before you make it.
 enum GovRequests {
     static let maxOpen = 3
+    static let maxOpenFunding = 2
     static let clawbackShare = 0.3
+    static let repeatClawbackStep = 0.15
+    static let maxClawbackShare = 0.75
     static let chipDays = 60
     static let powerDays = 150
     static let powerSteps: [Double] = [100_000, 250_000, 500_000]
     /// The facility a government branch starts with.
     static let facilityKW = 100_000.0
+
+    static func effectiveClawbackShare(_ s: GameState) -> Double {
+        min(maxClawbackShare, clawbackShare + repeatClawbackStep * Double(max(0, s.publicProgram.grantsFailed)))
+    }
 
     static func open(_ s: GameState) -> [GovRequest] { s.publicProgram.grants.filter { $0.status == .active } }
 
@@ -78,7 +85,15 @@ enum GovRequests {
 
     static func blocker(_ s: GameState) -> String? {
         guard s.isPublicProgram else { return "Only a government AI branch can ask the state." }
+        if s.publicProgram.probation { return "New requests are frozen while the programme is on probation." }
+        if s.publicProgram.oversight < 35 { return "Oversight confidence must be at least 35 (currently \(Int(s.publicProgram.oversight))) before requesting more." }
         return open(s).count >= maxOpen ? "You have \(maxOpen) requests with tasks open. Deliver one first." : nil
+    }
+
+    static func fundingBlocker(_ s: GameState) -> String? {
+        if let why = blocker(s) { return why }
+        let openFunding = open(s).filter { $0.kind == .funding }.count
+        return openFunding >= maxOpenFunding ? "You already have \(maxOpenFunding) funding requests open. Deliver one first." : nil
     }
 
     // MARK: Tasks
@@ -103,6 +118,7 @@ enum GovRequests {
             case .release: t >= 2
             case .agency: t >= 3
             case .security: t >= 3 && next <= 5 && (next < 5 || s.year >= 2026)
+            case .safety: s.safetyScore < 93
             default: true
             }
         }
@@ -223,13 +239,23 @@ enum GovRequests {
 
     /// Half of a missed GPU request goes to other agencies: only chips nothing is using, written off at book value.
     static func reclaim(_ s: inout GameState, _ r: GovRequest) -> Int {
-        guard let f = facility(s), let i = s.owned.firstIndex(where: { $0.siteID == f.id && $0.accelID == r.accelID }) else { return 0 }
-        let n = min(r.chips / 2, Economy.pool(s, r.accelID)?.free ?? 0, s.owned[i].count)
-        guard n > 0 else { return 0 }
-        Books.disposed(&s, proceeds: 0, book: Books.book(s.owned[i], chips: n, at: s.date))
-        s.owned[i].count -= n
+        guard let f = facility(s) else { return 0 }
+        var left = min(r.chips / 2, Economy.pool(s, r.accelID)?.free ?? 0)
+        guard left > 0 else { return 0 }
+        let candidates = s.owned.indices
+            .filter { s.owned[$0].siteID == f.id && s.owned[$0].accelID == r.accelID && s.owned[$0].count > 0 }
+            .sorted { (s.owned[$0].unitCost == 0 ? 0 : 1, s.owned[$0].purchased) < (s.owned[$1].unitCost == 0 ? 0 : 1, s.owned[$1].purchased) }
+        var taken = 0
+        for i in candidates {
+            guard left > 0 else { break }
+            let n = min(left, s.owned[i].count)
+            Books.disposed(&s, proceeds: 0, book: Books.book(s.owned[i], chips: n, at: s.date))
+            s.owned[i].count -= n
+            taken += n
+            left -= n
+        }
         s.owned.removeAll { $0.count <= 0 }
-        return n
+        return taken
     }
 
     static func daily(_ s: inout GameState) {
@@ -238,8 +264,13 @@ enum GovRequests {
             let r = s.publicProgram.grants[i]
             if !r.arrived, let at = r.arrives, s.date >= at { deliver(&s, i) }
             let cur = s.publicProgram.grants[i]
-            for j in cur.tasks.indices where !cur.tasks[j].done && measure(cur.tasks[j], cur, s) >= cur.tasks[j].target {
-                s.publicProgram.grants[i].tasks[j].done = true
+            for j in cur.tasks.indices {
+                let task = cur.tasks[j]
+                if task.kind == .hire {
+                    s.publicProgram.grants[i].tasks[j].done = measure(task, cur, s) >= task.target
+                } else if !task.done && measure(task, cur, s) >= task.target {
+                    s.publicProgram.grants[i].tasks[j].done = true
+                }
             }
             let all = s.publicProgram.grants[i].tasks.allSatisfy(\.done)
             if all && (cur.arrived || cur.arrives == nil) {
@@ -255,15 +286,16 @@ enum GovRequests {
             } else if s.date > cur.due {
                 s.publicProgram.grants[i].status = .failed
                 s.publicProgram.grants[i].closed = s.date
+                let share = effectiveClawbackShare(s)
                 s.publicProgram.grantsFailed += 1
-                let withheld = cur.kind == .funding ? cur.amount * clawbackShare : 0
+                let withheld = cur.kind == .funding ? cur.amount * share : 0
                 s.publicProgram.clawback += withheld
                 let taken = cur.kind == .chips ? reclaim(&s, cur) : 0
                 s.publicProgram.oversight = clamp(s.publicProgram.oversight - 8, 0, 100)
                 s.boardConfidence = s.publicProgram.oversight
                 let left = s.publicProgram.grants[i].tasks.filter { !$0.done }.count
                 let cost = withheld > 0
-                    ? ", \(Fmt.money(withheld)) withheld from coming budgets"
+                    ? ", \(Fmt.money(withheld)) (\(Fmt.pct(share, decimals: 0))) withheld from coming budgets"
                     : (cur.kind == .chips ? (taken > 0 ? ", \(Fmt.int(taken)) GPUs reassigned to other agencies" : ", no idle GPUs available to reassign") : "")
                 PublicProgram.note(&s, "Missed \(left) task\(left == 1 ? "" : "s") for “\(cur.title)”: oversight −8\(cost).", good: false)
                 Sim.news(&s, "Commitments missed: \(cur.title)", "\(left) task\(left == 1 ? " was" : "s were") not delivered by \(cur.due.gameShort). Oversight confidence falls\(cost).",
@@ -492,7 +524,8 @@ private extension Double {
 extension GameState {
     /// Ask for money: paid today, with tasks attached.
     mutating func requestGovernmentFunding(_ amount: Double) -> String? {
-        if let why = GovRequests.blocker(self) { return why }
+        guard amount.isFinite else { return "Pick a valid amount." }
+        if let why = GovRequests.fundingBlocker(self) { return why }
         let range = GovRequests.fundingRange(self)
         let a = (clamp(amount, range.lowerBound, range.upperBound) / 100_000).rounded() * 100_000
         guard a > 0 else { return "Pick an amount." }
@@ -526,6 +559,7 @@ extension GameState {
     /// Ask for a bigger facility: new halls and grid capacity, commissioned in 150 days.
     mutating func requestGovernmentPower(_ kw: Double) -> String? {
         if let why = GovRequests.blocker(self) { return why }
+        guard kw.isFinite && kw > 0 && GovRequests.powerSteps.contains(kw) else { return "Pick a valid facility expansion size." }
         if let why = GovRequests.powerBlocker(self) { return why }
         let r = GovRequests.grant(&self, kind: .power, title: "+\(Fmt.watts(kw * 1000)) of facility power", tier: GovRequests.powerTier(kw), powerKW: kw, arrivesIn: GovRequests.powerDays)
         PublicProgram.note(&self, "+\(Fmt.watts(kw * 1000)) granted, commissioned \(r.arrives?.gameShort ?? "soon"), with \(r.tasks.count) tasks due \(r.due.gameShort).", good: true)
@@ -538,6 +572,7 @@ extension GameState {
         guard isPublicProgram, let i = publicProgram.commissions.firstIndex(where: { $0.id == id }) else { return "Not found." }
         let c = publicProgram.commissions[i]
         guard c.status == .offered else { return "That order is no longer open." }
+        guard date <= c.expires else { return "That offer has expired." }
         if Commissions.active(self).count >= Commissions.maxActive { return "You can build for \(Commissions.maxActive) agencies at once. Deliver one first." }
         publicProgram.commissions[i].status = .active
         publicProgram.commissions[i].accepted = date

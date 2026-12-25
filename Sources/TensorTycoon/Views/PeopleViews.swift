@@ -431,8 +431,8 @@ struct NotablePeopleCard: View {
         let mine = s.cast.filter { $0.active && $0.org == "player" }.sorted { $0.stature > $1.stature }
         let gone = s.cast.filter { p in p.org != "player" && (p.lastLab == "player" || p.history.contains { $0.org == "player" }) }
             .sorted { $0.since > $1.since }
-        let empByID = Dictionary(uniqueKeysWithValues: s.employees.map { ($0.id.uuidString, $0) })
-        let starByID = Dictionary(uniqueKeysWithValues: s.stars.profiles.map { ($0.id, $0) })
+        let empByID = Dictionary(s.employees.map { ($0.id.uuidString, $0) }, uniquingKeysWith: { first, _ in first })
+        let starByID = Dictionary(s.stars.profiles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let loyalCount = s.employees.filter { $0.talent == .loyal }.count
         let sabCount = s.stars.profiles.filter { $0.sabbaticalUntil != nil }.count
         Card {
@@ -461,17 +461,21 @@ struct NotablePeopleCard: View {
                                message: "Stars who get a big title, get poached or leave to found a lab make the news — and the Pulse.", compact: true)
             }
             if !mine.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], alignment: .leading, spacing: 10) {
+                EqualColumns(minWidth: 320, spacing: 12) {
                     ForEach(mine.prefix(12)) { p in
                         PersonRow(person: p, state: s, employee: empByID[p.employeeID], star: starByID[p.employeeID], offer: s.stars.offer)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
                 }
             }
             if !gone.isEmpty {
                 Divider()
                 Text("Alumni").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], alignment: .leading, spacing: 10) {
-                    ForEach(gone.prefix(12)) { p in PersonRow(person: p, state: s, showOrg: true) }
+                EqualColumns(minWidth: 320, spacing: 12) {
+                    ForEach(gone.prefix(12)) { p in
+                        PersonRow(person: p, state: s, showOrg: true)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    }
                 }
             }
         }
@@ -501,11 +505,12 @@ struct IndustryBuzzCard: View {
                 EmptyStateView(symbol: "waveform", title: "No buzz yet",
                                message: "The industry hasn't found anything to talk about yet.", compact: true)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 12)], alignment: .leading, spacing: 12) {
+            EqualColumns(minWidth: 280, spacing: 12) {
                 ForEach(Array(rows), id: \.key) { entry in
                     BuzzTile(id: entry.key, buzz: entry.value, state: s) {
                         if entry.key != "player" { open(entry.key) } else { store.open(.pulse) }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
         }

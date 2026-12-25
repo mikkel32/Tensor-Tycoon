@@ -5,6 +5,8 @@ struct CommandPalette: View {
     @Environment(GameStore.self) private var store
     @State private var query = ""
     @State private var selected = 0
+    @State private var cache = PaletteCache()
+    @State private var filteredItems: [Item] = []
     @FocusState private var focused: Bool
 
     struct Item: Identifiable {
@@ -17,8 +19,131 @@ struct CommandPalette: View {
         let run: @MainActor (GameStore) -> Void
     }
 
+    private struct IndexedItem {
+        let item: Item
+        let titleLower: String
+        let hay: String
+
+        init(_ item: Item) {
+            self.item = item
+            self.titleLower = item.title.lowercased()
+            self.hay = (item.title + " " + item.keywords + " " + item.detail).lowercased()
+        }
+    }
+
+    private struct IndexedHardware {
+        let indexed: IndexedItem
+        let searchText: String
+    }
+
+    private struct IndexedTech {
+        let indexed: IndexedItem
+        let searchText: String
+    }
+
+    private struct PaletteCache {
+        var base: [IndexedItem] = []
+        var hardware: [IndexedHardware] = []
+        var tech: [IndexedTech] = []
+    }
+
+    private struct CacheKey: Equatable {
+        let hasGame: Bool
+        let date: Date?
+        let speed: Int
+        let adviceKey: String
+        let decisionsCount: Int
+        let briefingsCount: Int
+        let researchedCount: Int
+        let researchQueueFirst: String
+        let autoResearch: Bool
+        let autoSilicon: Bool
+        let autoOptimizeServing: Bool
+        let simpleMode: Bool
+        let culturePoints: Int
+        let sitesCount: Int
+        let garageKW: Double
+        let canAffordGarage: Bool
+        let cashBucket: Int64
+        let modelsCount: Int
+        let releasedModelsCount: Int
+        let ownedCount: Int
+        let semiDesignsCount: Int
+        let readySemiTotal: Int
+        let epochTier: Int
+        let releaseLicense: String
+        let spotSellEnabled: Bool
+        let honeypotEnabled: Bool
+        let redTeamBounty: Bool
+        let academicPartnerID: String
+        let boardDirectiveID: String
+        let spotMultiplier: Double
+    }
+
+    private static let glossaryIndexed: [GlossaryTerm: IndexedItem] = {
+        var map: [GlossaryTerm: IndexedItem] = [:]
+        map.reserveCapacity(GlossaryTerm.allCases.count)
+        for t in GlossaryTerm.allCases {
+            let item = Item(
+                id: "term-\(t.rawValue)",
+                title: t.title,
+                detail: "Glossary · \(t.category.rawValue) · " + short(t.definition),
+                symbol: "book.closed",
+                keywords: "glossary define definition meaning what is help \(t.category.rawValue) \(t.entry.aliases.joined(separator: " "))"
+            ) {
+                HelpRouter.shared.show(t, in: $0)
+            }
+            map[t] = IndexedItem(item)
+        }
+        return map
+    }()
+
+    private static let allGlossaryIndexed: [IndexedItem] = GlossaryTerm.allCases.compactMap { glossaryIndexed[$0] }
+
+    private var cacheKey: CacheKey {
+        let s = store.state
+        let garageKW = s?.sites.first(where: { $0.kind == .garage }).map { max($0.capacityKW, s?.garagePowerKW ?? 0) } ?? 0
+        let readyTotal = s?.semi.designs.filter(\.inProduction).reduce(0) { acc, d in
+            guard let raw = d.stockMine.first else { return acc }
+            return acc + safeChipInt(raw)
+        } ?? 0
+        let cashVal = s?.cash ?? 0
+        return CacheKey(
+            hasGame: s != nil,
+            date: s?.date,
+            speed: store.speed,
+            adviceKey: store.derived.advice.first.map { "\($0.title)|\($0.screen.rawValue)" } ?? "",
+            decisionsCount: s?.decisions.count ?? 0,
+            briefingsCount: s?.briefings.count ?? 0,
+            researchedCount: s?.researched.count ?? 0,
+            researchQueueFirst: s?.researchQueue.first ?? "",
+            autoResearch: s?.autoResearch ?? false,
+            autoSilicon: s?.ops.autoSilicon ?? false,
+            autoOptimizeServing: s?.ops.autoOptimizeServing ?? false,
+            simpleMode: s?.frontier.simpleMode ?? false,
+            culturePoints: s?.culturePoints ?? 0,
+            sitesCount: s?.sites.count ?? 0,
+            garageKW: garageKW,
+            canAffordGarage: cashVal >= 45_000,
+            cashBucket: cashVal.isFinite ? Int64(clamp(cashVal / 1_000, -1e15, 1e15)) : 0,
+            modelsCount: s?.models.count ?? 0,
+            releasedModelsCount: s?.models.filter({ $0.released && !$0.retired }).count ?? 0,
+            ownedCount: s?.owned.count ?? 0,
+            semiDesignsCount: s?.semi.designs.count ?? 0,
+            readySemiTotal: readyTotal,
+            epochTier: s?.frontier.epochTier ?? 0,
+            releaseLicense: s?.frontier.releaseLicense ?? "",
+            spotSellEnabled: s?.frontier.spotSellEnabled ?? false,
+            honeypotEnabled: s?.frontier.honeypotEnabled ?? false,
+            redTeamBounty: s?.frontier.redTeamBounty ?? false,
+            academicPartnerID: s?.frontier.academicPartnerID ?? "",
+            boardDirectiveID: s?.frontier.boardDirectiveID ?? "",
+            spotMultiplier: s?.frontier.spotMultiplier ?? 0
+        )
+    }
+
     var body: some View {
-        let items = filtered
+        let items = filteredItems
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
@@ -30,7 +155,10 @@ struct CommandPalette: View {
                     .onSubmit { if items.indices.contains(selected) { execute(items[selected]) } }
                     .onKeyPress(.downArrow) { selected = min(selected + 1, max(0, items.count - 1)); return .handled }
                     .onKeyPress(.upArrow) { selected = max(selected - 1, 0); return .handled }
-                    .onChange(of: query) { _, _ in selected = 0 }
+                    .onChange(of: query) { _, newQuery in
+                        selected = 0
+                        filteredItems = Self.filter(cache: cache, query: newQuery)
+                    }
                 if !query.isEmpty {
                     Button { query = "" } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
@@ -97,6 +225,11 @@ struct CommandPalette: View {
                     }
                     .padding(8)
                 }
+                .scrollContentBackground(.visible)
+                .background(Color(nsColor: .windowBackgroundColor))
+                .onScrollPhaseChange { _, phase in
+                    store.setScrollActive(phase != .idle)
+                }
                 .onChange(of: selected) { _, new in
                     if items.indices.contains(new) { proxy.scrollTo(items[new].id) }
                 }
@@ -115,10 +248,24 @@ struct CommandPalette: View {
             .padding(10)
         }
         .frame(width: 560, height: 480)
-        .onAppear { focused = true }
+        .onAppear {
+            rebuildCache()
+            focused = true
+        }
+        .onChange(of: cacheKey) { _, _ in
+            rebuildCache()
+        }
     }
 
-    private var all: [Item] {
+    private func rebuildCache() {
+        let built = Self.buildCache(store: store)
+        cache = built
+        let next = Self.filter(cache: built, query: query)
+        filteredItems = next
+        if selected >= next.count { selected = max(0, next.count - 1) }
+    }
+
+    private static func buildCache(store: GameStore) -> PaletteCache {
         var out: [Item] = []
         let s = store.state
         // v4.2: top-priority Best next move jump opening the single highest-leverage advisor item.
@@ -427,8 +574,10 @@ struct CommandPalette: View {
                 })
             }
             let readySemi = s.semi.designs.filter(\.inProduction).compactMap { d -> (String, Int)? in
-                guard let id = d.chipIDs.first, d.stockMine[0] >= 64 else { return nil }
-                return (id, Int(d.stockMine[0]))
+                guard let id = d.chipIDs.first, let raw = d.stockMine.first else { return nil }
+                let count = safeChipInt(raw)
+                guard count >= 64 else { return nil }
+                return (id, count)
             }
             if let top = readySemi.first, let chip = HardwareCatalog.get(top.0) {
                 let fits = min(top.1, s.totalFitsAcrossSites(for: chip).total)
@@ -466,64 +615,38 @@ struct CommandPalette: View {
             out.append(Item(id: "lab-\(c.id)", title: c.def.name, detail: "Lab profile", symbol: "building.2",
                             keywords: "lab rival profile \(c.id)") { $0.openLab(c.id) })
         }
-        // Matching unresearched, unblocked techniques + accelerators + glossary terms once something is typed.
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
-        if trimmed.count >= 2, let s {
-            let ql = trimmed.lowercased()
-            let accelMatches = HardwareCatalog.everything.filter { a in
-                (Economy.canBuy(a, s) || Economy.canRent(a, s) || s.owned.contains(where: { $0.accelID == a.id }))
-                    && (a.name.lowercased().contains(ql) || a.architecture.lowercased().contains(ql) || a.vendor.rawValue.lowercased().contains(ql))
-            }.prefix(5)
-            for a in accelMatches {
+        var hardware: [IndexedHardware] = []
+        var tech: [IndexedTech] = []
+        if let s {
+            let ownedAccelIDs = Set(s.owned.map(\.accelID))
+            for a in HardwareCatalog.everything where Economy.canBuy(a, s) || Economy.canRent(a, s) || ownedAccelIDs.contains(a.id) {
                 let priceText = Economy.price(a, s).map { Fmt.money($0) } ?? (Economy.rentQuote(a, s).map { "\(Fmt.price($0))/hr" } ?? "")
-                out.append(Item(id: "accel-\(a.id)", title: "Hardware: \(a.name)",
+                let item = Item(id: "accel-\(a.id)", title: "Hardware: \(a.name)",
                                 detail: "\(a.vendor.rawValue) · \(Fmt.memory(a.memoryGB)) \(a.memoryType)\(priceText.isEmpty ? "" : " · \(priceText)")",
                                 symbol: "cpu.fill", keywords: "hardware gpu accelerator buy rent \(a.name) \(a.vendor.rawValue) \(a.architecture)") { st in
                     st.focusAccelID = a.id
                     st.open(.hardware)
-                })
+                }
+                hardware.append(IndexedHardware(
+                    indexed: IndexedItem(item),
+                    searchText: "\(a.name) \(a.architecture) \(a.vendor.rawValue)".lowercased()
+                ))
             }
-            let techMatches = ResearchCatalog.all.filter { item in
-                !s.researched.contains(item.id)
-                    && !ResearchLab.blocked(s, item.id)
-                    && (item.name.lowercased().contains(ql) || item.id.lowercased().contains(ql))
-            }.prefix(6)
-            for item in techMatches {
-                out.append(Item(id: "tech-\(item.id)", title: "Research: \(item.name)",
-                                detail: "\(item.category.rawValue) · \(Fmt.count(Sim.researchCost(item, year: s.year))) RP",
-                                symbol: item.category.symbol, keywords: "research tech tree queue \(item.name) \(item.id)") { st in
+            for item in ResearchCatalog.all where !s.researched.contains(item.id) && !ResearchLab.blocked(s, item.id) {
+                let entry = Item(id: "tech-\(item.id)", title: "Research: \(item.name)",
+                                 detail: "\(item.category.rawValue) · \(Fmt.count(Sim.researchCost(item, year: s.year))) RP",
+                                 symbol: item.category.symbol, keywords: "research tech tree queue \(item.name) \(item.id)") { st in
                     st.researchTab = .tree
                     st.focusTechID = item.id
                     st.open(.research)
-                })
+                }
+                tech.append(IndexedTech(
+                    indexed: IndexedItem(entry),
+                    searchText: "\(item.name) \(item.id)".lowercased()
+                ))
             }
         }
-        // Glossary terms via GlossaryTerm.allCases (including v4.0 and v4.1 additions).
-        let glossarySource: [GlossaryTerm]
-        let glossaryLimit: Int
-        if trimmed.isEmpty {
-            glossarySource = GlossaryTerm.allCases
-            glossaryLimit = GlossaryTerm.allCases.count
-        } else {
-            let stripped = trimmed
-                .split(separator: " ")
-                .filter { $0.lowercased() != "glossary" }
-                .joined(separator: " ")
-            glossarySource = Glossary.search(stripped)
-            glossaryLimit = stripped.isEmpty ? GlossaryTerm.allCases.count : 12
-        }
-        for t in glossarySource.prefix(glossaryLimit) {
-            out.append(Item(
-                id: "term-\(t.rawValue)",
-                title: t.title,
-                detail: "Glossary · \(t.category.rawValue) · " + Self.short(t.definition),
-                symbol: "book.closed",
-                keywords: "glossary define definition meaning what is help \(t.category.rawValue) \(t.entry.aliases.joined(separator: " "))"
-            ) {
-                HelpRouter.shared.show(t, in: $0)
-            })
-        }
-        return out
+        return PaletteCache(base: out.map(IndexedItem.init), hardware: hardware, tech: tech)
     }
 
     private static func screenShortcut(_ screen: Screen) -> String? {
@@ -549,20 +672,40 @@ struct CommandPalette: View {
         return first.count > 110 ? String(first.prefix(108)) + "…" : first
     }
 
-    private var filtered: [Item] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return all }
+    private static func filter(cache: PaletteCache, query: String) -> [Item] {
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else {
+            return cache.base.map(\.item) + allGlossaryIndexed.map(\.item)
+        }
+        let q = trimmed.lowercased()
         let words = q.split(separator: " ").map(String.init)
-        return all.enumerated().compactMap { idx, item -> (Int, Int, Item)? in
-            let hay = (item.title + " " + item.keywords + " " + item.detail).lowercased()
-            guard words.allSatisfy({ hay.contains($0) }) else { return nil }
-            let t = item.title.lowercased()
+        var candidates: [IndexedItem] = []
+        candidates.reserveCapacity(cache.base.count + 24)
+        candidates.append(contentsOf: cache.base)
+        if trimmed.count >= 2 {
+            candidates.append(contentsOf: cache.hardware.lazy.filter { $0.searchText.contains(q) }.prefix(5).map(\.indexed))
+            candidates.append(contentsOf: cache.tech.lazy.filter { $0.searchText.contains(q) }.prefix(6).map(\.indexed))
+        }
+        let stripped = trimmed
+            .split(separator: " ")
+            .filter { $0.lowercased() != "glossary" }
+            .joined(separator: " ")
+        if stripped.isEmpty {
+            candidates.append(contentsOf: allGlossaryIndexed)
+        } else {
+            for t in Glossary.search(stripped).prefix(12) {
+                if let entry = glossaryIndexed[t] { candidates.append(entry) }
+            }
+        }
+        return candidates.enumerated().compactMap { idx, entry -> (Int, Int, Item)? in
+            guard words.allSatisfy({ entry.hay.contains($0) }) else { return nil }
+            let t = entry.titleLower
             let rank: Int
             if t == q { rank = 0 }
             else if t.hasPrefix(q) { rank = 1 }
             else if t.contains(q) { rank = 2 }
             else { rank = 3 }
-            return (rank, idx, item)
+            return (rank, idx, entry.item)
         }
         .sorted { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }
         .map(\.2)

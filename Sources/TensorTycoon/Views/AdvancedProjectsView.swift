@@ -213,18 +213,26 @@ private struct MarketplaceSection: View {
     @State private var sort: MarketSort = .closing
     @State private var proposal: Solicitation? = nil
 
+    private static let topics: [String] = Array(Set(AgencyCatalog.templates.map(\.topic))).sorted()
+
     var body: some View {
         let s = state
         let all = s.advanced.solicitations
+        var oddsByID: [String: AdvancedProjects.Odds] = [:]
+        oddsByID.reserveCapacity(all.count)
+        for sol in all {
+            let price = sol.bid?.price ?? AdvStyle.defaultPrice(sol.type)
+            oddsByID[sol.id] = AdvancedProjects.odds(sol, s, price: price)
+        }
         var list = all.filter { sol in
             (type == nil || sol.type == type) && sol.level <= maxLevel && (region == nil || sol.agencyDef?.region == region)
                 && (topic == nil || sol.templateDef?.topic == topic)
-                && (!biddable || sol.bid != nil || AdvancedProjects.blockers(sol, s).isEmpty)
+                && (!biddable || sol.bid != nil || (oddsByID[sol.id]?.blockers.isEmpty ?? false))
         }
         switch sort {
         case .closing: list.sort { ($0.closes, $0.id) < ($1.closes, $1.id) }
         case .value: list.sort { $0.ceiling > $1.ceiling }
-        case .odds: list.sort { AdvancedProjects.odds($0, s, price: AdvStyle.defaultPrice($0.type)).p > AdvancedProjects.odds($1, s, price: AdvStyle.defaultPrice($1.type)).p }
+        case .odds: list.sort { (oddsByID[$0.id]?.p ?? 0) > (oddsByID[$1.id]?.p ?? 0) }
         }
         return VStack(alignment: .leading, spacing: 14) {
             Card {
@@ -245,7 +253,7 @@ private struct MarketplaceSection: View {
                     .frame(maxWidth: 220)
                     Picker("Topic", selection: $topic) {
                         Text("All topics").tag(String?.none)
-                        ForEach(Array(Set(AgencyCatalog.templates.map(\.topic))).sorted(), id: \.self) { t in Text(t).tag(String?.some(t)) }
+                        ForEach(Self.topics, id: \.self) { t in Text(t).tag(String?.some(t)) }
                     }
                     .frame(maxWidth: 240)
                     Picker("Sort", selection: $sort) {
@@ -263,9 +271,12 @@ private struct MarketplaceSection: View {
                     EmptyStateView(symbol: "tray", title: all.isEmpty ? "No solicitations yet" : "Nothing matches the filters",
                                    message: all.isEmpty ? "Agencies post work at the start of each month." : "Loosen the filters to see more.")
                 }
-            }
-            LazyVGrid(columns: Theme.columns(min: 420), alignment: .leading, spacing: Theme.gap) {
-                ForEach(list) { sol in SolicitationCard(sol: sol, state: s, onPropose: { proposal = sol }) }
+            } else {
+                CardGrid(minWidth: 420, maxColumns: 3) {
+                    ForEach(list) { sol in
+                        SolicitationCard(sol: sol, state: s, odds: oddsByID[sol.id] ?? AdvancedProjects.Odds(), onPropose: { proposal = sol })
+                    }
+                }
             }
             if !s.advanced.bids.isEmpty {
                 Card {
@@ -292,14 +303,14 @@ private struct SolicitationCard: View {
     @Environment(GameStore.self) private var store
     let sol: Solicitation
     let state: GameState
+    let odds: AdvancedProjects.Odds
     let onPropose: () -> Void
     @State private var confirmWithdraw = false
 
     var body: some View {
         let s = state
         let a = sol.agencyDef
-        let price = sol.bid?.price ?? AdvStyle.defaultPrice(sol.type)
-        let o = AdvancedProjects.odds(sol, s, price: price)
+        let o = odds
         Card {
             HStack(alignment: .top) {
                 Image(systemName: a?.symbol ?? "building.columns").font(.title3).foregroundStyle(Color.accentColor).frame(width: 28)
@@ -522,6 +533,8 @@ private struct ProposalSheet: View {
             }
             .padding(22)
         }
+        .scrollContentBackground(.visible)
+        .background(Color(nsColor: .windowBackgroundColor))
         .frame(width: 920, height: 760)
     }
 
@@ -579,6 +592,7 @@ private struct ProgrammeCard: View {
     let state: GameState
     @State private var showLog = false
     @State private var confirmAbandon = false
+    @State private var draftCompute: Double? = nil
 
     var body: some View {
         let s = state
@@ -696,13 +710,27 @@ private struct ProgrammeCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if sol.level > .unclassified {
                         let free = AdvancedProjects.freeCompute(s, sol.level, excluding: p.id)
-                        Text("Cleared compute: \(Fmt.int(Int(p.compute))) of \(Fmt.int(Int(sol.computeH100e))) H100e").font(.caption.weight(.semibold))
                         // 3.9: snap to 8s without overshooting what's free, so dragging to the end doesn't raise an error.
-                        let top = min(free, sol.computeH100e * 1.5)
-                        Slider(value: Binding(get: { p.compute }, set: { v in store.act { $0.setProgrammeCompute(p.id, min(top, (v / 8).rounded() * 8)) } }),
-                               in: 0...max(8, top))
-                            .accessibilityLabel("Cleared compute")
-                            .accessibilityValue("\(Fmt.int(Int(p.compute))) H100e")
+                        let top = max(0, min(free, sol.computeH100e * 1.5))
+                        let sliderMax = max(8, top)
+                        let shown = min(sliderMax, draftCompute ?? p.compute)
+                        Text("Cleared compute: \(Fmt.int(Int(shown.rounded()))) of \(Fmt.int(Int(sol.computeH100e))) H100e").font(.caption.weight(.semibold))
+                        Slider(
+                            value: Binding(
+                                get: { shown },
+                                set: { v in draftCompute = min(top, (v / 8).rounded() * 8) }
+                            ),
+                            in: 0...sliderMax,
+                            onEditingChanged: { editing in
+                                if !editing, let val = draftCompute {
+                                    draftCompute = nil
+                                    store.act { $0.setProgrammeCompute(p.id, val) }
+                                }
+                            }
+                        )
+                        .disabled(top <= 0 && p.compute <= 0)
+                        .accessibilityLabel("Cleared compute")
+                        .accessibilityValue("\(Fmt.int(Int(shown.rounded()))) H100e")
                         Text("\(Fmt.int(Int(free))) H100e free in accredited facilities.").font(.caption2).foregroundStyle(.secondary)
                     } else {
                         Text("Compute: \(Fmt.int(Int(sol.computeH100e))) H100e rented in the cloud, billed to the contract.").font(.caption).foregroundStyle(.secondary)
@@ -710,7 +738,7 @@ private struct ProgrammeCard: View {
                     if sol.level.agentsAllowed {
                         Picker("Agent swarm", selection: Binding(get: { p.swarm }, set: { id in store.act { $0.setProgrammeSwarm(p.id, id) } })) {
                             Text("None").tag(UUID?.none)
-                            ForEach(s.swarms.filter { $0.orgID == nil }) { sw in Text("\(sw.name) (\(Fmt.count(sw.active)) agents)").tag(UUID?.some(sw.id)) }
+                            ForEach(s.swarms.filter { $0.orgID == nil || $0.id == p.swarm }) { sw in Text("\(sw.name) (\(Fmt.count(sw.active)) agents)").tag(UUID?.some(sw.id)) }
                         }
                         .font(.caption)
                         if p.swarm != nil {
@@ -868,8 +896,10 @@ private struct FacilitiesSection: View {
     var body: some View {
         let s = state
         let sizes = AdvancedProjects.sizes(kind, s.year)
-        let capacity = sizes[min(sizeIndex, sizes.count - 1)]
+        let safeSizeIndex = max(0, min(sizeIndex, max(0, sizes.count - 1)))
+        let capacity = sizes[safeSizeIndex]
         let q = AdvancedProjects.quote(kind, level: level, capacity: capacity, s.year)
+        let closingFacility = closing.flatMap { id in s.advanced.facilities.first { $0.id == id } }
         // A confidential science annex goes on one of your science labs; everything else on a site.
         let annex = kind == .confidentialScience
         let sites = AdvancedProjects.sitesFor(kind, s, level: level)
@@ -912,17 +942,6 @@ private struct FacilitiesSection: View {
                             Spacer()
                             // 3.9: closing loses the build cost and can strip running programmes; confirm with both spelled out.
                             Button(f.isReady(s.date) ? "Close…" : "Cancel build…") { closing = f.id }.buttonStyle(.link).font(.caption)
-                                .confirmationDialog("Close \(f.name)?", isPresented: Binding(get: { closing == f.id }, set: { if !$0 { closing = nil } }),
-                                                    titleVisibility: .visible) {
-                                    Button(f.isReady(s.date) ? "Close it" : "Cancel the build", role: .destructive) {
-                                        let refund = AdvancedProjects.closeRefund(s, f)
-                                        store.mutate { $0.closeFacility(f.id) }
-                                        store.show(refund > 0 ? "\(f.name) cancelled; \(Fmt.money(refund)) back" : "\(f.name) closed")
-                                    }
-                                    Button("Keep it", role: .cancel) {}
-                                } message: {
-                                    Text(AdvancedProjects.closeWarning(s, f.id))
-                                }
                         }
                     }
                     Divider()
@@ -941,6 +960,22 @@ private struct FacilitiesSection: View {
                     Text("Photos are illustrative stand-ins (a small server room, datacenter halls and aisles, a workshop bench, a teaching lab), not your facilities and not any real classified site.")
                         .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                 }
+                .confirmationDialog(
+                    closingFacility.map { "Close \($0.name)?" } ?? "Close facility?",
+                    isPresented: Binding(get: { closingFacility != nil }, set: { if !$0 { closing = nil } }),
+                    titleVisibility: .visible,
+                    presenting: closingFacility
+                ) { f in
+                    Button(f.isReady(s.date) ? "Close it" : "Cancel the build", role: .destructive) {
+                        let refund = AdvancedProjects.closeRefund(s, f)
+                        store.mutate { $0.closeFacility(f.id) }
+                        store.show(refund > 0 ? "\(f.name) cancelled; \(Fmt.money(refund)) back" : "\(f.name) closed")
+                        closing = nil
+                    }
+                    Button("Keep it", role: .cancel) { closing = nil }
+                } message: { f in
+                    Text(AdvancedProjects.closeWarning(s, f.id))
+                }
                 Card {
                     CardHeader("Build a facility", symbol: "hammer.fill")
                     Picker("Kind", selection: $kind) {
@@ -953,10 +988,14 @@ private struct FacilitiesSection: View {
                     }
                     .pickerStyle(.segmented)
                     .onChange(of: level) { _, _ in siteID = nil }
-                    Picker("Size", selection: $sizeIndex) {
+                    Picker("Size", selection: Binding(get: { safeSizeIndex }, set: { sizeIndex = $0 })) {
                         ForEach(Array(sizes.enumerated()), id: \.offset) { i, c in Text("\(Fmt.int(Int(c))) \(kind.unit)").tag(i) }
                     }
                     .pickerStyle(.segmented)
+                    .onChange(of: sizes.count) { _, n in
+                        let maxIdx = max(0, n - 1)
+                        if sizeIndex > maxIdx { sizeIndex = maxIdx }
+                    }
                     if annex {
                         Picker("Science lab", selection: Binding(get: { lab?.id }, set: { siteID = $0 })) {
                             if labs.isEmpty { Text("No suitable lab").tag(UUID?.none) }
@@ -986,7 +1025,7 @@ private struct FacilitiesSection: View {
                             ? blockers.first
                             : (insideSite && q.kw > freeKW
                                 ? "Needs \(Fmt.watts(q.kw * 1000)) free power at \(site?.name ?? "this site") (\(Fmt.watts(max(0, freeKW) * 1000)) free)."
-                                : (s.cash < q.capex ? "Needs \(Fmt.money(q.capex)) cash; you have \(Fmt.money(s.cash))." : nil)))
+                                : (s.cash < q.capex ? "Needs \(Fmt.money(q.capex)) cash; you have \(Fmt.money(max(0, s.cash)))." : nil)))
                     ForEach(blockers, id: \.self) { b in RequirementLine(ok: false, text: b) }
                     if blockers.isEmpty, let buildReason {
                         RequirementLine(ok: false, text: buildReason)
@@ -1047,6 +1086,7 @@ private struct ClearancesCard: View {
 
     var body: some View {
         let s = state
+        let clearancesByEmployee = Dictionary(s.advanced.clearances.map { ($0.employee, $0) }, uniquingKeysWith: { a, _ in a })
         let people = s.employees.filter { roleFilter == nil || $0.role == roleFilter }.sorted { ($0.role.rawValue, -$0.skill) < ($1.role.rawValue, -$1.skill) }
         Card {
             CardHeader(title: "Clearances", symbol: "person.badge.shield.checkmark.fill",
@@ -1058,7 +1098,7 @@ private struct ClearancesCard: View {
                 .frame(maxWidth: 200)
             }
             ForEach(people.prefix(60)) { e in
-                let c = s.advanced.clearances.first { $0.employee == e.id }
+                let c = clearancesByEmployee[e.id]
                 let level = c?.level ?? 0
                 HStack {
                     Text(e.name).font(.callout).frame(width: 170, alignment: .leading)
@@ -1081,7 +1121,8 @@ private struct ClearancesCard: View {
                                     store.act("Investigation started") { $0.requestClearance(e.id, level: l) }
                                 }
                                 .buttonStyle(.bordered).controlSize(.small)
-                                .help("\(Fmt.money(cCost)), about \(Int(AdvancedProjects.clearanceMonths(l))) months\(s.cash < cCost ? " (insufficient cash)" : "")")
+                                .disabled(s.cash < cCost)
+                                .help("\(Fmt.money(cCost)), about \(Int(AdvancedProjects.clearanceMonths(l))) months\(s.cash < cCost ? " (insufficient cash; you have \(Fmt.money(max(0, s.cash))))" : "")")
                             }
                         }
                     }
@@ -1102,6 +1143,8 @@ private struct AgenciesSection: View {
         let home = AdvancedProjects.homeRegion(s)
         let country = AdvancedProjects.homeCountry(s)
         let legacies = AdvancedProjects.legacyLines(s)
+        let programmesByAgency = Dictionary(grouping: s.advanced.programmes, by: \.sol.agency)
+        let rivalsByAgency = Dictionary(grouping: s.advanced.rivalProgrammes, by: \.agency)
         VStack(alignment: .leading, spacing: Theme.gap) {
             if !legacies.isEmpty {
                 Card {
@@ -1111,11 +1154,16 @@ private struct AgenciesSection: View {
             }
             Text("Each agency spends from a yearly budget that follows the year, public concern, its region's rules and the economy (growth below trend cuts it). Every award — yours or a rival lab's — draws it down: a busy agency posts less and smaller work, and one whose budget falls below its commitments cancels programmes. Top Secret work goes only to labs an agency already trusts with Secret work.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            LazyVGrid(columns: Theme.columns(min: 380), alignment: .leading, spacing: Theme.gap) {
+            CardGrid(minWidth: 380, maxColumns: 3) {
                 ForEach(AgencyCatalog.all) { a in
                     let rating = AdvancedProjects.rating(s, a.id)
                     let levels = Classification.allCases.filter { AdvancedProjects.eligible(home: home, country: country, agency: a, level: $0) }
-                    let done = s.advanced.programmes.filter { $0.sol.agency == a.id }
+                    let done = programmesByAgency[a.id] ?? []
+                    let budget = AdvancedProjects.agencyBudget(a, s)
+                    let committed = AdvancedProjects.obligations(a, s)
+                    let trust = AdvancedProjects.trust(s, a.id)
+                    let rivals = rivalsByAgency[a.id] ?? []
+                    let recession = AdvancedProjects.recessionFactor(s, a.region)
                     Card {
                         HStack(alignment: .top) {
                             Image(systemName: a.symbol).font(.title3).foregroundStyle(Color.accentColor).frame(width: 28)
@@ -1124,13 +1172,9 @@ private struct AgenciesSection: View {
                                 Text("\(a.short) · \(a.kind.label) · \(a.homeName)\(a.country.isEmpty ? "" : " (\(a.region.short))")").font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text(Fmt.money(AdvancedProjects.agencyBudget(a, s)) + "/yr").font(.callout.monospacedDigit())
+                            Text(Fmt.money(budget) + "/yr").font(.callout.monospacedDigit())
                         }
                         Text(a.blurb).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        let budget = AdvancedProjects.agencyBudget(a, s)
-                        let committed = AdvancedProjects.obligations(a, s)
-                        let trust = AdvancedProjects.trust(s, a.id)
-                        let rivals = s.advanced.rivalProgrammes.filter { $0.agency == a.id }
                         SpecRow(label: "Committed this year", value: committedText(committed, budget), tone: committedTone(committed, budget))
                         SpecRow(label: "Your record", value: rating == 0 ? "None yet" : Fmt.signed(rating, 1), tone: rating == 0 ? nil : Tone.sign(rating))
                         if trust != 0 || levels.contains(.secret) {
@@ -1142,8 +1186,8 @@ private struct AgenciesSection: View {
                         SpecRow(label: "Standing with \(a.region.short) government", value: Fmt.trim(AdvancedProjects.standing(s, a.region), 0))
                         SpecRow(label: "Work open to you", value: levels.isEmpty ? "None" : levels.map(\.short).joined(separator: ", "))
                         if let l = a.lever { SpecRow(label: "Budget follows", value: "\(a.region.short) \(l.phrase) (and its sovereign-AI programme)") }
-                        if AdvancedProjects.recessionFactor(s, a.region) < 0.995 {
-                            SpecRow(label: "Cut for a slow economy", value: Fmt.signedPct(AdvancedProjects.recessionFactor(s, a.region) - 1), tone: .warning)
+                        if recession < 0.995 {
+                            SpecRow(label: "Cut for a slow economy", value: Fmt.signedPct(recession - 1), tone: .warning)
                         }
                         if !done.isEmpty {
                             Text("Programmes: " + done.map { "\($0.sol.title) (\($0.status.title.lowercased()))" }.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary)

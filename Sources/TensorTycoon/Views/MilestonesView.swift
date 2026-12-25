@@ -182,7 +182,7 @@ private struct MilestoneNextUpCard: View {
                                message: filter == nil ? "Your world has cleared all \(MilestoneCatalog.all.count) milestones." : "Check the Further out or Timeline sections below for \(filter!.label) milestones.",
                                compact: true)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(next) { ms in
                         let gap = Milestones.gap(playerScores, ms)
                         let bottleneck = milestoneBottleneck(playerScores, ms)
@@ -259,7 +259,7 @@ private struct MilestoneProgressCard: View {
                 Text(filter == nil ? "Every open milestone is cleared." : "No open milestones require \(filter!.label).")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(Array(open.prefix(8))) { ms in
                         MilestoneProgressRow(ms: ms, scores: released)
                     }
@@ -273,7 +273,7 @@ private struct MilestoneProgressCard: View {
             if !mine.isEmpty {
                 Divider()
                 Text("Firsts you hold (\(Fmt.int(mine.count)))").font(.caption.weight(.semibold))
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(mine) { w in MilestoneWinRow(win: w, color: .green) }
                 }
             }
@@ -362,7 +362,7 @@ private struct MilestoneTimelineCard: View {
                                message: filter == nil ? "Milestones appear here as soon as a released model clears one." : "Check the open milestones below to see what's required for \(filter!.label).",
                                compact: true)
             } else {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(wins) { w in
                         if let ms = byID[w.id] {
                             HStack(alignment: .top, spacing: 10) {
@@ -421,7 +421,7 @@ private struct MilestoneOpenCard: View {
             Card {
                 CardHeader("Further out", symbol: "binoculars.fill",
                            subtitle: "Still open, by when forecasters expect them · \(Fmt.plural(rest.count, "milestone"))")
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
                     ForEach(rest) { ms in
                         let gap = Milestones.gap(playerScores, ms)
                         let bottleneck = milestoneBottleneck(playerScores, ms)

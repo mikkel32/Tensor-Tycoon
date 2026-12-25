@@ -135,11 +135,15 @@ struct SciDiscovery: Codable, Identifiable, Hashable {
     var title: String
     /// How far the project took it: 0.35 at discovery, 1 when commercialised (see Science.levels).
     var level: Double = 0.35
+    /// Highest level already paid by spin-out milestones (never decreases on cancel or dead end).
+    @D var paidLevel: Double = 0
     var commercialised: Date? = nil
     /// The project died at or after the prototype: lab-scale only.
     var labScaleOnly = false
     var choice: String = ""
     var choiceDate: Date? = nil
+    /// When the paper was actually submitted to a conference (nil while held or awaiting a window).
+    @D var publishDate: Date? = nil
     /// The moonshot it fed.
     var moonshot: String = ""
     /// A rival lab published it first (worth less, can't be kept secret for long).
@@ -609,6 +613,9 @@ enum Science {
             // A real result that can't be turned into a product: it stays a lab-scale result.
             s.science.projects[i].status = .stalled
             s.science.discoveries[k].labScaleOnly = true
+            if s.science.discoveries[k].sciChoice == .spinout {
+                s.science.discoveries[k].paidLevel = max(s.science.discoveries[k].paidLevel, s.science.discoveries[k].level)
+            }
             s.science.discoveries[k].level = min(s.science.discoveries[k].level, 0.5)
             let why = st == .manufacturing ? "The science is real, but it can't be made at volume at a price anyone would pay." : "The result holds, but it won't become a product as it stands."
             Sim.news(&s, "\(d.name) stops at \(name.lowercased())",
@@ -723,6 +730,9 @@ enum Science {
     static func blocker(_ s: GameState, _ disc: SciDiscovery, _ c: SciChoice, moonshot: String? = nil) -> String? {
         guard disc.choice.isEmpty else { return "Already decided: \(disc.sciChoice?.label.lowercased() ?? disc.choice)." }
         guard let d = disc.projectDef else { return "Unknown discovery." }
+        if c == .publish, let why = AdvancedProjects.publicationBlock(s, d.field) {
+            return why
+        }
         if c == .moonshot {
             let target = moonshot ?? feedable(s, d)
             guard let m = target, let ms = s.moonshots.first(where: { $0.id == m }), ms.status == .running || ms.status == .offered else {
@@ -766,8 +776,11 @@ enum Science {
     /// A spun-out discovery that gets further pays its milestone.
     static func spinoutMilestone(_ s: inout GameState, _ k: Int, from before: Double) {
         let disc = s.science.discoveries[k]
-        guard disc.sciChoice == .spinout, disc.level > before + 1e-9, let d = disc.projectDef else { return }
-        let cash = spinoutCash(d, level: disc.level - before, s, scooped: !disc.scooped.isEmpty)
+        guard disc.sciChoice == .spinout, let d = disc.projectDef else { return }
+        let floorLevel = max(disc.paidLevel, before)
+        guard disc.level > floorLevel + 1e-9 else { return }
+        let cash = spinoutCash(d, level: disc.level - floorLevel, s, scooped: !disc.scooped.isEmpty)
+        s.science.discoveries[k].paidLevel = max(disc.paidLevel, disc.level)
         s.cash += cash
         s.month.oneOffIncome += cash
         s.science.spinoutCash += cash
@@ -891,13 +904,11 @@ enum Science {
             s.science.discoveries[k].rivalLab = rival
             Sim.news(&s, "Kept in-house: \(d.headline)", "No paper, no patent. The edge is yours until someone else gets there.", .research)
         case .publish:
-            publish(&s, d, title: d.headline)
-            s.brand = min(100, s.brand + 1)
-            Stakeholders.move(&s, ["researchers": 2], "Published a discovery openly: \(d.headline)")
-            for other in SciField.allCases where other != d.field && ScienceCatalog.field(other).effect == f.effect { bumpMomentum(&s, other, 0.01) }
-            published(&s, d, key: key)
+            publish(&s, d, title: d.headline, discovery: id)
         case .spinout:
-            let cash = spinoutCash(d, level: s.science.discoveries[k].level, s, scooped: scooped)
+            let floorLevel = s.science.discoveries[k].paidLevel
+            let cash = spinoutCash(d, level: max(0, s.science.discoveries[k].level - floorLevel), s, scooped: scooped)
+            s.science.discoveries[k].paidLevel = max(floorLevel, s.science.discoveries[k].level)
             s.cash += cash
             s.month.oneOffIncome += cash
             s.science.spinoutCash += cash
@@ -934,7 +945,7 @@ enum Science {
     /// with the paper the team sends through the call) and whose reviews are still ahead; otherwise it waits for the
     /// next such window (checked daily).
     @discardableResult
-    static func publish(_ s: inout GameState, _ d: SciProjectDef, title: String) -> Bool {
+    static func publish(_ s: inout GameState, _ d: SciProjectDef, title: String, discovery: UUID? = nil) -> Bool {
         // 3.8: classified work in the field holds the paper (Secret: until it ends; controlled: pre-publication review).
         if AdvancedProjects.paperHeld(&s, key: d.id, field: d.field) {
             s.science.toPublish.removeAll { $0 == d.id }
@@ -949,6 +960,19 @@ enum Science {
                   !s.decisions.contains(where: { $0.kind == Conferences.cfpKind && $0.ref.hasPrefix("\(v.id)|\(y)|") }) else { continue }
             Conferences.submit(&s, v, y, Conferences.Candidate(source: "sci:\(d.id)", title: title, item: nil), reveal: false)
             s.science.toPublish.removeAll { $0 == d.id }
+            let f = ScienceCatalog.field(d.field)
+            s.brand = min(100, s.brand + 1)
+            Stakeholders.move(&s, ["researchers": 2], "Published a discovery openly: \(d.headline)")
+            for other in SciField.allCases where other != d.field && ScienceCatalog.field(other).effect == f.effect { bumpMomentum(&s, other, 0.01) }
+            let key: String
+            if let k = discovery.flatMap({ id in s.science.discoveries.firstIndex { $0.id == id } })
+                ?? s.science.discoveries.firstIndex(where: { $0.def == d.id && $0.sciChoice == .publish && $0.publishDate == nil }) {
+                s.science.discoveries[k].publishDate = s.date
+                key = "\(s.science.discoveries[k].id)"
+            } else {
+                key = d.id
+            }
+            published(&s, d, key: key)
             return true
         }
         if !s.science.toPublish.contains(d.id) {
@@ -1236,7 +1260,8 @@ enum Science {
         }
         for d in s.science.discoveries {
             guard let def = d.projectDef else { continue }
-            if d.sciChoice == .publish, let when = d.choiceDate, when.decimalYear + 0.5 <= y {
+            let publishedAt = d.publishDate ?? (s.science.toPublish.contains(d.def) ? nil : d.choiceDate)
+            if d.sciChoice == .publish, let when = publishedAt, when.decimalYear + 0.5 <= y {
                 t[ScienceCatalog.effect(def), default: 0] += 0.5 * strength(d)
             } else if d.rivalCaughtUp && d.rivalLab == lab, let when = d.rivalDate, when.decimalYear <= y {
                 t[ScienceCatalog.effect(def), default: 0] += def.size * 0.35
@@ -1342,7 +1367,7 @@ enum Science {
     /// The follow-ups on offer, the policy's default first: keep (selective, secretive) or nothing more (open).
     static func breakthroughCodes(_ s: GameState, tech: String, open: Bool) -> [String] {
         var out = open ? ["published"] : ["keep", "publish"]
-        if let buyer = ResearchLab.licenseBuyers(s, tech: tech).first(where: { !$0.rival }) ?? ResearchLab.licenseBuyers(s, tech: tech).first {
+        if !open, let buyer = ResearchLab.licenseBuyers(s, tech: tech).first(where: { !$0.rival }) ?? ResearchLab.licenseBuyers(s, tech: tech).first {
             out.append("license:\(buyer.id)")
         }
         return out.count > 1 ? out : []
@@ -1435,12 +1460,13 @@ enum Science {
             Sim.news(&s, "Your \(b.title) paper draws wide acclaim", "Open science wins researchers' respect — expect rival labs to reproduce it within about six months at half the effect.", .research, good: true)
         default:
             guard code.hasPrefix("license:") else { return "Unknown choice." }
+            guard b.choice.isEmpty else { return "Already decided." }
             let buyer = String(code.dropFirst("license:".count))
             let offer = ResearchLab.licenseBuyers(s, tech: b.tech).first { $0.id == buyer }
             if let why = s.licenseExotic(b.tech, to: buyer) { return why }
             s.science.breakthroughs[k].licensee = offer?.name ?? buyer
             s.science.breakthroughs[k].upfront = offer?.upfront ?? 0
-            if s.science.breakthroughs[k].choice.isEmpty { s.science.breakthroughs[k].choice = "license" }
+            s.science.breakthroughs[k].choice = "license"
         }
         s.science.breakthroughs[k].choiceDate = s.date
         return nil
@@ -1597,6 +1623,7 @@ extension GameState {
     mutating func buildLab(_ kind: LabKind, site: String, staff: Int = 8) -> String? {
         guard ScienceCatalog.siteByID[site] != nil else { return "Pick a city." }
         if science.labs.count >= 2, let why = Progression.blocker(self, .institutes) { return why }   // 3.8: Hyperscaler
+        let staff = max(0, staff)
         let def = ScienceCatalog.lab(kind)
         let cost = Science.capex(kind, site: site, self)
         let hires = Double(staff) * Science.salary(site, self) * 0.15
@@ -1636,11 +1663,13 @@ extension GameState {
     }
 
     mutating func hireScientists(_ id: UUID, _ n: Int) -> String? {
+        guard n > 0 else { return nil }
         guard let i = science.labs.firstIndex(where: { $0.id == id }) else { return "No such lab." }
         let lab = science.labs[i]
         let room = Science.staffCap(lab) - lab.staff
         guard room > 0 else { return "\(lab.name) is full (\(lab.staff) people)." }
         let k = min(n, room)
+        guard k > 0 else { return nil }
         let fee = Double(k) * Science.salary(lab.site, self) * 0.15
         guard cash >= fee else { return "Recruiting costs \(Fmt.money(fee)); you have \(Fmt.money(cash))." }
         var total = lab.skill * Double(lab.staff)
@@ -1725,7 +1754,11 @@ extension GameState {
         science.projects[i].attempts = 0
         science.projects[i].stageStarted = date
         science.projects[i].spent += c
-        if let disc = p.discovery, let k = science.discoveries.firstIndex(where: { $0.id == disc }) { science.discoveries[k].labScaleOnly = false }
+        if let disc = p.discovery, let k = science.discoveries.firstIndex(where: { $0.id == disc }) {
+            science.discoveries[k].labScaleOnly = false
+            let bestPassed = p.log.filter { $0.outcome == "passed" }.compactMap { SciStage(rawValue: $0.stage).flatMap { Science.levels[$0] } }.max() ?? 0
+            science.discoveries[k].level = max(science.discoveries[k].level, max(science.discoveries[k].paidLevel, bestPassed))
+        }
         Science.book(&self, c)
         Sim.news(&self, "Project resumed: \(d.name)", "Back at \(Science.stageName(p.currentStage, d.field).lowercased()) in the \(lab.name), with fresh ideas. The stage costs \(Fmt.money(c)) again.", .research, image: lab.def.image)
         return nil
@@ -1780,6 +1813,9 @@ extension Science {
     static func stopAtLabScale(_ s: inout GameState, project p: SciProject) {
         guard let disc = p.discovery, let k = s.science.discoveries.firstIndex(where: { $0.id == disc }) else { return }
         s.science.discoveries[k].labScaleOnly = true
+        if s.science.discoveries[k].sciChoice == .spinout {
+            s.science.discoveries[k].paidLevel = max(s.science.discoveries[k].paidLevel, s.science.discoveries[k].level)
+        }
         s.science.discoveries[k].level = min(s.science.discoveries[k].level, 0.5)
     }
 }

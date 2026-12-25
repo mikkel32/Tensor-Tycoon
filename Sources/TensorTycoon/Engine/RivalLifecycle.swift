@@ -110,8 +110,8 @@ enum RivalLifecycle {
     // MARK: Monthly
 
     static func monthly(_ s: inout GameState, _ snap: MarketSnapshot) {
-        guard s.year >= RivalHistory.end else { return }
         if s.lifecycleSalt.isEmpty { s.lifecycleSalt = String(s.rng.state, radix: 36) }
+        guard s.year >= RivalHistory.end else { return }
         moods(&s)
         settleDeals(&s)
         if !consolidate(&s) { found(&s) }
@@ -275,14 +275,12 @@ enum RivalLifecycle {
         let color = (0..<palette.count).map { palette[(c0 + $0) % palette.count] }.first { !usedColors.contains($0) } ?? palette[c0 % palette.count]
         let s0 = Int(roll(s, key + "symbol") * Double(symbols.count))
         let symbol = (0..<symbols.count).map { symbols[($0 + s0) % symbols.count] }.first { !usedSymbols.contains($0) } ?? symbols[s0 % symbols.count]
-        let first = NameBank.first[Int(roll(s, key + "ceo1") * Double(NameBank.first.count)) % NameBank.first.count]
-        let last = NameBank.last[Int(roll(s, key + "ceo2") * Double(NameBank.last.count)) % NameBank.last.count]
         let hash = String(UInt64(roll(s, key + "id") * 1_679_616), radix: 36)
         let now = s.date.ym
         let firstModel = now.adding(months: kind == .sovereign ? 11 + Int(roll(s, key + "first") * 4) : 7 + Int(roll(s, key + "first") * 4))
         var spec = CustomLabSpec(
             id: "lab-\(root.lowercased())-\(hash)", kind: kind, name: "\(root) \(suffix)", color: color, symbol: symbol,
-            archetype: thesis.line.prefix(1).uppercased() + thesis.line.dropFirst(), hq: pick(s, key + "hq", cities), ceo: "\(first) \(last)",
+            archetype: thesis.line.prefix(1).uppercased() + thesis.line.dropFirst(), hq: pick(s, key + "hq", cities), ceo: "",
             founded: now, firstModel: firstModel, rampYears: [], rampOffsets: [],
             cadenceMonths: 5 + roll(s, key + "cadence") * 3, priceMult: thesis.open ? 0.2 : (thesis.efficiency > 0.2 ? 0.4 : 0.9 + roll(s, key + "price") * 0.3),
             tps: thesis.efficiency > 0.2 ? 150 : 70 + roll(s, key + "tps") * 40, brand: 18 + roll(s, key + "brand") * 10,
@@ -612,9 +610,15 @@ enum RivalLifecycle {
             let hunger = 1 + racer * 0.5 + raider * 0.5 + racing
             let luck = 0.7 + 0.6 * roll(s, "buyer|\(c.id)|\(target.id)|\(monthIndex(s))")
             let score = c.valuation * hunger * luck
-            if best == nil || score > best!.score { best = (j, score) }
+            if best.map({ score > $0.score }) ?? true { best = (j, score) }
         }
         return best?.index
+    }
+
+    /// Player's bid premium over a rival's offer: 5% base, plus up to 25% extra when the target holds a grudge (e.g. from hearings).
+    static func playerBidMultiplier(_ s: GameState, targetID: String) -> Double {
+        let grudge = clamp(s.gov.grudges[targetID] ?? 0, 0, 100)
+        return 1.05 + grudge / 100 * 0.25
     }
 
     /// A rival wants to buy `t`. If you could do the deal yourself, its board offers it to you first (an inbox offer);
@@ -622,19 +626,27 @@ enum RivalLifecycle {
     static func propose(_ s: inout GameState, buyer b: Int, target t: Int, price: Double) {
         let target = s.competitors[t]
         let buyer = s.competitors[b]
-        let bid = max(0, price * 1.05)
+        let grudge = clamp(s.gov.grudges[target.id] ?? 0, 0, 100)
+        let stake = clamp(s.rivalStakes[target.id] ?? 0, 0, 1)
+        let bid = max(0, price * playerBidMultiplier(s, targetID: target.id)) * (1 - stake)
         guard canBid(s, t, price: bid) else {
             takeover(&s, buyer: b, target: t, price: price, distressed: false)
             return
         }
+        let cashFrac = s.isPublicProgram ? 1.0 : 0.5
+        let terms = s.isPublicProgram ? "paid entirely in appropriated cash" : "half in stock"
+        let optionDetail = s.isPublicProgram
+            ? "\(Fmt.money(bid)) in appropriated cash; no shares issued."
+            : "\(Fmt.money(bid * cashFrac)) cash + \(Fmt.money(bid * (1 - cashFrac))) in new shares."
+        let grudgeNote = grudge >= 10 ? " (higher because of past friction)" : ""
         let haul = Acquisitions.haul(target, s)
         let risk = Int(Acquisitions.antitrustRisk(target, s) * 100)
         Events.addDecision(&s, kind: "merger_offer", title: "\(buyer.def.name) wants to buy \(target.def.name) — you can bid first",
-                           body: "\(target.def.name)'s board has an offer of \(Fmt.money(price)) from \(buyer.def.name), but will sell to you for \(Fmt.money(bid)), half in stock. "
+                           body: "\(target.def.name)'s board has an offer of \(Fmt.money(price)) from \(buyer.def.name), but will sell to you for \(Fmt.money(bid))\(grudgeNote), \(terms). "
                                + "You'd get \(haul.techs.count) secret technique\(haul.techs.count == 1 ? "" : "s"), \(haul.researchers) researchers, \(Fmt.int(haul.chips)) chips and its users (\(risk)% risk regulators block it). "
                                + "Pass, and \(buyer.def.name) gets all of that instead.",
                            image: "nvidia_hq",
-                           options: [DecisionOption(label: "Buy \(target.def.name)", detail: "\(Fmt.money(bid * 0.5)) cash + \(Fmt.money(bid * 0.5)) in new shares."),
+                           options: [DecisionOption(label: "Buy \(target.def.name)", detail: optionDetail),
                                      DecisionOption(label: "Let \(buyer.def.name) have it", detail: "\(buyer.def.name) gets its people, compute and techniques.")],
                            amount: bid, ref: target.id)
         s.pendingDeals.append(RivalDeal(targetID: target.id, buyerID: buyer.id, price: price, date: s.date, decisionID: s.decisions.last?.id))
@@ -642,11 +654,12 @@ enum RivalLifecycle {
                  .competitor)
     }
 
-    static func canBid(_ s: GameState, _ t: Int, price: Double) -> Bool {
+    static func canBid(_ s: GameState, _ t: Int, price: Double, isFireSale: Bool = false) -> Bool {
         let c = s.competitors[t]
         guard s.gameOver == nil, s.decisions.count < 3, !s.decisions.contains(where: { $0.kind == "merger_offer" }),
               Acquisitions.blocker(c, s) == nil else { return false }
-        return s.cash >= price * 0.5
+        let cashFrac = s.isPublicProgram ? 1.0 : (isFireSale ? 0.7 : 0.5)
+        return s.cash >= price * cashFrac
     }
 
     /// Close the deals you passed on (or let lapse).
@@ -690,9 +703,11 @@ enum RivalLifecycle {
     static func absorb(_ s: inout GameState, into b: Int, from t: Int, price: Double, paid: Bool) {
         let target = s.competitors[t]
         let buyerID = s.competitors[b].id
-        let compute = (target.computePlan > 0 ? target.computePlan : target.computeH100e) * 0.8
+        let targetOwn = max(0, target.computeH100e - max(0, target.committedH100e))
+        let compute = (target.computePlan > 0 ? target.computePlan : targetOwn) * 0.8
         if compute.isFinite && compute >= 0 {
-            s.competitors[b].computePlan = max(s.competitors[b].computePlan, s.competitors[b].computeH100e) + compute
+            let buyerOwn = max(0, s.competitors[b].computeH100e - max(0, s.competitors[b].committedH100e))
+            s.competitors[b].computePlan = max(s.competitors[b].computePlan, buyerOwn) + compute
             s.competitors[b].computeH100e += compute
         }
         s.competitors[b].headcount += max(0, Int(Double(target.headcount) * 0.6))
@@ -773,12 +788,12 @@ enum RivalLifecycle {
             s.rivalStakes[buyer, default: 0] += shares / s.competitors[b].valuation
             let keptCost = cost * (worth > 0 ? shares / worth : 0)
             s.rivalStakeCost[buyer, default: 0] += keptCost
-            Books.disposed(&s, proceeds: cash, book: cost - keptCost)
+            Books.disposed(&s, proceeds: cash, book: cost - keptCost, kind: .stakes)
             Sim.news(&s, "Your \(s.competitors[t].def.name) stake becomes \(s.competitors[b].def.name) shares",
                      "\(Fmt.money(shares)) of it was paid in \(s.competitors[b].def.name) stock\(cash > 0 ? " and \(Fmt.money(cash)) in cash" : ""): you now own \(Fmt.pct(s.rivalStakes[buyer] ?? 0)) of \(s.competitors[b].def.name).",
                      .finance, image: "stock_exchange")
         } else {
-            Books.disposed(&s, proceeds: cash, book: cost)
+            Books.disposed(&s, proceeds: cash, book: cost, kind: .stakes)
         }
         return cash
     }
@@ -791,7 +806,7 @@ enum RivalLifecycle {
         let cost = s.rivalStakeCost[id] ?? 0
         let paid = max(0, stake * max(0, value.isFinite ? value : 0))
         s.cash += paid
-        Books.disposed(&s, proceeds: paid, book: cost)
+        Books.disposed(&s, proceeds: paid, book: cost, kind: .stakes)
         s.rivalStakes[id] = nil
         s.rivalStakeCost[id] = nil
         return paid
